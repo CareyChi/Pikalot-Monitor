@@ -1,0 +1,24 @@
+# 仅本机使用，含现网信息，不入库
+/AGENTS.local.md
+/reference/
+
+# 子智能体与外部 CLI 运行目录
+/.claude/codex-runs/
+/.claude/agent-runs/
+/.claude/worktrees/
+/.claude/settings.local.json
+
+# 构建输出与依赖
+target/
+node_modules/
+dist/
+
+# 运行数据与密钥
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.env
+*.pem
+*.key
+*.log
