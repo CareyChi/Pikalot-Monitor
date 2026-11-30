@@ -12,6 +12,7 @@
 target/
 node_modules/
 dist/
+dist-theme/
 
 # 运行数据与密钥
 *.db
