@@ -171,10 +171,10 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 
 | 编号 | 任务名 | 具体实现方式与验收 | 里程碑 | 完成状态 |
 | --- | --- | --- | --- | --- |
-| S01 | 框架与参数解析 | §2–§4 的模式判定与退出码；§2 的 `start`、`stop`、`restart`、`status`（`--json`）、`logs`（`--lines`、`--follow`），以及 `config master`、`config agent`（查看时密钥打码）。`config master` 调用 [dev-master.md](dev-master.md) M22 的 `set-connection`；`config agent` 修改节点端本机配置，键见 [dev-agent.md](dev-agent.md) §6.1。验收：`status master` 显示 `pikalot-master --version` 的各项；`config` 输出中的密钥为打码值 | P1 | 未开始 |
-| S02 | 节点端安装与卸载 | §3 节点端参数：密钥经环境变量或文件传入；不带禁用项时远程能力可用，带禁用项时对应能力被拒绝。在干净 Debian 与 Ubuntu 上验证 | P1 | 未开始 |
-| S03 | 主控安装与卸载 | 在干净 Debian 与 Ubuntu 上验证，含首个管理员；端口、节点对接地址、TLS 的交互询问（TLS 默认“否”，直接回车即不使用 TLS）与无头参数；无头模式缺 `--agent-address` 时报出参数名并以 2 退出；nexttrace 按 §4 安装，主控服务用户能用它查到公网 IP 的地区；卸载主控后该文件一并删除；安装后目录、配置与数据库的属主与权限按 §3 中 Linux 主控安装的步骤，`init` 以 `pikalot` 用户完成 | P1 | 未开始 |
+| S01 | 框架与参数解析 | §2–§4 的模式判定与退出码；§2 的 `start`、`stop`、`restart`、`status`（`--json`）、`logs`（`--lines`、`--follow`），以及 `config master`、`config agent`（查看时密钥打码）。`config master` 调用 [dev-master.md](dev-master.md) M22 的 `set-connection`；`config agent` 修改节点端本机配置，键见 [dev-agent.md](dev-agent.md) §6.1。验收：`status master` 显示 `pikalot-master --version` 的各项；`config` 输出中的密钥为打码值 | P1 | 进行中 |
+| S02 | 节点端安装与卸载 | §3 节点端参数：密钥经环境变量或文件传入；不带禁用项时远程能力可用，带禁用项时对应能力被拒绝。在干净 Debian 与 Ubuntu 上验证 | P1 | 进行中 |
+| S03 | 主控安装与卸载 | 在干净 Debian 与 Ubuntu 上验证，含首个管理员；端口、节点对接地址、TLS 的交互询问（TLS 默认“否”，直接回车即不使用 TLS）与无头参数；无头模式缺 `--agent-address` 时报出参数名并以 2 退出；nexttrace 按 §4 安装，主控服务用户能用它查到公网 IP 的地区；卸载主控后该文件一并删除；安装后目录、配置与数据库的属主与权限按 §3 中 Linux 主控安装的步骤，`init` 以 `pikalot` 用户完成 | P1 | 进行中 |
 | S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | 未开始 |
-| S06 | 交互菜单 | 与无头模式共用实现；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 未开始 |
-| S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置与交互菜单，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；发布资产包含 `pikalot.ps1` 与 `pikalot-agent-windows-amd64.zip` | P1 | 未开始 |
-| S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 只含入口与注释，不含任何子命令（子命令由 S01 起实现）；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | 未开始 |
+| S06 | 交互菜单 | 与无头模式共用实现；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 进行中 |
+| S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置与交互菜单，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；发布资产包含 `pikalot.ps1` 与 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
+| S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 只含入口与注释，不含任何子命令（子命令由 S01 起实现）；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | 进行中 |

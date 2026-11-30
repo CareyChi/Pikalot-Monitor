@@ -38,11 +38,11 @@ agent/
 
 | 编号 | 任务名 | 具体实现方式与验收 | 里程碑 | 完成状态 |
 | --- | --- | --- | --- | --- |
-| N01 | 主机信息 | 发行版与系统版本号、CPU 型号与逻辑核数、内存、交换、磁盘总量、虚拟化类型、启动时间；连接建立时与内容变化时上报（节点端版本与架构随 `Hello` 上报，§4.2） | P1 | 未开始 |
-| N02 | 实时指标 | CPU、内存、交换、磁盘用量、上下行速率与累计、运行时间、1/5/15 分钟负载、TCP/UDP 连接数、进程数与温度；默认每 3 秒上报；采集项受 §6 配置项控制；指标口径与取不到值时的处理见 §4.1 | P1 | 未开始 |
-| N03 | 网卡选择 | 支持网卡白名单；默认排除回环与常见虚拟网卡；流量只统计选中网卡 | P1 | 未开始 |
-| N04 | 地区与公网地址 | 按 IP 上报周期上报公网 IPv4/IPv6；主控按 [architecture.md](architecture.md) §4.5 向 NextTrace 查询地区（IP 判定值）并保存；后台可刷新 IP 数据、为节点手动指定地区（M05），指定值优先，清空后恢复按 IP 判定；节点端上报与 IP 变化不覆盖手动值。生效地区 = 手动值优先，否则为 IP 判定值，国旗、国家/地区标签、详情页地区、卡片网络延迟颜色档位与快照中的节点地区均使用生效地区（[architecture.md](architecture.md) §4）；支持 IPv6 地区码配置项。验收：指定后国旗、标签分组与颜色档位同步变化；清空后恢复按 IP 判定；IP 变化不覆盖手动值；新增节点与查询所用 IP 变化时触发查询；已有当前 IP 的结果时，节点上报与主控重启不触发查询；刷新 IP 数据重新查询并更新判定值，不改手动值；查询失败时已保存的判定值不变；输出解析按 architecture.md §4.5，用固定样本覆盖香港、澳门、台湾（含“台湾省”）、缺少市字段、没有地区字段与查询失败 | P1 | 未开始 |
-| N05 | 连接与登记 | 用连接密钥认证，以节点 UUID 区分节点，首次连接时主控自动登记节点；按 TLS 设置使用 WSS 或 WS；Hello 上报实际使用的对接地址与 TLS 设置（原样字符串，不解析域名）；接受主控下发的对接地址与 TLS 设置变更（M22）：先检测能否按新设置连上主控，成功才写入本机配置并切换，失败保持原配置并回报原因；断线后按 1 秒起逐次翻倍、最长 30 秒的间隔重连，连上后复位；协议版本处理见 M23（[architecture.md](architecture.md) §4）。验收：检测失败时本机配置不变且回报中含失败原因；检测成功后节点经新设置连上主控；`Hello` 的 `agent_version` 与安装版本一致，`arch` 与编译目标一致（Windows 为 `x86_64`） | P1 | 未开始 |
+| N01 | 主机信息 | 发行版与系统版本号、CPU 型号与逻辑核数、内存、交换、磁盘总量、虚拟化类型、启动时间；连接建立时与内容变化时上报（节点端版本与架构随 `Hello` 上报，§4.2） | P1 | 进行中 |
+| N02 | 实时指标 | CPU、内存、交换、磁盘用量、上下行速率与累计、运行时间、1/5/15 分钟负载、TCP/UDP 连接数、进程数与温度；默认每 3 秒上报；采集项受 §6 配置项控制；指标口径与取不到值时的处理见 §4.1 | P1 | 进行中 |
+| N03 | 网卡选择 | 支持网卡白名单；默认排除回环与常见虚拟网卡；流量只统计选中网卡 | P1 | ✔ 完成 |
+| N04 | 地区与公网地址 | 按 IP 上报周期上报公网 IPv4/IPv6；主控按 [architecture.md](architecture.md) §4.5 向 NextTrace 查询地区（IP 判定值）并保存；后台可刷新 IP 数据、为节点手动指定地区（M05），指定值优先，清空后恢复按 IP 判定；节点端上报与 IP 变化不覆盖手动值。生效地区 = 手动值优先，否则为 IP 判定值，国旗、国家/地区标签、详情页地区、卡片网络延迟颜色档位与快照中的节点地区均使用生效地区（[architecture.md](architecture.md) §4）；支持 IPv6 地区码配置项。验收：指定后国旗、标签分组与颜色档位同步变化；清空后恢复按 IP 判定；IP 变化不覆盖手动值；新增节点与查询所用 IP 变化时触发查询；已有当前 IP 的结果时，节点上报与主控重启不触发查询；刷新 IP 数据重新查询并更新判定值，不改手动值；查询失败时已保存的判定值不变；输出解析按 architecture.md §4.5，用固定样本覆盖香港、澳门、台湾（含“台湾省”）、缺少市字段、没有地区字段与查询失败 | P1 | 进行中 |
+| N05 | 连接与登记 | 用连接密钥认证，以节点 UUID 区分节点，首次连接时主控自动登记节点；按 TLS 设置使用 WSS 或 WS；Hello 上报实际使用的对接地址与 TLS 设置（原样字符串，不解析域名）；接受主控下发的对接地址与 TLS 设置变更（M22）：先检测能否按新设置连上主控，成功才写入本机配置并切换，失败保持原配置并回报原因；断线后按 1 秒起逐次翻倍、最长 30 秒的间隔重连，连上后复位；协议版本处理见 M23（[architecture.md](architecture.md) §4）。验收：检测失败时本机配置不变且回报中含失败原因；检测成功后节点经新设置连上主控；`Hello` 的 `agent_version` 与安装版本一致，`arch` 与编译目标一致（Windows 为 `x86_64`） | P1 | 进行中 |
 | N06 | HTTP 监测 | GET 请求，返回成功与否、耗时；记录 HTTPS 证书到期时间与指纹 | P2 | 未开始 |
 | N07 | ICMP 监测 | 返回延迟与成败 | P2 | 未开始 |
 | N08 | TCPing | 建立 TCP 连接测延迟；小包与 IPv6 目标使用普通 TCP 连接，选择大包的 IPv4 目标按 N09 | P2 | 未开始 |
@@ -53,11 +53,11 @@ agent/
 | N13 | 配置读取与下发 | 后台查看与修改节点配置（对接地址与 TLS 按 M22）；可修改项为上报间隔（整数，1–4 秒）、IP 上报周期（整数，不小于 30 秒）、磁盘分区白名单与网卡白名单（JSON 文本），以及禁用自动更新、禁用命令执行、禁用强制更新、禁用内网穿透、禁用主动监测请求、禁用远程卸载、温度、跳过连接数统计、跳过进程数统计、调试共 10 个开关；数值超范围拒绝保存；读取节点当前配置超过 10 秒未返回时显示读取失败 | P4 | 未开始 |
 | N14 | 更新 | 后台手动强制升级与按周期自动更新，分别受对应禁用项控制；卸载进行中不更新（§9.4）；下载、校验、替换与回滚同 N16。自动更新周期为 0（默认）时在 1440–2879 分钟内随机取值；按安装时的渠道（stable 或 dev）取本仓库节点端最新版本，其协议版本与主控不一致时本次不更新 | P4 | 未开始 |
 | N15 | 内网穿透 | 受“禁用内网穿透”控制 | P5 | 未开始 |
-| N16 | 基础通道与协议升级更新 | 实现固定不变的基础通道（[architecture.md](architecture.md) §4.6）。收到更新指令时从本仓库 GitHub Release 下载指定版本的节点端资产，按 `SHA256SUMS` 校验后原子替换并重启；新版本启动失败时回滚旧版本；结果经基础通道回报。开启“禁用强制更新”时拒绝更新指令。验收：校验不通过时不替换；模拟启动失败时回滚并回报错误原文；开启禁用项时版本不变 | P1 | 未开始 |
-| N17 | 远程卸载 | 收到 `Uninstall` 时按 §9.4 执行，结果以 `UninstallResult` 回报（[architecture.md](architecture.md) §4.6）。验收：Linux 与 Windows 上卸载后服务、程序目录、配置文件与连接密钥均不存在；开启“禁用远程卸载”时回报 `disabled` 并保持运行；协议版本不一致时同样可卸载；`accepted` 先于停服务发出并回带 `request_id`；同机的主控不受影响 | P1 | 未开始 |
-| N18 | 协议 crate 骨架 | `agent/protocol/` 含 `VERSION`（单行 `1`）与 `protox` 编译所需的 `Cargo.toml`（消息定义见 N20）；根目录 `rust-toolchain.toml`（`channel = "1.100.1"`，与 ci.yml 的 `RUST_VERSION` 一致）。与 M25、N19、F13、S08 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；`agent/protocol/VERSION` 为单行正整数 | P1 | 未开始 |
-| N19 | 节点端骨架 | `agent/Cargo.toml`（二进制包，版本 `0.1.0`，`[[bin]] name = "pikalot-agent"`，与 ci.yml 的产物名一致）、`agent/Cargo.lock`（`--locked` 必需）与最小入口代码，不含业务功能；依赖 N18 骨架中的协议包（同批内排在 N18 之后）。与 M25、N18、F13、S08 同批提交；节点端的齐备判定还需 `script/pikalot.ps1`、`script/pikalot.sh` 与 `agent/protocol/VERSION`（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业（fmt、clippy、test）与 `check-windows` 作业（clippy、test）通过；`cargo metadata` 中二进制包版本为 `X.Y.Z`，二进制目标名为 `pikalot-agent` | P1 | 未开始 |
-| N20 | 协议消息定义 | `agent/protocol/` 中的协议定义：[api.md](api.md) §10 的全部消息、字段编号与枚举（§10.2–§10.5），主控经路径依赖引用本包（[dev-master.md](dev-master.md) §7）。依赖 N18 骨架。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；协议消息与字段编号与 api.md §10.2、§10.3 的表逐项一致（读取子智能体比对） | P1 | 未开始 |
+| N16 | 基础通道与协议升级更新 | 实现固定不变的基础通道（[architecture.md](architecture.md) §4.6）。收到更新指令时从本仓库 GitHub Release 下载指定版本的节点端资产，按 `SHA256SUMS` 校验后原子替换并重启；新版本启动失败时回滚旧版本；结果经基础通道回报。开启“禁用强制更新”时拒绝更新指令。验收：校验不通过时不替换；模拟启动失败时回滚并回报错误原文；开启禁用项时版本不变 | P1 | 进行中 |
+| N17 | 远程卸载 | 收到 `Uninstall` 时按 §9.4 执行，结果以 `UninstallResult` 回报（[architecture.md](architecture.md) §4.6）。验收：Linux 与 Windows 上卸载后服务、程序目录、配置文件与连接密钥均不存在；开启“禁用远程卸载”时回报 `disabled` 并保持运行；协议版本不一致时同样可卸载；`accepted` 先于停服务发出并回带 `request_id`；同机的主控不受影响 | P1 | 进行中 |
+| N18 | 协议 crate 骨架 | `agent/protocol/` 含 `VERSION`（单行 `1`）与 `protox` 编译所需的 `Cargo.toml`（消息定义见 N20）；根目录 `rust-toolchain.toml`（`channel = "1.100.1"`，与 ci.yml 的 `RUST_VERSION` 一致）。与 M25、N19、F13、S08 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；`agent/protocol/VERSION` 为单行正整数 | P1 | 进行中 |
+| N19 | 节点端骨架 | `agent/Cargo.toml`（二进制包，版本 `0.1.0`，`[[bin]] name = "pikalot-agent"`，与 ci.yml 的产物名一致）、`agent/Cargo.lock`（`--locked` 必需）与最小入口代码，不含业务功能；依赖 N18 骨架中的协议包（同批内排在 N18 之后）。与 M25、N18、F13、S08 同批提交；节点端的齐备判定还需 `script/pikalot.ps1`、`script/pikalot.sh` 与 `agent/protocol/VERSION`（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业（fmt、clippy、test）与 `check-windows` 作业（clippy、test）通过；`cargo metadata` 中二进制包版本为 `X.Y.Z`，二进制目标名为 `pikalot-agent` | P1 | 进行中 |
+| N20 | 协议消息定义 | `agent/protocol/` 中的协议定义：[api.md](api.md) §10 的全部消息、字段编号与枚举（§10.2–§10.5），主控经路径依赖引用本包（[dev-master.md](dev-master.md) §7）。依赖 N18 骨架。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；协议消息与字段编号与 api.md §10.2、§10.3 的表逐项一致（读取子智能体比对） | P1 | 进行中 |
 
 脚本侧任务 S02、S07 见 [scripts.md](scripts.md) §6。
 
