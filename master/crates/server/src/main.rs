@@ -1,0 +1,326 @@
+pub mod service;
+
+use ipnet::IpNet;
+use pikalot_core::{
+    settings::set_connection,
+    storage::{initialize, migrations, open_writable, InitOptions, MAIN_DB_FILENAME},
+};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::PathBuf,
+    process::ExitCode,
+};
+
+pub const PANEL_VERSION: &str = env!("PANEL_VERSION");
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Config {
+    data_dir: String,
+    channel: String,
+    live_interval_secs: u64,
+    avg_ping_count: u64,
+    trusted_proxies: Vec<IpNet>,
+    history_db_path: String,
+    log_level: String,
+    oauth2: BTreeMap<String, toml::Table>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            data_dir: "/var/lib/pikalot/master".into(),
+            channel: "stable".into(),
+            live_interval_secs: 3,
+            avg_ping_count: 2,
+            trusted_proxies: ["127.0.0.0/8", "::1/128"]
+                .map(|cidr| cidr.parse().unwrap())
+                .into(),
+            history_db_path: String::new(),
+            log_level: "info".into(),
+            oauth2: BTreeMap::new(),
+        }
+    }
+}
+impl Config {
+    fn parse(input: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(input).map_err(|_| "配置解析失败")?;
+        if config.data_dir.is_empty()
+            || !matches!(config.channel.as_str(), "stable" | "dev")
+            || config.live_interval_secs == 0
+            || config.avg_ping_count == 0
+            || !matches!(
+                config.log_level.as_str(),
+                "error" | "warn" | "info" | "debug" | "trace"
+            )
+        {
+            return Err("配置值无效".into());
+        }
+        let _ = (&config.history_db_path, &config.oauth2);
+        Ok(config)
+    }
+}
+fn run(args: &[String]) -> Result<(), String> {
+    if args == ["--version"] {
+        println!(
+            "主控版本: {}\n网页版本: {}\n协议版本: {}\n配套节点端版本: {}",
+            PANEL_VERSION,
+            env!("WEB_VERSION"),
+            env!("PROTOCOL_VERSION"),
+            env!("AGENT_VERSION")
+        );
+        return Ok(());
+    }
+    let command = args.first().ok_or("缺少子命令")?.as_str();
+    if !matches!(command, "serve" | "init" | "migrate" | "set-connection") {
+        return Err("未知子命令".into());
+    }
+    let mut values = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut index = 1;
+    while index < args.len() {
+        let option = args[index].as_str();
+        if !seen.insert(option) {
+            return Err(format!("重复参数: {option}"));
+        }
+        let takes_value = match (command, option) {
+            (_, "--config") => true,
+            ("set-connection", "--port" | "--agent-address") => true,
+            ("set-connection", "--agent-tls" | "--no-agent-tls") => false,
+            (
+                "init",
+                "--port"
+                | "--agent-address"
+                | "--site-name"
+                | "--admin-user"
+                | "--admin-password-file",
+            ) => true,
+            ("init", "--agent-tls") | ("migrate", "--check") => false,
+            _ => return Err(format!("未知参数: {option}")),
+        };
+        if takes_value {
+            index += 1;
+            let value = args
+                .get(index)
+                .filter(|v| !v.starts_with("--"))
+                .ok_or_else(|| format!("参数缺少值: {option}"))?;
+            values.insert(option, value.as_str());
+        }
+        index += 1;
+    }
+    let path = values.get("--config").ok_or("缺少 --config")?;
+    if command == "init" && !values.contains_key("--agent-address") {
+        return Err("init 缺少 --agent-address".into());
+    }
+    let agent_tls = match (
+        seen.contains("--agent-tls"),
+        seen.contains("--no-agent-tls"),
+    ) {
+        (true, true) => return Err("--agent-tls 与 --no-agent-tls 互斥".into()),
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    };
+    let port = values
+        .get("--port")
+        .map(|value| value.parse::<u16>())
+        .transpose()
+        .map_err(|_| "端口无效")?;
+    let agent_address = values.get("--agent-address").copied();
+    if command == "set-connection"
+        && port.is_none()
+        && agent_address.is_none()
+        && agent_tls.is_none()
+    {
+        return Err("set-connection 至少需要一项连接设置".into());
+    }
+    let content = fs::read_to_string(path).map_err(|e| format!("读取配置失败: {e}"))?;
+    let config = Config::parse(&content)?;
+    let database = PathBuf::from(&config.data_dir).join(MAIN_DB_FILENAME);
+    match command {
+        "init" => {
+            let password = values
+                .get("--admin-password-file")
+                .map(fs::read_to_string)
+                .transpose()
+                .map_err(|error| format!("读取管理员口令文件失败: {error}"))?;
+            let options = InitOptions {
+                panel_port: port.unwrap_or(8008),
+                agent_address: values["--agent-address"],
+                agent_tls: seen.contains("--agent-tls"),
+                site_name: values
+                    .get("--site-name")
+                    .copied()
+                    .unwrap_or("Pikalot Monitor"),
+                admin_user: values.get("--admin-user").copied().unwrap_or("admin"),
+                password: password.as_deref().map(password_from_file),
+            };
+            if let Some(generated) = initialize(&database, &[migrations::core()], options)
+                .map_err(|error| format!("初始化失败: {error}"))?
+            {
+                println!("管理员口令: {generated}");
+            }
+            Ok(())
+        }
+        "migrate" => {
+            let groups = [migrations::core()];
+            let migrate = || -> pikalot_core::storage::Result<()> {
+                if seen.contains("--check") {
+                    if migrations::check(&database, &groups)? {
+                        println!("{}", database.display());
+                    }
+                    return Ok(());
+                }
+                migrations::apply(&mut open_writable(&database)?, &groups)
+            };
+            migrate().map_err(|error| format!("数据库迁移失败: {error}"))
+        }
+        "serve" => service::run(config, database).map_err(|error| error.to_string()),
+        "set-connection" => set_connection(&database, port, agent_address, agent_tls)
+            .map_err(|error| format!("修改连接设置失败: {error}")),
+        _ => unreachable!(),
+    }
+}
+
+fn password_from_file(contents: &str) -> &str {
+    contents
+        .strip_suffix("\r\n")
+        .or_else(|| contents.strip_suffix('\n'))
+        .unwrap_or(contents)
+}
+fn main() -> ExitCode {
+    match run(&env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_defaults_and_values() {
+        let defaults = Config::parse("").unwrap();
+        assert_eq!(defaults.live_interval_secs, 3);
+        assert_eq!(defaults.avg_ping_count, 2);
+        let custom =
+            Config::parse("channel = 'dev'\ntrusted_proxies = ['192.0.2.0/24']\n").unwrap();
+        assert_eq!(custom.channel, "dev");
+    }
+    #[test]
+    fn invalid_config_and_arguments() {
+        for input in [
+            "live_interval_secs = 0",
+            "avg_ping_count = -1",
+            "trusted_proxies = ['192.0.2.1/33']",
+            "unknown = true",
+            "channel = 'bad'",
+        ] {
+            assert!(Config::parse(input).is_err());
+        }
+        assert!(run(&["serve".into()]).is_err());
+        assert!(run(&["init".into(), "--config".into(), "x".into()]).is_err());
+    }
+
+    #[test]
+    fn password_file_ignores_only_one_line_ending() {
+        assert_eq!(password_from_file(" example \r\n"), " example ");
+        assert_eq!(password_from_file("example\n\n"), "example\n");
+        assert_eq!(password_from_file("example"), "example");
+    }
+
+    #[test]
+    fn init_default_port_and_set_connection() {
+        use pikalot_core::storage::open_read_only;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("master.toml");
+        let data_dir = toml::Value::String(dir.path().to_str().unwrap().into());
+        fs::write(&config, format!("data_dir = {data_dir}\n")).unwrap();
+        let invoke = |command: &str, options: &[&str]| {
+            let args = [command, "--config", config.to_str().unwrap()]
+                .into_iter()
+                .chain(options.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            run(&args)
+        };
+        let db = dir.path().join(MAIN_DB_FILENAME);
+        let password = dir.path().join("password");
+        fs::write(&password, "test-password").unwrap();
+        invoke(
+            "init",
+            &[
+                "--agent-address",
+                "example.com:8008",
+                "--admin-password-file",
+                password.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let connection = open_read_only(&db).unwrap();
+        let setting = |key: &str| {
+            connection
+                .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(setting("panel_port"), "8008");
+        assert!(invoke("set-connection", &[]).is_err());
+        assert!(invoke("set-connection", &["--agent-tls", "--no-agent-tls"]).is_err());
+        invoke("set-connection", &["--agent-tls"]).unwrap();
+        assert_eq!(setting("agent_tls"), "true");
+        assert_eq!(setting("panel_port"), "8008");
+        assert_eq!(setting("agent_address"), r#""example.com:8008""#);
+        let count = |sql| {
+            connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(count("SELECT COUNT(*) FROM endpoint_migration"), 0);
+
+        open_writable(&db)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO nodes (id, uuid, owner_id, name)
+                 VALUES (1, '00000000-0000-0000-0000-000000000001', 1, '节点');
+                 INSERT INTO endpoint_migration VALUES (1, 7, 8008, 'example.com:8008', 1, 10);
+                 INSERT INTO endpoint_migration_nodes (node_id, seq) VALUES (1, 7);
+                 INSERT INTO endpoint_old_ports VALUES (8080, 10);",
+            )
+            .unwrap();
+        assert!(invoke(
+            "set-connection",
+            &["--port", "9000", "--agent-address", "invalid"]
+        )
+        .is_err());
+        assert_eq!(setting("panel_port"), "8008");
+        assert_eq!(count("SELECT seq FROM endpoint_migration"), 7);
+        assert_eq!(count("SELECT COUNT(*) FROM endpoint_migration_nodes"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM endpoint_old_ports"), 1);
+
+        invoke("set-connection", &["--port", "9000"]).unwrap();
+        assert_eq!(setting("panel_port"), "9000");
+        let migration = connection
+            .query_row(
+                "SELECT seq, panel_port, agent_address, agent_tls FROM endpoint_migration",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, u16>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(migration, (8, 9000, "example.com:8008".into(), true));
+        assert_eq!(count("SELECT COUNT(*) FROM endpoint_migration_nodes"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM endpoint_old_ports"), 0);
+    }
+}

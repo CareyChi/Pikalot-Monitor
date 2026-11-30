@@ -1,0 +1,609 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use futures_util::{SinkExt, StreamExt};
+use pikalot_protocol::{
+    envelope::Payload, Envelope, Uninstall, UninstallStatus, UpdateAgent, UpdateResult,
+    UpdateStatus, Welcome,
+};
+use prost::Message as _;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::watch,
+    time::timeout,
+};
+use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+use super::*;
+use crate::{control::run_with_shutdown, Agent, Config};
+
+const TEST_UUID: &str = "12345678-1234-4123-8123-123456789abc";
+
+#[allow(dead_code)]
+struct UpdateCall {
+    version: String,
+    new_bin: PathBuf,
+    target_bin: PathBuf,
+    result_file: PathBuf,
+    staging_dir: PathBuf,
+}
+
+#[derive(Default)]
+struct MockLauncher {
+    updates: Mutex<Vec<UpdateCall>>,
+    uninstall_count: AtomicUsize,
+    fail_uninstall: bool,
+}
+
+impl ProcessLauncher for MockLauncher {
+    fn spawn_update_apply(
+        &self,
+        version: &str,
+        new_bin: &Path,
+        target_bin: &Path,
+        result_file: &Path,
+        staging_dir: &Path,
+    ) -> Result<(), AgentError> {
+        self.updates.lock().unwrap().push(UpdateCall {
+            version: version.to_owned(),
+            new_bin: new_bin.to_path_buf(),
+            target_bin: target_bin.to_path_buf(),
+            result_file: result_file.to_path_buf(),
+            staging_dir: staging_dir.to_path_buf(),
+        });
+        Ok(())
+    }
+
+    fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
+        self.uninstall_count.fetch_add(1, Ordering::SeqCst);
+        if self.fail_uninstall {
+            return Err("模拟启动失败".into());
+        }
+        Ok(())
+    }
+}
+
+struct MockService {
+    running: bool,
+    start_calls: usize,
+    stop_calls: usize,
+    fail_first_start: bool,
+    exit_after_polls: Option<usize>,
+    polls: usize,
+}
+
+impl MockService {
+    fn new() -> Self {
+        Self {
+            running: true,
+            start_calls: 0,
+            stop_calls: 0,
+            fail_first_start: false,
+            exit_after_polls: None,
+            polls: 0,
+        }
+    }
+}
+
+impl ServiceControl for MockService {
+    fn stop(&mut self) -> Result<(), AgentError> {
+        self.stop_calls += 1;
+        self.running = false;
+        Ok(())
+    }
+
+    fn start(&mut self) -> Result<(), AgentError> {
+        self.start_calls += 1;
+        if self.fail_first_start && self.start_calls == 1 {
+            return Err("模拟服务启动报错".into());
+        }
+        self.running = true;
+        Ok(())
+    }
+
+    fn is_running(&mut self) -> Result<bool, AgentError> {
+        self.polls += 1;
+        if let Some(limit) = self.exit_after_polls {
+            if self.polls >= limit {
+                self.running = false;
+            }
+        }
+        Ok(self.running)
+    }
+}
+
+async fn start_http_server(routes: HashMap<String, (u16, Vec<u8>)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Arc::new(routes);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let first_line = String::from_utf8_lossy(&req)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_owned();
+                let (status, body) = routes
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| (404, b"not found".to_vec()));
+                let reason = if status == 200 { "OK" } else { "Not Found" };
+                let header = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[cfg(windows)]
+fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
+    let cursor = io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(cursor);
+    let options = zip::write::SimpleFileOptions::default();
+    writer.start_file(BIN_NAME, options).unwrap();
+    writer.write_all(binary_bytes).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+#[cfg(target_os = "linux")]
+fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(binary_bytes.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, BIN_NAME, binary_bytes)
+        .unwrap();
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex_lower(&hasher.finalize())
+}
+
+async fn setup_ws(
+    disable_force_update: bool,
+    disable_remote_uninstall: bool,
+) -> (TcpListener, Config, tempfile::TempDir) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.toml");
+    fs::write(
+        &path,
+        format!(
+            "server = '{}'\nsecret = 'fixture-secret'\nuuid = '{TEST_UUID}'\ndisable_force_update = {disable_force_update}\ndisable_remote_uninstall = {disable_remote_uninstall}\n",
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let config = Config::load_at(&path, [], Err(env::VarError::NotPresent)).unwrap();
+    (listener, config, dir)
+}
+
+async fn send_proto(
+    peer: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    payload: Payload,
+) {
+    let bytes = Envelope {
+        payload: Some(payload),
+    }
+    .encode_to_vec();
+    peer.send(Message::Binary(bytes.into())).await.unwrap();
+}
+
+async fn recv_proto(
+    peer: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) -> Payload {
+    loop {
+        match peer.next().await.unwrap().unwrap() {
+            Message::Binary(bytes) => {
+                return Envelope::decode(bytes.as_ref()).unwrap().payload.unwrap();
+            }
+            Message::Ping(data) => {
+                peer.send(Message::Pong(data)).await.unwrap();
+            }
+            other => panic!("意外的 WebSocket 帧：{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn version_line_matches_documented_format() {
+    assert_eq!(version_line(), format!("pikalot-agent {AGENT_VERSION}"));
+    assert!(!version_line().contains('\n'));
+}
+
+#[test]
+fn release_url_encodes_plus_and_rejects_invalid_version() {
+    assert_eq!(
+        release_url(
+            "https://example.com/repo",
+            "0.2.0+abc1234",
+            "pikalot-agent-windows-amd64.zip"
+        )
+        .unwrap(),
+        "https://example.com/repo/releases/download/agent-v0.2.0%2Babc1234/pikalot-agent-windows-amd64.zip"
+    );
+    assert!(release_url("https://example.com/repo", "../evil", "a").is_err());
+    assert!(release_url("https://example.com/repo", "1.0/2", "a").is_err());
+    assert!(release_url("https://example.com/repo", "", "a").is_err());
+}
+
+#[test]
+fn sha256sums_parser_handles_standard_and_binary_formats() {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let upper = hash.to_ascii_uppercase();
+    let text = format!(
+        "{upper}  pikalot-agent-linux-amd64.tar.gz\n{hash} *pikalot-agent-windows-amd64.zip\n"
+    );
+    assert_eq!(
+        parse_sha256sums(&text, "pikalot-agent-linux-amd64.tar.gz").as_deref(),
+        Some(hash)
+    );
+    assert_eq!(
+        parse_sha256sums(&text, "pikalot-agent-windows-amd64.zip").as_deref(),
+        Some(hash)
+    );
+    assert_eq!(parse_sha256sums(&text, "missing.zip"), None);
+}
+
+#[tokio::test]
+async fn download_verify_and_extract_succeeds_over_loopback() {
+    let asset = asset_name().unwrap();
+    let payload_bytes = b"fixture-new-agent-binary";
+    let archive_bytes = build_archive(payload_bytes);
+    let digest = sha256_hex(&archive_bytes);
+    let sums = format!("{digest}  {asset}\n").into_bytes();
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        format!("/releases/download/agent-v1.2.3%2Bdev1/{CHECKSUMS_NAME}"),
+        (200, sums),
+    );
+    routes.insert(
+        format!("/releases/download/agent-v1.2.3%2Bdev1/{asset}"),
+        (200, archive_bytes),
+    );
+    let base = start_http_server(routes).await;
+
+    let prepared = download_and_prepare(&base, "1.2.3+dev1", asset)
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&prepared.new_bin).unwrap(), payload_bytes);
+}
+
+#[tokio::test]
+async fn sha256sums_missing_or_mismatch_rejects_without_replacing() {
+    let asset = asset_name().unwrap();
+    let archive_bytes = build_archive(b"fixture-binary");
+    let wrong_hash = "f".repeat(64);
+
+    let mut routes_missing = HashMap::new();
+    routes_missing.insert(
+        format!("/releases/download/agent-v2.0.0/{CHECKSUMS_NAME}"),
+        (200, format!("{wrong_hash}  other-file.zip\n").into_bytes()),
+    );
+    routes_missing.insert(
+        format!("/releases/download/agent-v2.0.0/{asset}"),
+        (200, archive_bytes.clone()),
+    );
+    let base_missing = start_http_server(routes_missing).await;
+    assert!(matches!(
+        download_and_prepare(&base_missing, "2.0.0", asset).await,
+        Err(PrepareError::Verify(_))
+    ));
+
+    let mut routes_mismatch = HashMap::new();
+    routes_mismatch.insert(
+        format!("/releases/download/agent-v2.0.1/{CHECKSUMS_NAME}"),
+        (200, format!("{wrong_hash}  {asset}\n").into_bytes()),
+    );
+    routes_mismatch.insert(
+        format!("/releases/download/agent-v2.0.1/{asset}"),
+        (200, archive_bytes),
+    );
+    let base_mismatch = start_http_server(routes_mismatch).await;
+    assert!(matches!(
+        download_and_prepare(&base_mismatch, "2.0.1", asset).await,
+        Err(PrepareError::Verify(_))
+    ));
+}
+
+#[test]
+fn apply_update_replaces_on_success_and_rolls_back_on_startup_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let target_bin = dir.path().join(BIN_NAME);
+    let new_bin = dir.path().join("staged-new");
+    let result_file = dir.path().join("update-result.toml");
+    fs::write(&target_bin, b"old-version-binary").unwrap();
+    fs::write(&new_bin, b"new-version-binary").unwrap();
+
+    // 场景 1：新版本启动后 30 秒内退出 -> 回滚旧版本并写 rolled_back 结果文件。
+    let mut service = MockService::new();
+    service.exit_after_polls = Some(2);
+    let opts = UpdateApplyOptions {
+        version: "2.0.0".into(),
+        new_bin: new_bin.clone(),
+        target_bin: target_bin.clone(),
+        result_file: result_file.clone(),
+        staging_dir: None,
+    };
+    let outcome = apply_update(
+        &opts,
+        &mut service,
+        Duration::from_millis(80),
+        Duration::from_millis(15),
+    )
+    .unwrap();
+    assert!(matches!(outcome, ApplyOutcome::RolledBack(_)));
+    assert_eq!(fs::read(&target_bin).unwrap(), b"old-version-binary");
+    assert!(service.running);
+    assert_eq!(service.start_calls, 2);
+    let recorded = read_update_result(&result_file).unwrap().unwrap();
+    assert_eq!(recorded.version, "2.0.0");
+    assert_eq!(recorded.status, UpdateStatus::RolledBack as i32);
+    assert!(!recorded.error.is_empty());
+
+    // 场景 2：start() 直接报错 -> 回滚旧版本。
+    let mut failing_start = MockService::new();
+    failing_start.fail_first_start = true;
+    let outcome = apply_update(
+        &opts,
+        &mut failing_start,
+        Duration::from_millis(40),
+        Duration::from_millis(15),
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome, ApplyOutcome::RolledBack(ref msg) if msg.contains("模拟服务启动报错"))
+    );
+    assert_eq!(fs::read(&target_bin).unwrap(), b"old-version-binary");
+    assert!(failing_start.running);
+
+    // 场景 3：正常启动并保持运行 -> 保留新版本，删除 .old，写 succeeded 结果文件。
+    let mut healthy = MockService::new();
+    let outcome = apply_update(
+        &opts,
+        &mut healthy,
+        Duration::from_millis(40),
+        Duration::from_millis(15),
+    )
+    .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Succeeded);
+    assert_eq!(fs::read(&target_bin).unwrap(), b"new-version-binary");
+    assert!(!backup_path(&target_bin).exists());
+    let recorded = read_update_result(&result_file).unwrap().unwrap();
+    assert_eq!(
+        recorded,
+        UpdateResult {
+            version: "2.0.0".into(),
+            status: UpdateStatus::Succeeded as i32,
+            error: String::new(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn disabled_flags_reject_update_and_uninstall_and_keep_running() {
+    timeout(Duration::from_secs(6), async {
+        let (listener, config, dir) = setup_ws(true, true).await;
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "0.1.0".into(),
+            dir.path().join(BIN_NAME),
+            dir.path().join("update-result.toml"),
+            launcher.clone(),
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Agent::with_lifecycle(lifecycle),
+            shutdown_rx,
+        ));
+
+        let mut peer = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+            panic!("预期 Hello");
+        };
+        // 故意返回不一致的协议版本，验证基础通道仍处理升级与卸载禁用回报。
+        send_proto(
+            &mut peer,
+            Payload::Welcome(Welcome {
+                protocol_version: hello.protocol_version + 1,
+            }),
+        )
+        .await;
+
+        send_proto(
+            &mut peer,
+            Payload::UpdateAgent(UpdateAgent {
+                version: "9.9.9".into(),
+            }),
+        )
+        .await;
+        let Payload::UpdateResult(update_res) = recv_proto(&mut peer).await else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(update_res.version, "9.9.9");
+        assert_eq!(update_res.status, UpdateStatus::Disabled as i32);
+
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 42 })).await;
+        let Payload::UninstallResult(uninstall_res) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult");
+        };
+        assert_eq!(uninstall_res.request_id, 42);
+        assert_eq!(uninstall_res.status, UninstallStatus::Disabled as i32);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 0);
+        assert!(launcher.updates.lock().unwrap().is_empty());
+
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pending_update_result_reported_on_welcome_and_deleted() {
+    timeout(Duration::from_secs(6), async {
+        let (listener, config, dir) = setup_ws(false, false).await;
+        let result_file = dir.path().join("update-result.toml");
+        write_update_result(
+            &result_file,
+            &UpdateResultRecord {
+                version: "1.5.0".into(),
+                status: "rolled_back".into(),
+                error: "新版本在 2 秒内退出".into(),
+            },
+        )
+        .unwrap();
+
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            result_file.clone(),
+            launcher,
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Agent::with_lifecycle(lifecycle),
+            shutdown_rx,
+        ));
+
+        let mut peer = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+            panic!("预期 Hello");
+        };
+        send_proto(
+            &mut peer,
+            Payload::Welcome(Welcome {
+                protocol_version: hello.protocol_version + 1,
+            }),
+        )
+        .await;
+
+        let Payload::UpdateResult(res) = recv_proto(&mut peer).await else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(res.version, "1.5.0");
+        assert_eq!(res.status, UpdateStatus::RolledBack as i32);
+        assert_eq!(res.error, "新版本在 2 秒内退出");
+
+        // 等待结果文件被删除。
+        for _ in 0..20 {
+            if !result_file.exists() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!result_file.exists());
+
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn uninstall_accepted_stops_reconnect_and_deduplicates_requests() {
+    timeout(Duration::from_secs(8), async {
+        let (listener, config, dir) = setup_ws(false, false).await;
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            dir.path().join("update-result.toml"),
+            launcher.clone(),
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Agent::with_lifecycle(lifecycle),
+            shutdown_rx,
+        ));
+
+        let mut peer = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+            panic!("预期 Hello");
+        };
+        send_proto(
+            &mut peer,
+            Payload::Welcome(Welcome {
+                protocol_version: hello.protocol_version + 1,
+            }),
+        )
+        .await;
+
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 101 })).await;
+        let Payload::UninstallResult(first) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult");
+        };
+        assert_eq!(first.request_id, 101);
+        assert_eq!(first.status, UninstallStatus::Accepted as i32);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 1);
+
+        // 卸载进行中再次收到卸载指令：回报 accepted 且不启动第二个进程。
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 102 })).await;
+        let Payload::UninstallResult(second) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult");
+        };
+        assert_eq!(second.request_id, 102);
+        assert_eq!(second.status, UninstallStatus::Accepted as i32);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 1);
+
+        // 主控关闭连接后，节点进程保持运行但不再重连（等待超过 1 秒首次重连间隔）。
+        peer.close(None).await.unwrap();
+        assert!(timeout(Duration::from_millis(1500), listener.accept())
+            .await
+            .is_err());
+        assert!(!agent.is_finished());
+
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}

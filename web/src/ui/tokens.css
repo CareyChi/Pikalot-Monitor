@@ -1,0 +1,149 @@
+/* Pikalot Monitor 设计变量（依据 docs/ui.md §2、§3、§4 与 docs/themes.md §1） */
+
+:root,
+[data-theme='light'] {
+  /* 基础颜色通道（HSL，支持主题覆盖与透明度组合） */
+  --pk-background-hsl: 0 0% 98%;
+  --pk-foreground-hsl: 20 14.3% 4.1%;
+  --pk-card-hsl: 0 0% 100%;
+  --pk-muted-hsl: 60 4.8% 95.9%;
+  --pk-muted-foreground-hsl: 25 5.3% 44.7%;
+  --pk-border-hsl: 20 5.9% 90%;
+  --pk-primary-hsl: 24 9.8% 10%;
+  --pk-primary-foreground-hsl: 0 0% 100%;
+
+  /* 语义颜色 */
+  --pk-background: hsl(var(--pk-background-hsl));
+  --pk-foreground: hsl(var(--pk-foreground-hsl));
+  --pk-card: hsl(var(--pk-card-hsl));
+  --pk-muted: hsl(var(--pk-muted-hsl));
+  --pk-muted-foreground: hsl(var(--pk-muted-foreground-hsl));
+  --pk-border: hsl(var(--pk-border-hsl));
+  --pk-primary: hsl(var(--pk-primary-hsl));
+  --pk-primary-fg: hsl(var(--pk-primary-foreground-hsl));
+
+  /* 状态色（亮暗同值，docs/ui.md §2.1） */
+  --pk-status-green: #22c55e;
+  --pk-status-orange: #fb923c;
+  --pk-status-red: #ef4444;
+  --pk-status-yellow: #eab308;
+  --pk-status-amber: #f59e0b;
+  --pk-online: #00c950;
+  --pk-offline: #fb2c36;
+
+  /* 语义操作色（docs/ui.md §4.1、§4.2） */
+  --pk-danger: #ef4444;
+  --pk-danger-fg: #ffffff;
+  --pk-warning: #d08700;
+  --pk-warning-fg: #ffffff;
+  --pk-info: #1447e6;
+  --pk-info-fg: #ffffff;
+  --pk-badge-blue: #2563eb;
+  --pk-badge-purple: #7c3aed;
+  --pk-badge-pink: #db2777;
+
+  /* 表面与描边（docs/ui.md §2.2、§3.3、§4.1） */
+  --pk-card-ring: #e7e5e4;
+  --pk-card-shadow: 0 4px 6px -1px rgba(231, 229, 228, 0.5), 0 2px 4px -2px rgba(231, 229, 228, 0.5);
+  --pk-divider: hsl(var(--pk-foreground-hsl) / 0.14);
+  --pk-overlay: hsl(var(--pk-foreground-hsl) / 0.45);
+  --pk-hover-bg: hsl(var(--pk-foreground-hsl) / 0.05);
+  --pk-admin-header-bg: #f5f5f5;
+  --pk-admin-header-border: #e5e5e5;
+  --pk-dialog-shadow: 0 12px 32px -4px rgba(12, 10, 9, 0.16);
+  --pk-tab-active-bg: hsl(var(--pk-card-hsl));
+  --pk-tab-active-shadow: 0 1px 2px 0 rgba(12, 10, 9, 0.08);
+  --pk-focus-ring: 0 0 0 2px hsl(var(--pk-background-hsl)), 0 0 0 4px hsl(var(--pk-primary-hsl));
+
+  /* 版式与字体（docs/ui.md §2.2） */
+  --pk-font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --pk-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --pk-container-public: 1024px;
+  --pk-container-admin: 1000px;
+  --pk-breakpoint-public: 1024px;
+  --pk-breakpoint-admin: 890px;
+
+  /* 字号 */
+  --pk-text-xs: 11px;
+  --pk-text-sm: 12px;
+  --pk-text-base: 14px;
+  --pk-text-md: 16px;
+  --pk-text-lg: 18px;
+  --pk-text-xl: 24px;
+  --pk-text-2xl: 30px;
+
+  /* 间距 */
+  --pk-space-1: 4px;
+  --pk-space-2: 8px;
+  --pk-space-3: 12px;
+  --pk-space-4: 16px;
+  --pk-space-5: 20px;
+  --pk-space-6: 24px;
+
+  /* 圆角（卡片圆角可由主题覆盖） */
+  --pk-radius-sm: 6px;
+  --pk-radius-md: 8px;
+  --pk-radius-lg: 12px;
+  --pk-radius-card: 16px;
+  --pk-card-radius: var(--pk-radius-card);
+  --pk-radius-pill: 9999px;
+
+  /* 控件尺寸 */
+  --pk-control-height: 40px;
+  --pk-control-height-sm: 36px;
+
+  /* 过渡时长 */
+  --pk-transition-fast: 150ms;
+  --pk-transition-base: 200ms;
+
+  color-scheme: light;
+}
+
+[data-theme='dark'],
+.dark {
+  --pk-background-hsl: 30 15% 8%;
+  --pk-foreground-hsl: 60 9.1% 97.8%;
+  --pk-card-hsl: 20 14.3% 4.1%;
+  --pk-muted-hsl: 12 6.5% 15.1%;
+  --pk-muted-foreground-hsl: 24 5.4% 63.9%;
+  --pk-border-hsl: 12 6.5% 15.1%;
+  --pk-primary-hsl: 60 9.1% 97.8%;
+  --pk-primary-foreground-hsl: 20 14.3% 4.1%;
+
+  --pk-card-ring: #292524;
+  --pk-card-shadow: 0 0 0 0 transparent;
+  --pk-overlay: rgba(0, 0, 0, 0.65);
+  --pk-hover-bg: hsl(var(--pk-foreground-hsl) / 0.08);
+  --pk-admin-header-bg: hsl(var(--pk-muted-hsl));
+  --pk-admin-header-border: hsl(var(--pk-border-hsl));
+  --pk-dialog-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.5);
+  --pk-tab-active-bg: hsl(var(--pk-card-hsl));
+  --pk-tab-active-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.35);
+
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) {
+    --pk-background-hsl: 30 15% 8%;
+    --pk-foreground-hsl: 60 9.1% 97.8%;
+    --pk-card-hsl: 20 14.3% 4.1%;
+    --pk-muted-hsl: 12 6.5% 15.1%;
+    --pk-muted-foreground-hsl: 24 5.4% 63.9%;
+    --pk-border-hsl: 12 6.5% 15.1%;
+    --pk-primary-hsl: 60 9.1% 97.8%;
+    --pk-primary-foreground-hsl: 20 14.3% 4.1%;
+
+    --pk-card-ring: #292524;
+    --pk-card-shadow: 0 0 0 0 transparent;
+    --pk-overlay: rgba(0, 0, 0, 0.65);
+    --pk-hover-bg: hsl(var(--pk-foreground-hsl) / 0.08);
+    --pk-admin-header-bg: hsl(var(--pk-muted-hsl));
+    --pk-admin-header-border: hsl(var(--pk-border-hsl));
+    --pk-dialog-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.5);
+    --pk-tab-active-bg: hsl(var(--pk-card-hsl));
+    --pk-tab-active-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.35);
+
+    color-scheme: dark;
+  }
+}

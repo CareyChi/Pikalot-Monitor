@@ -1,0 +1,60 @@
+/* Pikalot Monitor 全局基础样式（依据 docs/ui.md §2.2、§5） */
+@import '@fontsource-variable/inter';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--pk-font-sans);
+  font-size: var(--pk-text-base);
+  line-height: 1.5;
+  color: var(--pk-foreground);
+  background-color: var(--pk-background);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* 等宽数字（docs/ui.md §2.2） */
+.pk-tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 仅屏幕阅读器可见 */
+.pk-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 尊重系统的减弱动态设置（docs/ui.md §5） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,437 @@
+use std::{
+    collections::BTreeMap,
+    env,
+    error::Error,
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    net::Ipv6Addr,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub type AgentError = Box<dyn Error + Send + Sync>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(default = "Config::defaults")]
+pub struct Config {
+    #[serde(skip)]
+    path: PathBuf,
+    pub server: String,
+    pub tls: bool,
+    pub insecure_tls: bool,
+    secret: String,
+    uuid: Option<String>,
+    pub channel: String,
+    pub report_interval_secs: u32,
+    pub ip_report_period_secs: u32,
+    pub disk_allowlist: Vec<String>,
+    pub nic_allowlist: BTreeMap<String, bool>,
+    pub temperature: bool,
+    pub skip_connection_count: bool,
+    pub skip_process_count: bool,
+    pub debug: bool,
+    pub use_ipv6_country_code: bool,
+    pub auto_update_period_mins: u32,
+    pub disable_auto_update: bool,
+    pub disable_command_execute: bool,
+    pub disable_force_update: bool,
+    pub disable_nat: bool,
+    pub disable_probe: bool,
+    pub disable_remote_uninstall: bool,
+}
+
+impl Config {
+    fn defaults() -> Self {
+        Self {
+            path: PathBuf::new(),
+            server: String::new(),
+            tls: false,
+            insecure_tls: false,
+            secret: String::new(),
+            uuid: None,
+            channel: "stable".into(),
+            report_interval_secs: 3,
+            ip_report_period_secs: 1800,
+            disk_allowlist: Vec::new(),
+            nic_allowlist: BTreeMap::new(),
+            temperature: false,
+            skip_connection_count: false,
+            skip_process_count: false,
+            debug: false,
+            use_ipv6_country_code: false,
+            auto_update_period_mins: 0,
+            disable_auto_update: false,
+            disable_command_execute: false,
+            disable_force_update: false,
+            disable_nat: false,
+            disable_probe: false,
+            disable_remote_uninstall: false,
+        }
+    }
+    pub fn load(args: impl IntoIterator<Item = OsString>) -> Result<Self, AgentError> {
+        #[cfg(target_os = "linux")]
+        let path = PathBuf::from("/etc/pikalot/agent.toml");
+        #[cfg(windows)]
+        let path = PathBuf::from(env::var_os("ProgramData").ok_or("缺少 ProgramData")?)
+            .join("Pikalot Agent")
+            .join("agent.toml");
+
+        Self::load_at(&path, args, env::var("PIKALOT_AGENT_SECRET"))
+    }
+
+    pub(crate) fn load_at(
+        path: &Path,
+        args: impl IntoIterator<Item = OsString>,
+        secret_env: Result<String, env::VarError>,
+    ) -> Result<Self, AgentError> {
+        let source = match fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let mut config: Self = match &source {
+            Some(content) => toml::from_str(content).map_err(redact_toml_error)?,
+            None => Self::defaults(),
+        };
+        config.path = path.to_owned();
+        let configured_uuid = config.uuid.clone();
+        let mut args = args.into_iter();
+        let mut secret_file = None;
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or("启动参数缺少值");
+            let mut string = || value()?.into_string().map_err(|_| "启动参数须为 UTF-8");
+            match arg.to_str() {
+                Some("--server") => config.server = string()?,
+                Some("--tls") => config.tls = true,
+                Some("--secret-file") => secret_file = Some(PathBuf::from(value()?)),
+                Some("--uuid") => config.uuid = Some(string()?),
+                Some("--channel") => config.channel = string()?,
+                Some("--nic") => {
+                    config.nic_allowlist = string()?
+                        .split(',')
+                        .map(|name| (name.into(), true))
+                        .collect();
+                }
+                Some("--disable-auto-update") => config.disable_auto_update = true,
+                Some("--disable-command-execute") => config.disable_command_execute = true,
+                Some("--disable-force-update") => config.disable_force_update = true,
+                Some("--disable-nat") => config.disable_nat = true,
+                Some("--disable-probe") => config.disable_probe = true,
+                Some("--disable-remote-uninstall") => config.disable_remote_uninstall = true,
+                _ => return Err("未知节点端启动参数".into()),
+            }
+        }
+        match (secret_file, secret_env) {
+            (Some(path), _) => {
+                config.secret = fs::read_to_string(path)?
+                    .trim_end_matches(['\r', '\n'])
+                    .into()
+            }
+            (None, Ok(secret)) => config.secret = secret,
+            (None, Err(env::VarError::NotPresent)) => {}
+            (None, Err(env::VarError::NotUnicode(_))) => {
+                return Err("PIKALOT_AGENT_SECRET 须为 UTF-8".into());
+            }
+        }
+
+        endpoint(&config.server, config.tls)?;
+        if config.secret.is_empty() {
+            return Err("缺少连接密钥 secret".into());
+        }
+        if !matches!(config.channel.as_str(), "stable" | "dev") {
+            return Err("channel 须为 stable 或 dev".into());
+        }
+        if !(1..=4).contains(&config.report_interval_secs) || config.ip_report_period_secs < 30 {
+            return Err("上报间隔须为 1–4 秒，IP 上报周期须至少为 30 秒".into());
+        }
+        if let Some(uuid) = &config.uuid {
+            if uuid.len() != 36 || Uuid::try_parse(uuid).is_err() {
+                return Err("uuid 须为标准 UUID 字符串".into());
+            }
+        } else {
+            config.uuid = Some(Uuid::new_v4().to_string());
+        }
+
+        match &source {
+            None => write_config(path, &toml::to_string(&config)?, false)?,
+            Some(content) if configured_uuid.is_none() => {
+                write_config(
+                    path,
+                    &format!("uuid = \"{}\"\n{content}", config.uuid()),
+                    false,
+                )?;
+            }
+            Some(_) => {}
+        }
+        Ok(config)
+    }
+
+    pub fn uuid(&self) -> &str {
+        self.uuid.as_deref().expect("配置读取已设置 UUID")
+    }
+
+    pub(crate) fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    pub(crate) fn switch_endpoint(&mut self, server: String, tls: bool) -> Result<(), AgentError> {
+        let source = fs::read_to_string(&self.path)?;
+        let mut document: toml::Table = toml::from_str(&source).map_err(redact_toml_error)?;
+        document.insert("server".into(), server.clone().into());
+        document.insert("tls".into(), tls.into());
+        write_config(&self.path, &toml::to_string(&document)?, true)?;
+        self.server = server;
+        self.tls = tls;
+        Ok(())
+    }
+}
+
+fn redact_toml_error(error: toml::de::Error) -> AgentError {
+    // 解析错误可引用密钥所在行或非法字段值，只报告位置。
+    match error.span() {
+        Some(span) => format!("节点配置 TOML 无效（字节 {}）", span.start).into(),
+        None => "节点配置 TOML 无效".into(),
+    }
+}
+
+pub(crate) fn endpoint(server: &str, tls: bool) -> Result<String, AgentError> {
+    let invalid = "对接地址须为域名、IPv4 或带方括号的 IPv6，并包含 1–65535 的十进制端口";
+    let (host, port) = server.rsplit_once(':').ok_or(invalid)?;
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid.into());
+    }
+    let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or(invalid)?;
+    if let Some(ip) = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        ip.parse::<Ipv6Addr>().map_err(|_| invalid)?;
+    } else if !host
+        .strip_suffix('.')
+        .unwrap_or(host)
+        .split('.')
+        .all(|label| {
+            (1..=63).contains(&label.len())
+                && label.as_bytes()[0].is_ascii_alphanumeric()
+                && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    {
+        return Err(invalid.into());
+    }
+    let scheme = if tls { "wss" } else { "ws" };
+    Ok(format!("{scheme}://{host}:{port}/agent/v1/ws"))
+}
+
+fn write_config(path: &Path, content: &str, _preserve_acl: bool) -> Result<(), AgentError> {
+    let parent = path.parent().expect("配置文件有父目录");
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".agent-")
+        .tempfile_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(windows)]
+    if _preserve_acl {
+        copy_windows_acl(path, file.path())?;
+    } else {
+        protect_windows_file(file.path())?;
+    }
+    file.write_all(content.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn copy_windows_acl(source: &Path, target: &Path) -> io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{LocalFree, ERROR_SUCCESS},
+        Security::{
+            Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT},
+            DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        },
+    };
+
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+    let target: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+    let mut descriptor = null_mut();
+    let mut dacl = null_mut();
+    // 沿用现有配置的访问权限，替换文件写入密钥前先设置访问控制。
+    unsafe {
+        let status = GetNamedSecurityInfoW(
+            source.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let status = SetNamedSecurityInfoW(
+            target.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        );
+        LocalFree(descriptor);
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn protect_windows_file(path: &Path) -> io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        },
+    };
+
+    let sddl: Vec<u16> = "D:P(A;;FA;;;SY)(A;;FA;;;BA)\0".encode_utf16().collect();
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut descriptor = null_mut();
+    // 两个字符串均以 NUL 结尾，描述符由 LocalFree 释放。
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let result = if SetFileSecurityW(
+            path.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        ) == 0
+        {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        LocalFree(descriptor);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UUID: &str = "12345678-1234-4123-8123-123456789abc";
+
+    #[test]
+    fn config_and_documented_arguments_supply_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.toml");
+        let secret = dir.path().join("secret");
+        fs::write(
+            &path,
+            format!("server = 'example.com:80'\nuuid = '{UUID}'\n"),
+        )
+        .unwrap();
+        fs::write(&secret, "fixture-secret\r\n").unwrap();
+        let config = Config::load_at(
+            &path,
+            [
+                "--server".into(),
+                "EXAMPLE.com:00443".into(),
+                "--tls".into(),
+                "--secret-file".into(),
+                secret.into_os_string(),
+                "--nic".into(),
+                "eth0,eth1".into(),
+                "--disable-force-update".into(),
+            ],
+            Err(env::VarError::NotPresent),
+        )
+        .unwrap();
+        assert_eq!(config.uuid(), UUID);
+        assert_eq!(config.secret(), "fixture-secret");
+        assert_eq!(config.server, "EXAMPLE.com:00443");
+        assert!(config.tls && config.disable_force_update);
+        assert!(!config.insecure_tls && !config.disable_remote_uninstall && !config.debug);
+        assert_eq!(config.report_interval_secs, 3);
+        assert_eq!(config.ip_report_period_secs, 1800);
+        assert_eq!(config.channel, "stable");
+        assert_eq!(
+            config.nic_allowlist,
+            BTreeMap::from([("eth0".into(), true), ("eth1".into(), true)])
+        );
+    }
+
+    #[test]
+    fn invalid_registration_is_rejected_before_writing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.toml");
+        let original = "server = 'example.com:80'\nsecret = 'fixture-secret'\n";
+        fs::write(&path, original).unwrap();
+        let invalid_uuid = ["--uuid".into(), "12345678123441238123123456789abc".into()];
+        let result = Config::load_at(&path, invalid_uuid, Err(env::VarError::NotPresent));
+        assert!(matches!(result, Err(error) if error.to_string().contains("uuid")));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        for invalid in [
+            "https://example.com:443",
+            "example.com:0",
+            "example.com:+1",
+            "a@b:443",
+            "2001:db8::1:443",
+            "[2001:db8::1]:65536",
+        ] {
+            assert!(endpoint(invalid, false).is_err(), "{invalid}");
+        }
+        assert_eq!(
+            endpoint("[2001:db8::1]:00443", true).unwrap(),
+            "wss://[2001:db8::1]:443/agent/v1/ws"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_uuid_is_saved_once_with_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.toml");
+        fs::write(
+            &path,
+            "server = 'example.com:80'\nsecret = 'fixture-secret'\n",
+        )
+        .unwrap();
+        let first = Config::load_at(&path, [], Err(env::VarError::NotPresent)).unwrap();
+        let second = Config::load_at(&path, [], Err(env::VarError::NotPresent)).unwrap();
+        assert_eq!(Uuid::parse_str(first.uuid()).unwrap().get_version_num(), 4);
+        assert_eq!(first.uuid(), second.uuid());
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}

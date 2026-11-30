@@ -1,0 +1,139 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { PkEmpty, PkSpinner } from '../../ui'
+import { usePublicHost } from '../themeHost'
+import ThemeNodeCard from '../ThemeNodeCard.vue'
+
+defineOptions({
+  name: 'HomePage',
+})
+
+const { t } = useI18n()
+const host = usePublicHost()
+
+const filteredNodes = computed(() => {
+  const list = host.nodes.value
+  const currentFilter = host.filter.value
+  if (currentFilter === 'online') {
+    return list.filter((node) => node.online)
+  }
+  if (currentFilter === 'offline') {
+    return list.filter((node) => !node.online)
+  }
+  return list
+})
+
+const emptyText = computed(() => {
+  if (host.filter.value === 'online') return t('public.home.emptyOnline')
+  if (host.filter.value === 'offline') return t('public.home.emptyOffline')
+  return t('public.home.empty')
+})
+</script>
+
+<template>
+  <main class="pk-home">
+    <section
+      v-if="!host.metaReady.value && host.loadError.value"
+      class="pk-home__status pk-home__status--error"
+      role="alert"
+    >
+      <p class="pk-home__status-text">
+        {{ t('public.home.loadError') }}
+      </p>
+    </section>
+
+    <section
+      v-else-if="!host.metaReady.value"
+      class="pk-home__status"
+      role="status"
+      aria-live="polite"
+    >
+      <PkSpinner
+        size="md"
+        :aria-label="t('public.home.loading')"
+      />
+      <p class="pk-home__status-text">
+        {{ t('public.home.loading') }}
+      </p>
+    </section>
+
+    <template v-else>
+      <component
+        :is="host.slots.value.Overview"
+        :summary="host.summary.value"
+      />
+
+      <section
+        v-if="filteredNodes.length > 0"
+        class="pk-home__nodes"
+        :aria-label="t('public.home.nodeListLabel')"
+      >
+        <ThemeNodeCard
+          v-for="node in filteredNodes"
+          :key="node.id"
+          :node="node"
+        />
+      </section>
+
+      <PkEmpty
+        v-else
+        :text="emptyText"
+      />
+
+      <component :is="host.slots.value.Footer" />
+    </template>
+  </main>
+</template>
+
+<style scoped>
+.pk-home {
+  width: 100%;
+  max-width: var(--pk-container-public);
+  margin: 0 auto;
+  padding: var(--pk-space-3) var(--pk-space-4) var(--pk-space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-5);
+}
+
+.pk-home__nodes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pk-space-2);
+  align-items: stretch;
+}
+
+.pk-home__status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pk-space-3);
+  padding: var(--pk-space-6) var(--pk-space-4);
+  min-height: 160px;
+  color: var(--pk-muted-foreground);
+  text-align: center;
+}
+
+.pk-home__status--error {
+  color: var(--pk-status-red);
+}
+
+.pk-home__status-text {
+  margin: 0;
+  font-size: var(--pk-text-base);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1023px) {
+  .pk-home {
+    gap: var(--pk-space-4);
+  }
+
+  .pk-home__nodes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

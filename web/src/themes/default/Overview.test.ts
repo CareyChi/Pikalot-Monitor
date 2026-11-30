@@ -1,0 +1,166 @@
+import { describe, expect, test, vi } from 'vitest'
+import { createSSRApp, h, ref } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { THEME_CONTEXT_KEY, type ThemeHostContext } from '../../theme-sdk/context'
+import type { ListFilter, Summary } from '../../theme-sdk'
+import Overview from './Overview.vue'
+
+function createHostContext(localeValue: 'zh-CN' | 'en' = 'zh-CN'): {
+  ctx: ThemeHostContext
+  locale: ReturnType<typeof ref<'zh-CN' | 'en'>>
+} {
+  const locale = ref<'zh-CN' | 'en'>(localeValue)
+  const ctx = {
+    locale,
+    settings: ref({}),
+    nodes: ref([]),
+    ensureNodesLoaded: () => {},
+    getExtension: () => ref({ status: 'absent', data: null }),
+    getNodeHistory: () => ref({ status: 'loading', data: null }),
+  } as unknown as ThemeHostContext
+  return { ctx, locale }
+}
+
+function createSummary(overrides: Partial<Summary> = {}): Summary {
+  return {
+    total: 12,
+    online: 10,
+    offline: 2,
+    netUpSpeed: 1024 * 1024 * 1.5,
+    netDownSpeed: 1024 * 512,
+    netUpTotal: 1024 ** 4 * 2,
+    netDownTotal: 1024 ** 3 * 500,
+    filter: 'all',
+    setFilter: () => {},
+    ...overrides,
+  }
+}
+
+async function renderOverviewHtml(summary: Summary, localeValue: 'zh-CN' | 'en' = 'zh-CN'): Promise<string> {
+  const { ctx } = createHostContext(localeValue)
+  const app = createSSRApp({
+    provide: {
+      [THEME_CONTEXT_KEY as symbol]: ctx,
+    },
+    render() {
+      return h(Overview, { summary })
+    },
+  })
+  return renderToString(app)
+}
+
+/**
+ * 测试环境为 node，SFC 按 SSR 编译，无法派发 DOM 点击事件。
+ * 挂载后取得 Overview 组件实例暴露的 toggleFilter，即模板 @click 绑定的同一个处理函数。
+ */
+interface OverviewHandle {
+  toggleFilter: (target: Exclude<ListFilter, 'all'>) => void
+}
+
+async function mountOverview(summary: Summary): Promise<OverviewHandle> {
+  const { ctx } = createHostContext()
+  const captured: { overview?: OverviewHandle } = {}
+  const app = createSSRApp({
+    provide: {
+      [THEME_CONTEXT_KEY as symbol]: ctx,
+    },
+    render() {
+      return h(Overview, { summary })
+    },
+  })
+  app.mixin({
+    beforeCreate() {
+      if (this.$options.name === 'DefaultOverview') captured.overview = this.$.exposed as OverviewHandle
+    },
+  })
+  await renderToString(app)
+  if (!captured.overview) throw new Error('未取得 Overview 组件实例')
+  return captured.overview
+}
+
+describe('默认主题 Overview', () => {
+  test('渲染四张卡片数值与格式', async () => {
+    const html = await renderOverviewHtml(createSummary())
+    expect(html).toContain('服务器总数')
+    expect(html).toContain('12')
+    expect(html).toContain('在线服务器')
+    expect(html).toContain('10')
+    expect(html).toContain('离线服务器')
+    expect(html).toContain('2')
+    expect(html).toContain('网络')
+    expect(html).toContain('↑2 TiB')
+    expect(html).toContain('↓500 GiB')
+    expect(html).toContain('1.5 MiB/s')
+    expect(html).toContain('512 KiB/s')
+  })
+
+  test('缺值或非有限数显示破折号', async () => {
+    const html = await renderOverviewHtml(
+      createSummary({
+        total: Number.NaN,
+        online: -1,
+        offline: Number.POSITIVE_INFINITY,
+        netUpSpeed: Number.NaN,
+        netDownSpeed: -10,
+        netUpTotal: Number.NaN,
+        netDownTotal: -1,
+      }),
+    )
+    expect(html).toContain('—')
+    expect(html).not.toContain('NaN')
+    expect(html).not.toContain('Infinity')
+  })
+
+  test('选中状态反映在 aria-pressed 与激活类名上', async () => {
+    const onlineHtml = await renderOverviewHtml(createSummary({ filter: 'online' }))
+    expect(onlineHtml).toContain('pk-default-overview__card--active-online')
+    expect(onlineHtml).toContain('aria-pressed="true"')
+
+    const offlineHtml = await renderOverviewHtml(createSummary({ filter: 'offline' }))
+    expect(offlineHtml).toContain('pk-default-overview__card--active-offline')
+    expect(offlineHtml).toContain('aria-pressed="true"')
+  })
+
+  test('在线与离线卡片的点击处理函数调用 setFilter，再次点击回到 all', async () => {
+    const setFilter = vi.fn()
+    const summary = createSummary({
+      filter: 'all',
+      setFilter: (next) => {
+        setFilter(next)
+        summary.filter = next
+      },
+    })
+    const overview = await mountOverview(summary)
+
+    overview.toggleFilter('online')
+    expect(setFilter).toHaveBeenLastCalledWith('online')
+    overview.toggleFilter('online')
+    expect(setFilter).toHaveBeenLastCalledWith('all')
+    overview.toggleFilter('offline')
+    expect(setFilter).toHaveBeenLastCalledWith('offline')
+    expect(setFilter).toHaveBeenCalledTimes(3)
+  })
+
+  test('服务器总数与网络卡为非交互元素，只有在线与离线卡片是按钮', async () => {
+    const html = await renderOverviewHtml(createSummary())
+    expect(html.match(/<button/g)).toHaveLength(2)
+    expect(html).toMatch(/<div class="pk-default-overview__card"><div class="pk-default-overview__title">服务器总数<\/div>/)
+    expect(html).toMatch(/<div class="pk-default-overview__card pk-default-overview__card--network">/)
+  })
+
+  test('随 useLocale 切换中英文文案与区域 aria-label', async () => {
+    const zhHtml = await renderOverviewHtml(createSummary(), 'zh-CN')
+    expect(zhHtml).toContain('服务器总数')
+    expect(zhHtml).toContain('在线服务器')
+    expect(zhHtml).toContain('离线服务器')
+    expect(zhHtml).toContain('网络')
+    expect(zhHtml).toContain('aria-label="概览"')
+
+    const enHtml = await renderOverviewHtml(createSummary(), 'en')
+    expect(enHtml).toContain('Total Servers')
+    expect(enHtml).toContain('Online Servers')
+    expect(enHtml).toContain('Offline Servers')
+    expect(enHtml).toContain('Network')
+    expect(enHtml).toContain('aria-label="Overview"')
+  })
+})

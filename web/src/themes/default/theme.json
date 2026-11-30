@@ -1,0 +1,10 @@
+{
+  "id": "default",
+  "name": "默认主题",
+  "version": "0.1.0",
+  "author": "Pikalot Monitor",
+  "sdkVersion": "1.0",
+  "requires": [],
+  "optional": ["traffic", "netcard"],
+  "settingsSchema": []
+}

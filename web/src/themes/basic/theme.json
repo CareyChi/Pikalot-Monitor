@@ -1,0 +1,10 @@
+{
+  "id": "basic",
+  "name": "基础主题",
+  "version": "0.1.0",
+  "author": "Pikalot Monitor",
+  "sdkVersion": "1.0",
+  "requires": [],
+  "optional": [],
+  "settingsSchema": []
+}

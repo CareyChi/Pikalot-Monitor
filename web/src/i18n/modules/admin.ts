@@ -1,0 +1,66 @@
+import { defineLocaleMessages } from '../types'
+
+export default defineLocaleMessages('admin', {
+  'zh-CN': {
+    siteName: 'Pikalot Monitor',
+    backToFront: '返回前台',
+    currentTime: '当前时间',
+    greeting: 'Hi, {name}',
+    footerCopyright: '© Pikalot Monitor',
+    theme: {
+      toggle: '切换明暗主题',
+      light: '亮色',
+      dark: '暗色',
+      system: '跟随系统',
+    },
+    nav: {
+      menu: '导航菜单',
+      closeMenu: '关闭导航菜单',
+      servers: '服务器',
+      settings: '系统设置',
+      profile: '个人信息',
+      logout: '登出',
+      userMenu: '用户菜单',
+    },
+    login: {
+      title: '请先登录',
+      username: '用户名',
+      password: '密码',
+      submit: '登录',
+      submitting: '登录中...',
+      usernameRequired: '请输入用户名',
+      passwordRequired: '请输入密码',
+    },
+  },
+  en: {
+    siteName: 'Pikalot Monitor',
+    backToFront: 'Back to Home',
+    currentTime: 'Current time',
+    greeting: 'Hi, {name}',
+    footerCopyright: '© Pikalot Monitor',
+    theme: {
+      toggle: 'Toggle theme',
+      light: 'Light',
+      dark: 'Dark',
+      system: 'System',
+    },
+    nav: {
+      menu: 'Navigation menu',
+      closeMenu: 'Close navigation menu',
+      servers: 'Servers',
+      settings: 'Settings',
+      profile: 'Profile',
+      logout: 'Log out',
+      userMenu: 'User menu',
+    },
+    login: {
+      title: 'Please sign in',
+      username: 'Username',
+      password: 'Password',
+      submit: 'Sign in',
+      submitting: 'Signing in...',
+      usernameRequired: 'Please enter your username',
+      passwordRequired: 'Please enter your password',
+    },
+  },
+})

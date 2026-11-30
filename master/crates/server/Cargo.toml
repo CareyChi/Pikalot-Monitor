@@ -1,0 +1,47 @@
+[package]
+name = "pikalot-server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pikalot-master"
+path = "src/main.rs"
+
+[features]
+loopback-listen = []
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+brotli = "9"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1"
+futures-util = "0.3"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+ipnet = { version = "2", features = ["serde"] }
+mime_guess = "2"
+rust-embed = { version = "8", features = ["debug-embed"] }
+sha2 = "0.11"
+socket2 = "0.6"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "limit"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+pikalot-core = { path = "../core" }
+pikalot-ext-api = { path = "../ext-api" }
+pikalot-ext-traffic = { path = "../ext-traffic" }
+pikalot-ext-netcard = { path = "../ext-netcard" }
+pikalot-protocol = { path = "../../../agent/protocol" }
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[build-dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = "0.29"

@@ -1,0 +1,363 @@
+use super::{
+    account::{AdminUser, AuthContext},
+    http::{ok_data, ApiError, ApiJson, ClientIps, ErrorCode, IpSource},
+};
+use axum::{http::HeaderName, response::Response, routing::get, Extension, Router};
+use pikalot_core::{
+    settings::{load_system_settings, update_system_settings_with_completion},
+    storage::Result as StorageResult,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub(super) fn mount(router: Router) -> Router {
+    router.route("/api/v1/settings", get(read_settings).patch(write_settings))
+}
+
+fn internal<T>(result: StorageResult<T>) -> Result<T, ApiError> {
+    result.map_err(|error| {
+        tracing::error!(%error, "系统设置存储操作失败");
+        ApiError::new(ErrorCode::Internal, "系统设置存储操作失败")
+    })
+}
+
+async fn read_settings(
+    _admin: AdminUser,
+    Extension(context): Extension<AuthContext>,
+) -> Result<Response, ApiError> {
+    Ok(ok_data(internal(
+        load_system_settings(context.database()).await,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct IpSourceSettings {
+    web_real_ip_header: String,
+    web_use_direct_ip: bool,
+    agent_real_ip_header: String,
+    agent_use_direct_ip: bool,
+}
+
+async fn write_settings(
+    _admin: AdminUser,
+    Extension(context): Extension<AuthContext>,
+    Extension(ips): Extension<ClientIps>,
+    ApiJson(value): ApiJson<Value>,
+) -> Result<Response, ApiError> {
+    let Value::Object(updates) = value else {
+        return Err(ApiError::new(ErrorCode::BadRequest, "请求体必须是对象"));
+    };
+    let mut fields = BTreeMap::new();
+    for (key, value) in &updates {
+        let valid = match key.as_str() {
+            "site_name" | "custom_code" | "dashboard_custom_code" => value.is_string(),
+            "language" => matches!(value.as_str(), Some("zh-CN" | "en")),
+            "dispatch_timeout_secs" => matches!(value.as_u64(), Some(10..=3600)),
+            "web_use_direct_ip" | "agent_use_direct_ip" => value.is_boolean(),
+            "web_real_ip_header" | "agent_real_ip_header" => value
+                .as_str()
+                .is_some_and(|name| name.is_empty() || name.parse::<HeaderName>().is_ok()),
+            _ => false,
+        };
+        if !valid {
+            fields.insert(key.clone(), "invalid".into());
+        }
+    }
+    if !fields.is_empty() {
+        return Err(ApiError::validation("请检查请求字段", fields));
+    }
+
+    Ok(ok_data(internal(
+        update_system_settings_with_completion(context.database(), updates, move |settings| {
+            let settings: IpSourceSettings =
+                serde_json::from_value(Value::Object(settings.clone()))?;
+            let web = IpSource::new(settings.web_use_direct_ip, settings.web_real_ip_header)?;
+            let agent = IpSource::new(settings.agent_use_direct_ip, settings.agent_real_ip_header)?;
+            Ok(move || ips.update_sources(web, agent))
+        })
+        .await,
+    )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::http::{self, ClientIp};
+    use axum::{
+        body::{to_bytes, Body},
+        extract::ConnectInfo,
+        http::{Request, StatusCode},
+    };
+    use pikalot_core::{
+        account::{login, CreatedSession},
+        storage::{initialize, migrations, Database, InitOptions},
+    };
+    use serde_json::json;
+    use std::{net::SocketAddr, sync::Arc};
+    use tower::ServiceExt;
+
+    async fn resolved_ip(router: &Router, path: &str) -> String {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                    .header("x-web-ip", "192.0.2.1")
+                    .header("x-agent-ip", "192.0.2.2")
+                    .header("x-new-web-ip", "192.0.2.3")
+                    .header("x-new-agent-ip", "192.0.2.4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 128).await.unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    async fn request(
+        router: &Router,
+        method: &str,
+        body: Value,
+        session: Option<&CreatedSession>,
+        csrf: bool,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/api/v1/settings")
+            .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+            .header("content-type", "application/json");
+        if let Some(session) = session {
+            request = request.header("cookie", format!("pikalot_session={}", session.token));
+            if csrf {
+                request = request.header("x-csrf-token", &session.session.csrf_token);
+            }
+        } else {
+            request = request.header(
+                "authorization",
+                "Bearer pkl_12345678901234567890123456789012",
+            );
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn settings_response_and_atomic_updates_require_admin_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        initialize(
+            &path,
+            &[migrations::core()],
+            InitOptions {
+                panel_port: 8008,
+                agent_address: "example.com:8008",
+                agent_tls: false,
+                site_name: "测试站点",
+                admin_user: "admin",
+                password: Some("test-password"),
+            },
+        )
+        .unwrap();
+        let db = Arc::new(Database::open(path).unwrap());
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO users (username, password_hash, role, agent_secret)
+                 SELECT 'member', password_hash, 'member', 'test-member-secret'
+                 FROM users WHERE username = 'admin'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let context = AuthContext::with_clock(db.clone(), Arc::new(|| 1_000_000));
+        let admin = login(&db, "admin", "test-password", "127.0.0.1", 1_000_000)
+            .await
+            .unwrap();
+        let member = login(&db, "member", "test-password", "127.0.0.1", 1_000_000)
+            .await
+            .unwrap();
+        let ips = ClientIps::new(
+            vec!["127.0.0.1/32".parse().unwrap()],
+            IpSource::new(true, String::new()).unwrap(),
+            IpSource::new(true, String::new()).unwrap(),
+        );
+        let probe_ip = |Extension(ip): Extension<ClientIp>| async move { ip.0.to_string() };
+        let router = http::finish(
+            mount(http::routes())
+                .route("/api/v1/ip", get(probe_ip))
+                .route("/agent/v1/ip", get(probe_ip)),
+            ips,
+        )
+        .layer(Extension(context));
+        let defaults = json!({
+            "site_name": "测试站点",
+            "language": "zh-CN",
+            "custom_code": "",
+            "dashboard_custom_code": "",
+            "oauth2_callback_host": "",
+            "reserved_hosts": [],
+            "default_packet_size": 1200,
+            "default_probe_mode": "large",
+            "dispatch_timeout_secs": 60,
+            "ddns_dns_servers": [],
+            "web_real_ip_header": "",
+            "web_use_direct_ip": true,
+            "agent_real_ip_header": "",
+            "agent_use_direct_ip": true,
+            "ip_change_notify": {
+                "enabled": false,
+                "cover": "exclude",
+                "server_ids": [],
+                "notification_group_id": null,
+                "show_full_ip": false
+            },
+            "mcp_enabled": false
+        });
+        let (status, response) = request(&router, "GET", Value::Null, Some(&admin), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response["data"], defaults);
+
+        for method in ["GET", "PATCH"] {
+            assert_eq!(
+                request(&router, method, json!({}), Some(&member), true)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                request(&router, method, json!({}), None, false).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let (status, response) = request(&router, "PATCH", json!({}), Some(&admin), false).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(response["error"]["code"], "CSRF_INVALID");
+
+        for (field, value) in [
+            ("default_packet_size", json!(1200)),
+            ("panel_port", json!(9000)),
+            ("agent_address", json!("example.com:9000")),
+            ("agent_tls", json!(true)),
+            ("dispatch_timeout_secs", json!(9)),
+            ("dispatch_timeout_secs", json!(3601)),
+            ("web_real_ip_header", json!("invalid header")),
+        ] {
+            let (status, response) = request(
+                &router,
+                "PATCH",
+                json!({"site_name": "不应写入", (field): value}),
+                Some(&admin),
+                true,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(response["error"]["fields"][field], "invalid");
+        }
+        assert_eq!(
+            request(&router, "GET", Value::Null, Some(&admin), false)
+                .await
+                .1["data"],
+            defaults
+        );
+        let (status, response) = request(
+            &router,
+            "PATCH",
+            json!({"site_name": "新站点", "dispatch_timeout_secs": 120}),
+            Some(&admin),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let mut expected = defaults;
+        expected["site_name"] = json!("新站点");
+        expected["dispatch_timeout_secs"] = json!(120);
+        assert_eq!(response["data"], expected);
+        assert_eq!(
+            request(&router, "GET", Value::Null, Some(&admin), false)
+                .await
+                .1["data"],
+            expected
+        );
+
+        let web = "/api/v1/ip";
+        let agent = "/agent/v1/ip";
+        for path in [web, agent] {
+            assert_eq!(resolved_ip(&router, path).await, "127.0.0.1");
+        }
+        for (patch, web_ip, agent_ip) in [
+            (
+                json!({
+                    "web_real_ip_header": "x-web-ip",
+                    "web_use_direct_ip": false,
+                    "agent_real_ip_header": "x-agent-ip",
+                    "agent_use_direct_ip": false
+                }),
+                "192.0.2.1",
+                "192.0.2.2",
+            ),
+            (
+                json!({
+                    "web_real_ip_header": "x-new-web-ip",
+                    "agent_real_ip_header": "x-new-agent-ip"
+                }),
+                "192.0.2.3",
+                "192.0.2.4",
+            ),
+        ] {
+            let (status, response) = request(&router, "PATCH", patch, Some(&admin), true).await;
+            assert_eq!(status, StatusCode::OK);
+            expected = response["data"].clone();
+            assert_eq!(resolved_ip(&router, web).await, web_ip);
+            assert_eq!(resolved_ip(&router, agent).await, agent_ip);
+        }
+        let (status, response) = request(
+            &router,
+            "PATCH",
+            json!({
+                "web_use_direct_ip": true,
+                "agent_use_direct_ip": true,
+                "agent_real_ip_header": "invalid header"
+            }),
+            Some(&admin),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response["error"]["fields"]["agent_real_ip_header"],
+            "invalid"
+        );
+        assert_eq!(
+            request(&router, "GET", Value::Null, Some(&admin), false)
+                .await
+                .1["data"],
+            expected
+        );
+        assert_eq!(resolved_ip(&router, web).await, "192.0.2.3");
+        assert_eq!(resolved_ip(&router, agent).await, "192.0.2.4");
+
+        let (status, _) = request(
+            &router,
+            "PATCH",
+            json!({"web_use_direct_ip": true, "agent_use_direct_ip": true}),
+            Some(&admin),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for path in [web, agent] {
+            assert_eq!(resolved_ip(&router, path).await, "127.0.0.1");
+        }
+    }
+}

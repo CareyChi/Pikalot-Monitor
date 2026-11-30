@@ -1,0 +1,7 @@
+[package]
+name = "pikalot-ext-traffic"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pikalot-ext-api = { path = "../ext-api" }

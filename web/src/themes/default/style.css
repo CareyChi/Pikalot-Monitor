@@ -1,0 +1,304 @@
+/* 默认主题样式（限定在宿主 .pk-theme 根节点内，依据 docs/ui.md §2、§3.3 与 docs/themes.md §1） */
+
+.pk-theme .pk-default-card {
+  display: flex;
+  align-items: center;
+  min-height: 60px;
+  padding: 12px 16px;
+  border-radius: var(--pk-card-radius);
+  background-color: var(--pk-card);
+  color: var(--pk-foreground);
+  box-shadow: 0 0 0 1px var(--pk-card-ring), var(--pk-card-shadow);
+  font-family: var(--pk-font-sans);
+  box-sizing: border-box;
+}
+
+.pk-theme .pk-default-card__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  min-height: 36px;
+}
+
+.pk-theme .pk-default-card__name-col {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.pk-theme .pk-default-card__identity {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pk-theme .pk-default-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pk-theme .pk-default-card__flag {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pk-theme .pk-default-card__name {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--pk-foreground);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pk-theme .pk-default-card__status-bar {
+  display: block;
+  width: 90%;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 9999px;
+  background-color: var(--pk-offline);
+}
+
+.pk-theme .pk-default-card__status-bar--online {
+  background-color: var(--pk-online);
+}
+
+.pk-theme .pk-default-card__status-bar--offline {
+  background-color: var(--pk-offline);
+}
+
+.pk-theme .pk-default-card__metrics {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 10px;
+  row-gap: 4px;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-theme .pk-default-card__metric-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pk-theme .pk-default-card__metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-card__icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--pk-foreground);
+}
+
+.pk-theme .pk-default-card__metric-val--pct {
+  display: inline-block;
+  width: 4.5ch;
+  text-align: left;
+}
+
+.pk-theme .pk-default-card__metric-val--speed {
+  display: inline-block;
+  width: 8ch;
+  text-align: left;
+  color: var(--pk-foreground);
+}
+
+.pk-theme .pk-default-card__metric-val--green {
+  color: var(--pk-status-green);
+}
+
+.pk-theme .pk-default-card__metric-val--orange {
+  color: var(--pk-status-orange);
+}
+
+.pk-theme .pk-default-card__metric-val--red {
+  color: var(--pk-status-red);
+}
+
+.pk-theme .pk-default-card__metric-val--normal {
+  color: var(--pk-foreground);
+}
+
+@media (max-width: 1023px) {
+  .pk-theme .pk-default-card {
+    min-height: 56px;
+  }
+
+  .pk-theme .pk-default-card__row {
+    min-height: 32px;
+    column-gap: 8px;
+  }
+
+  .pk-theme .pk-default-card__metrics {
+    font-size: 10px;
+    column-gap: 6px;
+  }
+
+  .pk-theme .pk-default-card__icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  .pk-theme .pk-default-card__metric-val--speed {
+    width: 7ch;
+  }
+}
+
+.pk-theme .pk-default-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--pk-space-4, 16px);
+  width: 100%;
+  font-family: var(--pk-font-sans);
+}
+
+.pk-theme .pk-default-overview__card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: 16px 20px;
+  border: 0;
+  border-radius: var(--pk-card-radius);
+  background-color: var(--pk-card);
+  color: var(--pk-foreground);
+  box-shadow: 0 0 0 1px var(--pk-card-ring), var(--pk-card-shadow);
+  text-align: left;
+  box-sizing: border-box;
+}
+
+.pk-theme .pk-default-overview__card--interactive {
+  cursor: pointer;
+}
+
+.pk-theme .pk-default-overview__card--interactive:focus-visible {
+  outline: none;
+  box-shadow: var(--pk-focus-ring);
+}
+
+.pk-theme .pk-default-overview__card--active-online {
+  box-shadow: 0 0 0 2px var(--pk-online), var(--pk-card-shadow);
+}
+
+.pk-theme .pk-default-overview__card--active-offline {
+  box-shadow: 0 0 0 2px var(--pk-offline), var(--pk-card-shadow);
+}
+
+.pk-theme .pk-default-overview__title {
+  font-size: var(--pk-text-md, 16px);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--pk-foreground);
+  margin-bottom: var(--pk-space-2, 8px);
+}
+
+.pk-theme .pk-default-overview__metric {
+  display: flex;
+  align-items: center;
+  gap: var(--pk-space-2, 8px);
+  min-width: 0;
+}
+
+.pk-theme .pk-default-overview__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--pk-radius-pill, 9999px);
+  flex-shrink: 0;
+}
+
+.pk-theme .pk-default-overview__dot--total {
+  background-color: var(--pk-badge-blue, #2563eb);
+}
+
+.pk-theme .pk-default-overview__dot--online {
+  background-color: var(--pk-online, #00c950);
+}
+
+.pk-theme .pk-default-overview__dot--offline {
+  background-color: var(--pk-offline, #fb2c36);
+}
+
+.pk-theme .pk-default-overview__value {
+  font-size: var(--pk-text-xl, 24px);
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.pk-theme .pk-default-overview__net-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pk-space-2, 8px);
+  font-size: var(--pk-text-sm, 12px);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: var(--pk-space-1, 4px);
+}
+
+.pk-theme .pk-default-overview__net-up {
+  color: var(--pk-badge-blue, #2563eb);
+}
+
+.pk-theme .pk-default-overview__net-down {
+  color: var(--pk-badge-purple, #7c3aed);
+}
+
+.pk-theme .pk-default-overview__net-speeds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pk-space-2, 8px);
+  font-size: var(--pk-text-sm, 12px);
+  font-weight: 700;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-theme .pk-default-overview__speed-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pk-space-1, 4px);
+  min-width: 0;
+}
+
+.pk-theme .pk-default-overview__speed-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1023px) {
+  .pk-theme .pk-default-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--pk-space-3, 12px);
+  }
+
+  .pk-theme .pk-default-overview__card {
+    padding: 14px 16px;
+  }
+
+  .pk-theme .pk-default-overview__net-speeds {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--pk-space-1, 4px);
+  }
+}

@@ -1,0 +1,1178 @@
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use pikalot_protocol::{
+    envelope::Payload, Uninstall, UninstallResult, UninstallStatus, UpdateAgent, UpdateResult,
+    UpdateStatus,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::time::{sleep, timeout};
+
+use crate::{AgentError, Session};
+
+pub const REPO_URL: &str = "https://github.com/CareyChi/Pikalot-Monitor";
+pub const AGENT_VERSION: &str = match option_env!("RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+#[cfg(target_os = "linux")]
+pub const SERVICE_NAME: &str = "pikalot-agent";
+#[cfg(windows)]
+pub const SERVICE_NAME: &str = "PikalotAgent";
+
+#[cfg(target_os = "linux")]
+const BIN_NAME: &str = "pikalot-agent";
+#[cfg(windows)]
+const BIN_NAME: &str = "pikalot-agent.exe";
+
+const CHECKSUMS_NAME: &str = "SHA256SUMS";
+const CHECKSUMS_LIMIT: usize = 1024 * 1024;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const HEALTH_WINDOW: Duration = Duration::from_secs(30);
+const HEALTH_POLL: Duration = Duration::from_secs(1);
+const UNINSTALL_DELAY: Duration = Duration::from_secs(5);
+const PENDING_RESULT_POLL: Duration = Duration::from_secs(2);
+const PENDING_RESULT_WINDOW: Duration = Duration::from_secs(45);
+
+pub fn version_line() -> String {
+    format!("pikalot-agent {AGENT_VERSION}")
+}
+
+pub(crate) fn asset_name() -> Result<&'static str, AgentError> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Ok("pikalot-agent-linux-amd64.tar.gz")
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Ok("pikalot-agent-linux-arm64.tar.gz")
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        Ok("pikalot-agent-windows-amd64.zip")
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(windows, target_arch = "x86_64"),
+    )))]
+    {
+        Err(format!(
+            "不支持当前平台架构：{}/{}",
+            env::consts::OS,
+            env::consts::ARCH
+        )
+        .into())
+    }
+}
+
+pub(crate) fn default_install_dir() -> Result<PathBuf, AgentError> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PathBuf::from("/opt/pikalot/agent"))
+    }
+    #[cfg(windows)]
+    {
+        Ok(
+            PathBuf::from(env::var_os("ProgramFiles").ok_or("缺少 ProgramFiles")?)
+                .join("Pikalot Agent"),
+        )
+    }
+}
+
+pub(crate) fn default_config_dir() -> Result<PathBuf, AgentError> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PathBuf::from("/etc/pikalot"))
+    }
+    #[cfg(windows)]
+    {
+        Ok(
+            PathBuf::from(env::var_os("ProgramData").ok_or("缺少 ProgramData")?)
+                .join("Pikalot Agent"),
+        )
+    }
+}
+
+pub(crate) fn default_target_bin() -> Result<PathBuf, AgentError> {
+    Ok(default_install_dir()?.join(BIN_NAME))
+}
+
+pub(crate) fn default_result_file() -> Result<PathBuf, AgentError> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(default_install_dir()?.join("update-result.toml"))
+    }
+    #[cfg(windows)]
+    {
+        Ok(default_config_dir()?.join("update-result.toml"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UpdateResultRecord {
+    pub version: String,
+    pub status: String,
+    pub error: String,
+}
+
+impl UpdateResultRecord {
+    fn to_proto(&self) -> Result<UpdateResult, AgentError> {
+        let status = match self.status.as_str() {
+            "succeeded" => UpdateStatus::Succeeded,
+            "rolled_back" => UpdateStatus::RolledBack,
+            other => return Err(format!("未知更新结果状态：{other}").into()),
+        };
+        Ok(UpdateResult {
+            version: self.version.clone(),
+            status: status as i32,
+            error: self.error.clone(),
+        })
+    }
+}
+
+pub(crate) fn write_update_result(
+    path: &Path,
+    record: &UpdateResultRecord,
+) -> Result<(), AgentError> {
+    let parent = path.parent().ok_or("更新结果文件路径缺少父目录")?;
+    fs::create_dir_all(parent)?;
+    let content = toml::to_string(record)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".update-result-")
+        .tempfile_in(parent)?;
+    file.write_all(content.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+pub(crate) fn read_update_result(path: &Path) -> Result<Option<UpdateResult>, AgentError> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let record: UpdateResultRecord = toml::from_str(&content)?;
+    Ok(Some(record.to_proto()?))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifecycleState {
+    Idle,
+    Updating,
+    Uninstalling,
+}
+
+pub(crate) trait ProcessLauncher: Send + Sync {
+    fn spawn_update_apply(
+        &self,
+        version: &str,
+        new_bin: &Path,
+        target_bin: &Path,
+        result_file: &Path,
+        staging_dir: &Path,
+    ) -> Result<(), AgentError>;
+
+    fn spawn_uninstall_apply(&self) -> Result<(), AgentError>;
+}
+
+pub(crate) struct SystemLauncher;
+
+impl ProcessLauncher for SystemLauncher {
+    fn spawn_update_apply(
+        &self,
+        version: &str,
+        new_bin: &Path,
+        target_bin: &Path,
+        result_file: &Path,
+        staging_dir: &Path,
+    ) -> Result<(), AgentError> {
+        let args = [
+            OsString::from("update-apply"),
+            OsString::from("--version"),
+            OsString::from(version),
+            OsString::from("--new-bin"),
+            new_bin.as_os_str().to_owned(),
+            OsString::from("--target-bin"),
+            target_bin.as_os_str().to_owned(),
+            OsString::from("--result-file"),
+            result_file.as_os_str().to_owned(),
+            OsString::from("--staging-dir"),
+            staging_dir.as_os_str().to_owned(),
+        ];
+        spawn_detached("update", Some(staging_dir), &args)
+    }
+
+    fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
+        let args = [OsString::from("uninstall-apply")];
+        spawn_detached("uninstall", None, &args)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_detached(
+    kind: &str,
+    _staging_dir: Option<&Path>,
+    args: &[OsString],
+) -> Result<(), AgentError> {
+    let exe = env::current_exe()?;
+    let unit = format!("pikalot-agent-{kind}-{}", uuid::Uuid::new_v4().simple());
+    let output = Command::new("systemd-run")
+        .arg(format!("--unit={unit}"))
+        .arg("--collect")
+        .arg("--")
+        .arg(&exe)
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!("systemd-run 退出码：{}", output.status)
+        } else {
+            stderr
+        };
+        return Err(detail.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn spawn_detached(
+    kind: &str,
+    staging_dir: Option<&Path>,
+    args: &[OsString],
+) -> Result<(), AgentError> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let current_exe = env::current_exe()?;
+    let helper_exe = match staging_dir {
+        Some(dir) => dir.join(format!("pikalot-agent-{kind}.exe")),
+        None => env::temp_dir().join(format!(
+            "pikalot-agent-{kind}-{}.exe",
+            uuid::Uuid::new_v4().simple()
+        )),
+    };
+    fs::copy(&current_exe, &helper_exe)?;
+    Command::new(&helper_exe)
+        .args(args)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+        .spawn()?;
+    Ok(())
+}
+
+pub(crate) struct LifecycleManager {
+    download_base: String,
+    current_version: String,
+    target_bin: Option<PathBuf>,
+    result_file: Option<PathBuf>,
+    launcher: Arc<dyn ProcessLauncher>,
+    state: Mutex<LifecycleState>,
+}
+
+impl Default for LifecycleManager {
+    fn default() -> Self {
+        Self {
+            download_base: REPO_URL.into(),
+            current_version: AGENT_VERSION.into(),
+            target_bin: None,
+            result_file: None,
+            launcher: Arc::new(SystemLauncher),
+            state: Mutex::new(LifecycleState::Idle),
+        }
+    }
+}
+
+impl LifecycleManager {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        download_base: String,
+        current_version: String,
+        target_bin: PathBuf,
+        result_file: PathBuf,
+        launcher: Arc<dyn ProcessLauncher>,
+    ) -> Self {
+        Self {
+            download_base,
+            current_version,
+            target_bin: Some(target_bin),
+            result_file: Some(result_file),
+            launcher,
+            state: Mutex::new(LifecycleState::Idle),
+        }
+    }
+
+    fn resolve_target_bin(&self) -> Result<PathBuf, AgentError> {
+        match &self.target_bin {
+            Some(path) => Ok(path.clone()),
+            None => default_target_bin(),
+        }
+    }
+
+    fn resolve_result_file(&self) -> Result<PathBuf, AgentError> {
+        match &self.result_file {
+            Some(path) => Ok(path.clone()),
+            None => default_result_file(),
+        }
+    }
+
+    pub(crate) async fn report_pending_result(self: Arc<Self>, session: Session) {
+        let result_file = match self.resolve_result_file() {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!(%error, "无法解析更新结果文件路径");
+                return;
+            }
+        };
+        let deadline = Instant::now() + PENDING_RESULT_WINDOW;
+        loop {
+            match read_update_result(&result_file) {
+                Ok(Some(result)) => {
+                    if session.send(Payload::UpdateResult(result)).await.is_ok() {
+                        if let Err(error) = fs::remove_file(&result_file) {
+                            if error.kind() != io::ErrorKind::NotFound {
+                                tracing::warn!(%error, "删除更新结果文件失败");
+                            }
+                        }
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "读取更新结果文件失败");
+                    let _ = fs::remove_file(&result_file);
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            sleep(PENDING_RESULT_POLL).await;
+        }
+    }
+
+    pub(crate) fn handle_update(
+        self: &Arc<Self>,
+        session: Session,
+        disable_force_update: bool,
+        request: UpdateAgent,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if *state == LifecycleState::Uninstalling {
+                tracing::info!(version = %request.version, "卸载进行中，忽略更新指令");
+                return;
+            }
+            if disable_force_update {
+                drop(state);
+                tokio::spawn(async move {
+                    let _ = session
+                        .send(Payload::UpdateResult(UpdateResult {
+                            version: request.version,
+                            status: UpdateStatus::Disabled as i32,
+                            error: "节点已禁用强制更新".into(),
+                        }))
+                        .await;
+                });
+                return;
+            }
+            if request.version == self.current_version {
+                drop(state);
+                tokio::spawn(async move {
+                    let _ = session
+                        .send(Payload::UpdateResult(UpdateResult {
+                            version: request.version,
+                            status: UpdateStatus::Succeeded as i32,
+                            error: String::new(),
+                        }))
+                        .await;
+                });
+                return;
+            }
+            if *state == LifecycleState::Updating {
+                tracing::info!(version = %request.version, "已有更新任务进行中，忽略重复指令");
+                return;
+            }
+            *state = LifecycleState::Updating;
+        }
+
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            let result = manager.execute_update(&request.version).await;
+            if let Err((status, error)) = result {
+                {
+                    let mut state = manager.state.lock().unwrap();
+                    if *state == LifecycleState::Updating {
+                        *state = LifecycleState::Idle;
+                    }
+                }
+                tracing::warn!(version = %request.version, %error, "节点端更新失败");
+                let _ = session
+                    .send(Payload::UpdateResult(UpdateResult {
+                        version: request.version,
+                        status: status as i32,
+                        error,
+                    }))
+                    .await;
+            }
+        });
+    }
+
+    async fn execute_update(&self, version: &str) -> Result<(), (UpdateStatus, String)> {
+        let asset =
+            asset_name().map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
+        let target_bin = self
+            .resolve_target_bin()
+            .map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
+        let result_file = self
+            .resolve_result_file()
+            .map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
+
+        let prepared = download_and_prepare(&self.download_base, version, asset)
+            .await
+            .map_err(|error| match error {
+                PrepareError::Download(msg) => (UpdateStatus::DownloadFailed, msg),
+                PrepareError::Verify(msg) => (UpdateStatus::VerifyFailed, msg),
+            })?;
+
+        let staging_path = prepared.staging_dir.keep();
+        if let Err(error) = self.launcher.spawn_update_apply(
+            version,
+            &prepared.new_bin,
+            &target_bin,
+            &result_file,
+            &staging_path,
+        ) {
+            let _ = fs::remove_dir_all(&staging_path);
+            return Err((
+                UpdateStatus::DownloadFailed,
+                format!("启动独立更新进程失败：{error}"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn handle_uninstall(
+        self: &Arc<Self>,
+        session: Session,
+        disable_remote_uninstall: bool,
+        request: Uninstall,
+    ) {
+        if disable_remote_uninstall {
+            tokio::spawn(async move {
+                let _ = session
+                    .send(Payload::UninstallResult(UninstallResult {
+                        request_id: request.request_id,
+                        status: UninstallStatus::Disabled as i32,
+                        error: "节点已禁用远程卸载".into(),
+                    }))
+                    .await;
+            });
+            return;
+        }
+
+        let response = {
+            let mut state = self.state.lock().unwrap();
+            match *state {
+                LifecycleState::Uninstalling => UninstallResult {
+                    request_id: request.request_id,
+                    status: UninstallStatus::Accepted as i32,
+                    error: String::new(),
+                },
+                LifecycleState::Updating => UninstallResult {
+                    request_id: request.request_id,
+                    status: UninstallStatus::Failed as i32,
+                    error: "正在更新".into(),
+                },
+                LifecycleState::Idle => match self.launcher.spawn_uninstall_apply() {
+                    Ok(()) => {
+                        *state = LifecycleState::Uninstalling;
+                        UninstallResult {
+                            request_id: request.request_id,
+                            status: UninstallStatus::Accepted as i32,
+                            error: String::new(),
+                        }
+                    }
+                    Err(error) => UninstallResult {
+                        request_id: request.request_id,
+                        status: UninstallStatus::Failed as i32,
+                        error: format!("启动独立卸载进程失败：{error}"),
+                    },
+                },
+            }
+        };
+
+        tokio::spawn(async move {
+            let _ = session.send(Payload::UninstallResult(response)).await;
+        });
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum PrepareError {
+    Download(String),
+    Verify(String),
+}
+
+pub(crate) struct PreparedUpdate {
+    pub staging_dir: tempfile::TempDir,
+    pub new_bin: PathBuf,
+}
+
+pub(crate) fn release_url(
+    download_base: &str,
+    version: &str,
+    asset: &str,
+) -> Result<String, AgentError> {
+    if version.is_empty()
+        || version.contains("..")
+        || version.bytes().any(|byte| {
+            byte.is_ascii_control()
+                || byte.is_ascii_whitespace()
+                || matches!(byte, b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return Err(format!("非法版本号：{version}").into());
+    }
+    let tag = format!("agent-v{version}");
+    let encoded_tag = tag.replace('+', "%2B");
+    let base = download_base.trim_end_matches('/');
+    Ok(format!("{base}/releases/download/{encoded_tag}/{asset}"))
+}
+
+pub(crate) fn parse_sha256sums(content: &str, asset_name: &str) -> Option<String> {
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.len() <= 65 {
+            continue;
+        }
+        let (digest, rest) = line.split_at(64);
+        if !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        if !rest.starts_with(|ch: char| ch.is_ascii_whitespace()) {
+            continue;
+        }
+        let file = rest.trim_start();
+        let file = file.strip_prefix('*').unwrap_or(file);
+        if file == asset_name {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub(crate) async fn download_and_prepare(
+    download_base: &str,
+    version: &str,
+    asset_name: &str,
+) -> Result<PreparedUpdate, PrepareError> {
+    let sums_url = release_url(download_base, version, CHECKSUMS_NAME)
+        .map_err(|error| PrepareError::Download(error.to_string()))?;
+    let asset_url = release_url(download_base, version, asset_name)
+        .map_err(|error| PrepareError::Download(error.to_string()))?;
+
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|error| PrepareError::Download(format!("创建下载客户端失败：{error}")))?;
+
+    let staging_dir = tempfile::Builder::new()
+        .prefix("pikalot-update-")
+        .tempdir()
+        .map_err(|error| PrepareError::Download(format!("创建临时目录失败：{error}")))?;
+
+    let asset_path = staging_dir.path().join(asset_name);
+
+    let (expected_hash, actual_hash) = timeout(DOWNLOAD_TIMEOUT, async {
+        let sums_text = download_text(&client, &sums_url, CHECKSUMS_LIMIT).await?;
+        let expected = parse_sha256sums(&sums_text, asset_name).ok_or_else(|| {
+            PrepareError::Verify(format!("SHA256SUMS 中缺少资产 {asset_name} 的摘要"))
+        })?;
+        let actual = download_file_and_hash(&client, &asset_url, &asset_path).await?;
+        Ok::<_, PrepareError>((expected, actual))
+    })
+    .await
+    .map_err(|_| PrepareError::Download("下载超时（超过 10 分钟）".into()))??;
+
+    if actual_hash != expected_hash {
+        return Err(PrepareError::Verify(format!(
+            "SHA-256 校验不匹配：期望 {expected_hash}，实际 {actual_hash}"
+        )));
+    }
+
+    let extract_dir = staging_dir.path().join("extracted");
+    fs::create_dir_all(&extract_dir)
+        .map_err(|error| PrepareError::Download(format!("创建解压目录失败：{error}")))?;
+    let new_bin = extract_binary(&asset_path, &extract_dir)
+        .map_err(|error| PrepareError::Download(format!("解包更新资产失败：{error}")))?;
+
+    Ok(PreparedUpdate {
+        staging_dir,
+        new_bin,
+    })
+}
+
+async fn download_text(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+) -> Result<String, PrepareError> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| PrepareError::Download(format!("下载 {url} 失败：{error}")))?;
+    if !response.status().is_success() {
+        return Err(PrepareError::Download(format!(
+            "下载 {url} 返回状态 {}",
+            response.status()
+        )));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| PrepareError::Download(format!("读取 {url} 失败：{error}")))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(PrepareError::Download("SHA256SUMS 超过大小上限".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| PrepareError::Verify(format!("SHA256SUMS 非有效 UTF-8：{error}")))
+}
+
+async fn download_file_and_hash(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+) -> Result<String, PrepareError> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| PrepareError::Download(format!("下载 {url} 失败：{error}")))?;
+    if !response.status().is_success() {
+        return Err(PrepareError::Download(format!(
+            "下载 {url} 返回状态 {}",
+            response.status()
+        )));
+    }
+    let mut file = File::create(dest)
+        .map_err(|error| PrepareError::Download(format!("创建下载文件失败：{error}")))?;
+    let mut hasher = Sha256::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| PrepareError::Download(format!("读取 {url} 失败：{error}")))?
+    {
+        file.write_all(&chunk)
+            .map_err(|error| PrepareError::Download(format!("写入下载文件失败：{error}")))?;
+        hasher.update(&chunk);
+    }
+    file.flush()
+        .map_err(|error| PrepareError::Download(format!("刷新下载文件失败：{error}")))?;
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(windows)]
+fn extract_binary(archive_path: &Path, extract_dir: &Path) -> Result<PathBuf, AgentError> {
+    let file = File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(safe_path) = entry.enclosed_name() else {
+            return Err("压缩包包含非法路径".into());
+        };
+        if safe_path.file_name().and_then(|name| name.to_str()) == Some(BIN_NAME) {
+            let out_path = extract_dir.join(BIN_NAME);
+            let mut out_file = File::create(&out_path)?;
+            io::copy(&mut entry, &mut out_file)?;
+            out_file.sync_all()?;
+            return Ok(out_path);
+        }
+    }
+    Err(format!("压缩包中未找到 {BIN_NAME}").into())
+}
+
+#[cfg(target_os = "linux")]
+fn extract_binary(archive_path: &Path, extract_dir: &Path) -> Result<PathBuf, AgentError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = File::open(archive_path)?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path()?;
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err("压缩包包含非法路径".into());
+        }
+        if path.file_name().and_then(|name| name.to_str()) == Some(BIN_NAME) {
+            let out_path = extract_dir.join(BIN_NAME);
+            let mut out_file = File::create(&out_path)?;
+            io::copy(&mut entry, &mut out_file)?;
+            out_file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            out_file.sync_all()?;
+            return Ok(out_path);
+        }
+    }
+    Err(format!("压缩包中未找到 {BIN_NAME}").into())
+}
+
+pub(crate) trait ServiceControl {
+    fn stop(&mut self) -> Result<(), AgentError>;
+    fn start(&mut self) -> Result<(), AgentError>;
+    fn is_running(&mut self) -> Result<bool, AgentError>;
+}
+
+pub(crate) struct SystemServiceControl;
+
+#[cfg(target_os = "linux")]
+impl ServiceControl for SystemServiceControl {
+    fn stop(&mut self) -> Result<(), AgentError> {
+        run_systemctl(&["stop", SERVICE_NAME])
+    }
+
+    fn start(&mut self) -> Result<(), AgentError> {
+        run_systemctl(&["start", SERVICE_NAME])
+    }
+
+    fn is_running(&mut self) -> Result<bool, AgentError> {
+        let status = Command::new("systemctl")
+            .args(["is-active", "--quiet", SERVICE_NAME])
+            .status()?;
+        Ok(status.success())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_systemctl(args: &[&str]) -> Result<(), AgentError> {
+    let output = Command::new("systemctl").args(args).output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!(
+                "systemctl {} 失败（退出码 {}）",
+                args.join(" "),
+                output.status
+            )
+        } else {
+            stderr
+        };
+        return Err(detail.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+impl ServiceControl for SystemServiceControl {
+    fn stop(&mut self) -> Result<(), AgentError> {
+        use windows_service::{
+            service::{ServiceAccess, ServiceState},
+            service_manager::{ServiceManager, ServiceManagerAccess},
+        };
+
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let service = manager.open_service(
+            SERVICE_NAME,
+            ServiceAccess::STOP | ServiceAccess::QUERY_STATUS,
+        )?;
+        if service.query_status()?.current_state == ServiceState::Stopped {
+            return Ok(());
+        }
+        service.stop()?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if service.query_status()?.current_state == ServiceState::Stopped {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Err(format!("等待服务 {SERVICE_NAME} 停止超时").into())
+    }
+
+    fn start(&mut self) -> Result<(), AgentError> {
+        use windows_service::{
+            service::{ServiceAccess, ServiceState},
+            service_manager::{ServiceManager, ServiceManagerAccess},
+        };
+
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let service = manager.open_service(
+            SERVICE_NAME,
+            ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+        )?;
+        if service.query_status()?.current_state == ServiceState::Running {
+            return Ok(());
+        }
+        service.start::<&str>(&[])?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match service.query_status()?.current_state {
+                ServiceState::Running => return Ok(()),
+                ServiceState::Stopped => {
+                    return Err(format!("服务 {SERVICE_NAME} 启动后立即退出").into());
+                }
+                _ => std::thread::sleep(Duration::from_millis(500)),
+            }
+        }
+        Err(format!("等待服务 {SERVICE_NAME} 启动超时").into())
+    }
+
+    fn is_running(&mut self) -> Result<bool, AgentError> {
+        use windows_service::{
+            service::{ServiceAccess, ServiceState},
+            service_manager::{ServiceManager, ServiceManagerAccess},
+        };
+
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let service = manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)?;
+        Ok(service.query_status()?.current_state == ServiceState::Running)
+    }
+}
+
+pub(crate) struct UpdateApplyOptions {
+    pub version: String,
+    pub new_bin: PathBuf,
+    pub target_bin: PathBuf,
+    pub result_file: PathBuf,
+    pub staging_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApplyOutcome {
+    Succeeded,
+    RolledBack(String),
+}
+
+pub fn run_update_apply(args: impl IntoIterator<Item = OsString>) -> Result<(), AgentError> {
+    let mut version = None;
+    let mut new_bin = None;
+    let mut target_bin = None;
+    let mut result_file = None;
+    let mut staging_dir = None;
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let mut next_val = || iter.next().ok_or("update-apply 参数缺少值");
+        match arg.to_str() {
+            Some("--version") => {
+                version = Some(
+                    next_val()?
+                        .into_string()
+                        .map_err(|_| "--version 须为 UTF-8")?,
+                );
+            }
+            Some("--new-bin") => new_bin = Some(PathBuf::from(next_val()?)),
+            Some("--target-bin") => target_bin = Some(PathBuf::from(next_val()?)),
+            Some("--result-file") => result_file = Some(PathBuf::from(next_val()?)),
+            Some("--staging-dir") => staging_dir = Some(PathBuf::from(next_val()?)),
+            _ => return Err("未知 update-apply 参数".into()),
+        }
+    }
+
+    let opts = UpdateApplyOptions {
+        version: version.ok_or("update-apply 缺少 --version")?,
+        new_bin: new_bin.ok_or("update-apply 缺少 --new-bin")?,
+        target_bin: match target_bin {
+            Some(path) => path,
+            None => default_target_bin()?,
+        },
+        result_file: match result_file {
+            Some(path) => path,
+            None => default_result_file()?,
+        },
+        staging_dir,
+    };
+
+    let mut controller = SystemServiceControl;
+    match apply_update(&opts, &mut controller, HEALTH_WINDOW, HEALTH_POLL)? {
+        ApplyOutcome::Succeeded => Ok(()),
+        ApplyOutcome::RolledBack(reason) => Err(reason.into()),
+    }
+}
+
+pub(crate) fn apply_update(
+    opts: &UpdateApplyOptions,
+    controller: &mut dyn ServiceControl,
+    health_window: Duration,
+    poll_interval: Duration,
+) -> Result<ApplyOutcome, AgentError> {
+    let backup_bin = backup_path(&opts.target_bin);
+    controller.stop()?;
+
+    if let Err(replace_err) = replace_binary(&opts.target_bin, &opts.new_bin, &backup_bin) {
+        let reason = format!("替换程序失败：{replace_err}");
+        let _ = rollback_binary(&opts.target_bin, &backup_bin);
+        let _ = write_update_result(
+            &opts.result_file,
+            &UpdateResultRecord {
+                version: opts.version.clone(),
+                status: "rolled_back".into(),
+                error: reason.clone(),
+            },
+        );
+        let _ = controller.start();
+        cleanup_staging(opts.staging_dir.as_deref());
+        return Ok(ApplyOutcome::RolledBack(reason));
+    }
+
+    let failure = match controller.start() {
+        Ok(()) => wait_healthy(controller, health_window, poll_interval),
+        Err(error) => Some(format!("新版本启动失败：{error}")),
+    };
+
+    if let Some(reason) = failure {
+        let _ = controller.stop();
+        rollback_binary(&opts.target_bin, &backup_bin)?;
+        write_update_result(
+            &opts.result_file,
+            &UpdateResultRecord {
+                version: opts.version.clone(),
+                status: "rolled_back".into(),
+                error: reason.clone(),
+            },
+        )?;
+        controller.start()?;
+        cleanup_staging(opts.staging_dir.as_deref());
+        return Ok(ApplyOutcome::RolledBack(reason));
+    }
+
+    let _ = remove_if_exists(&backup_bin);
+    write_update_result(
+        &opts.result_file,
+        &UpdateResultRecord {
+            version: opts.version.clone(),
+            status: "succeeded".into(),
+            error: String::new(),
+        },
+    )?;
+    cleanup_staging(opts.staging_dir.as_deref());
+    Ok(ApplyOutcome::Succeeded)
+}
+
+fn wait_healthy(
+    controller: &mut dyn ServiceControl,
+    health_window: Duration,
+    poll_interval: Duration,
+) -> Option<String> {
+    let start = Instant::now();
+    let step = poll_interval.max(Duration::from_millis(10));
+    while start.elapsed() < health_window {
+        let remaining = health_window.saturating_sub(start.elapsed());
+        std::thread::sleep(step.min(remaining));
+        match controller.is_running() {
+            Ok(true) => {}
+            Ok(false) => {
+                return Some(format!(
+                    "新版本在 {} 秒内退出",
+                    start.elapsed().as_secs().max(1)
+                ));
+            }
+            Err(error) => return Some(format!("检查新版本运行状态失败：{error}")),
+        }
+    }
+    None
+}
+
+fn backup_path(target_bin: &Path) -> PathBuf {
+    let mut name = target_bin
+        .file_name()
+        .expect("目标程序路径有文件名")
+        .to_os_string();
+    name.push(".old");
+    target_bin.with_file_name(name)
+}
+
+fn staging_new_path(target_bin: &Path) -> PathBuf {
+    let mut name = target_bin
+        .file_name()
+        .expect("目标程序路径有文件名")
+        .to_os_string();
+    name.push(".new");
+    target_bin.with_file_name(name)
+}
+
+fn replace_binary(target_bin: &Path, new_bin: &Path, backup_bin: &Path) -> Result<(), AgentError> {
+    let parent = target_bin.parent().ok_or("目标程序路径缺少父目录")?;
+    fs::create_dir_all(parent)?;
+    let staged_new = staging_new_path(target_bin);
+    remove_if_exists(&staged_new)?;
+    {
+        let mut src = File::open(new_bin)?;
+        let mut dst = File::create(&staged_new)?;
+        io::copy(&mut src, &mut dst)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            dst.set_permissions(fs::Permissions::from_mode(0o755))?;
+        }
+        dst.sync_all()?;
+    }
+
+    remove_if_exists(backup_bin)?;
+    if target_bin.exists() {
+        fs::rename(target_bin, backup_bin)?;
+    }
+    if let Err(error) = fs::rename(&staged_new, target_bin) {
+        let _ = remove_if_exists(&staged_new);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn rollback_binary(target_bin: &Path, backup_bin: &Path) -> Result<(), AgentError> {
+    if !backup_bin.exists() {
+        return Ok(());
+    }
+    remove_if_exists(target_bin)?;
+    fs::rename(backup_bin, target_bin)?;
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn cleanup_staging(staging_dir: Option<&Path>) {
+    if let Some(dir) = staging_dir {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+pub fn run_uninstall_apply(args: impl IntoIterator<Item = OsString>) -> Result<(), AgentError> {
+    if args.into_iter().next().is_some() {
+        return Err("uninstall-apply 不接受额外参数".into());
+    }
+    std::thread::sleep(UNINSTALL_DELAY);
+    uninstall_system()
+}
+
+#[cfg(target_os = "linux")]
+fn uninstall_system() -> Result<(), AgentError> {
+    let _ = run_systemctl(&["stop", SERVICE_NAME]);
+    let _ = run_systemctl(&["disable", SERVICE_NAME]);
+    remove_if_exists(Path::new("/etc/systemd/system/pikalot-agent.service"))?;
+    let _ = run_systemctl(&["daemon-reload"]);
+
+    let install_dir = default_install_dir()?;
+    if install_dir.exists() {
+        fs::remove_dir_all(&install_dir)?;
+    }
+    let install_root = install_dir.parent().ok_or("节点端安装目录缺少上级目录")?;
+    remove_dir_if_empty(install_root)?;
+    let config_file = default_config_dir()?.join("agent.toml");
+    remove_if_exists(&config_file)?;
+    remove_dir_if_empty(&default_config_dir()?)?;
+    Ok(())
+}
+
+/// 仅删除空目录：不存在或非空时保留，其他错误上报。
+#[cfg(target_os = "linux")]
+fn remove_dir_if_empty(path: &Path) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn uninstall_system() -> Result<(), AgentError> {
+    delete_windows_service()?;
+    let install_dir = default_install_dir()?;
+    if install_dir.exists() {
+        fs::remove_dir_all(&install_dir)?;
+    }
+    let config_dir = default_config_dir()?;
+    if config_dir.exists() {
+        fs::remove_dir_all(&config_dir)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn delete_windows_service() -> Result<(), AgentError> {
+    use windows_service::{
+        service::ServiceAccess,
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+
+    const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+
+    let mut controller = SystemServiceControl;
+    let _ = controller.stop();
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = match manager.open_service(
+        SERVICE_NAME,
+        ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
+    ) {
+        Ok(service) => service,
+        Err(windows_service::Error::Winapi(error))
+            if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    service.delete()?;
+    drop(service);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
+            Err(windows_service::Error::Winapi(error))
+                if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST) =>
+            {
+                return Ok(());
+            }
+            _ => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "lifecycle_tests.rs"]
+mod tests;

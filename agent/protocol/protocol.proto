@@ -1,0 +1,175 @@
+syntax = "proto3";
+package pikalot.protocol;
+
+message Envelope {
+  oneof payload {
+    Hello hello = 1;
+    Welcome welcome = 2;
+    Reject reject = 3;
+    UpdateAgent update_agent = 4;
+    UpdateResult update_result = 5;
+    Uninstall uninstall = 6;
+    UninstallResult uninstall_result = 7;
+    HostInfo host_info = 20;
+    Metrics metrics = 21;
+    PublicIp public_ip = 22;
+    ProbeResult probe_result = 23;
+    TaskResult task_result = 24;
+    EndpointResult endpoint_result = 25;
+    ConfigData config_data = 26;
+    ConfigSetResult config_set_result = 27;
+    StreamError stream_error = 28;
+    ProbeTask probe_task = 29;
+    SwitchEndpoint switch_endpoint = 30;
+    RunTask run_task = 31;
+    ConfigGet config_get = 32;
+    ConfigSet config_set = 33;
+    OpenStream open_stream = 34;
+  }
+  reserved 8 to 19;
+}
+message Hello {
+  uint32 protocol_version = 1;
+  string agent_version = 2;
+  string os = 3;
+  string arch = 4;
+  string secret = 5;
+  string uuid = 6;
+  string server_address = 7;
+  bool tls = 8;
+  bool force_update_disabled = 9;
+  bool remote_uninstall_disabled = 10;
+  bool probe = 11;
+}
+message Welcome { uint32 protocol_version = 1; }
+message Reject { RejectReason reason = 1; string detail = 2; }
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  REJECT_REASON_AUTH_FAILED = 1;
+  REJECT_REASON_OWNER_MISMATCH = 2;
+}
+message UpdateAgent { string version = 1; }
+message UpdateResult { string version = 1; UpdateStatus status = 2; string error = 3; }
+enum UpdateStatus {
+  UPDATE_STATUS_UNSPECIFIED = 0;
+  UPDATE_STATUS_SUCCEEDED = 1;
+  UPDATE_STATUS_DOWNLOAD_FAILED = 2;
+  UPDATE_STATUS_VERIFY_FAILED = 3;
+  UPDATE_STATUS_ROLLED_BACK = 4;
+  UPDATE_STATUS_DISABLED = 5;
+}
+message Uninstall { uint64 request_id = 1; }
+message UninstallResult { uint64 request_id = 1; UninstallStatus status = 2; string error = 3; }
+enum UninstallStatus {
+  UNINSTALL_STATUS_UNSPECIFIED = 0;
+  UNINSTALL_STATUS_ACCEPTED = 1;
+  UNINSTALL_STATUS_DISABLED = 2;
+  UNINSTALL_STATUS_FAILED = 3;
+}
+message HostInfo {
+  string platform = 1;
+  string platform_version = 2;
+  string cpu_model = 3;
+  uint32 cpu_cores = 4;
+  uint64 mem_total = 5;
+  uint64 swap_total = 6;
+  uint64 disk_total = 7;
+  optional string virtualization = 8;
+  uint64 boot_time = 9;
+  bool supports_terminal = 10;
+  bool supports_large_packet = 11;
+}
+message Metrics {
+  double cpu = 1;
+  uint64 mem_used = 2;
+  uint64 swap_used = 3;
+  uint64 disk_used = 4;
+  double net_up_speed = 5;
+  double net_down_speed = 6;
+  uint64 net_up_total = 7;
+  uint64 net_down_total = 8;
+  uint64 uptime = 9;
+  uint64 boot_time = 10;
+  optional double load1 = 11;
+  optional double load5 = 12;
+  optional double load15 = 13;
+  optional uint64 tcp_count = 14;
+  optional uint64 udp_count = 15;
+  optional uint64 process_count = 16;
+  optional double temperature = 17;
+}
+message PublicIp { optional string ipv4 = 1; optional string ipv6 = 2; bool use_ipv6_for_region = 3; }
+message ProbeResult {
+  message Certificate { uint64 not_after = 1; string issuer = 2; string sha256 = 3; }
+  uint64 task_id = 1;
+  uint64 service_id = 2;
+  bool success = 3;
+  optional double latency_ms = 4;
+  string error = 5;
+  bool large_packet_used = 6;
+  optional Certificate certificate = 7;
+}
+message TaskResult {
+  uint64 run_id = 1;
+  bool success = 2;
+  optional int32 exit_code = 3;
+  bytes output = 4;
+  bool truncated = 5;
+  uint64 duration_ms = 6;
+  optional TaskErrorCode error_code = 7;
+  optional string error = 8;
+}
+enum TaskErrorCode {
+  TASK_ERROR_UNSPECIFIED = 0;
+  TASK_ERROR_DISABLED = 1;
+  TASK_ERROR_TIMEOUT = 2;
+  TASK_ERROR_FAILED = 3;
+}
+message EndpointResult { uint64 seq = 1; bool success = 2; string error = 3; }
+message ConfigData { uint64 request_id = 1; optional NodeConfig config = 2; optional ConfigErrorCode error_code = 3; optional string error = 4; }
+enum ConfigErrorCode { CONFIG_ERROR_UNSPECIFIED = 0; CONFIG_ERROR_FAILED = 1; }
+message NodeConfig {
+  uint32 report_interval_secs = 1;
+  uint32 ip_report_period_secs = 2;
+  repeated string disk_allowlist = 3;
+  map<string, bool> nic_allowlist = 4;
+  bool disable_auto_update = 5;
+  bool disable_command_execute = 6;
+  bool disable_force_update = 7;
+  bool disable_nat = 8;
+  bool disable_probe = 9;
+  bool disable_remote_uninstall = 10;
+  bool temperature = 11;
+  bool skip_connection_count = 12;
+  bool skip_process_count = 13;
+  bool debug = 14;
+}
+message ConfigSetResult { uint64 request_id = 1; bool success = 2; string error = 3; }
+message StreamError { string token = 1; StreamErrorCode code = 2; string detail = 3; }
+enum StreamErrorCode {
+  STREAM_ERROR_UNSPECIFIED = 0;
+  STREAM_ERROR_DISABLED = 1;
+  STREAM_ERROR_UNSUPPORTED = 2;
+  STREAM_ERROR_FAILED = 3;
+}
+message ProbeTask {
+  uint64 task_id = 1;
+  uint64 service_id = 2;
+  ProbeType type = 3;
+  string target = 4;
+  bool large_packet = 5;
+  optional uint32 packet_size = 6;
+}
+enum ProbeType { PROBE_TYPE_UNSPECIFIED = 0; PROBE_TYPE_HTTP = 1; PROBE_TYPE_ICMP = 2; PROBE_TYPE_TCP = 3; }
+message SwitchEndpoint { uint64 seq = 1; string address = 2; bool tls = 3; }
+message RunTask { uint64 run_id = 1; string command = 2; }
+message ConfigGet { uint64 request_id = 1; }
+message ConfigSet { uint64 request_id = 1; NodeConfig config = 2; }
+message OpenStream {
+  string token = 1;
+  StreamKind kind = 2;
+  optional uint32 cols = 3;
+  optional uint32 rows = 4;
+  optional string local_address = 5;
+}
+enum StreamKind { STREAM_KIND_UNSPECIFIED = 0; STREAM_KIND_TERMINAL = 1; STREAM_KIND_FILE = 2; STREAM_KIND_NAT = 3; }

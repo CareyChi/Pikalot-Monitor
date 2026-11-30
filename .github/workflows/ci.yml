@@ -1,0 +1,1528 @@
+name: CI
+
+# 分组件检查与发版（docs/api.md §11）：
+# - Pull Request：只做检查与构建验证，不创建发布。
+# - 推送 main：按各组件最近一次已发布版本的提交到当前提交的改动，为有改动的组件发开发版（dev）；
+#   节点端先发布，主控发布依赖它成功。
+# - 正式版（stable）：只从 main 手动触发并选择组件；与推送使用不同并发组，不会被后续推送替换。
+
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  workflow_dispatch:
+    inputs:
+      master:
+        description: "发布主控正式版（只从 main 发布，只在用户要求时发版）"
+        type: boolean
+        default: false
+      agent:
+        description: "发布节点端正式版（只从 main 发布，只在用户要求时发版；与主控同时选择时节点端先发布）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('ci-stable-{0}', github.ref)) || format('ci-dev-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_REPO: ${{ github.repository }}
+  RUST_VERSION: "1.100.1"
+  NODE_VERSION: "24.22.3"
+  PNPM_VERSION: "12.24.0"
+  ZIG_VERSION: "0.15.2"
+  ZIG_SHA256: "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"
+  CARGO_ZIGBUILD_VERSION: "0.24.1"
+  PSSCRIPTANALYZER_VERSION: "1.25.0"
+
+jobs:
+  check:
+    name: 检查
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.detect.outputs.mode }}
+      master: ${{ steps.detect.outputs.master }}
+      agent: ${{ steps.detect.outputs.agent }}
+      web: ${{ steps.detect.outputs.web }}
+      scripts: ${{ steps.detect.outputs.scripts }}
+      ps_scripts: ${{ steps.detect.outputs.ps_scripts }}
+      release_master: ${{ steps.release.outputs.release_master }}
+      release_agent: ${{ steps.release.outputs.release_agent }}
+      build_master: ${{ steps.release.outputs.build_master }}
+      build_agent: ${{ steps.release.outputs.build_agent }}
+      web_version: ${{ steps.version.outputs.web_version }}
+      protocol_version: ${{ steps.version.outputs.protocol_version }}
+      master_release_version: ${{ steps.tags.outputs.master_release_version }}
+      master_tag: ${{ steps.tags.outputs.master_tag }}
+      agent_release_version: ${{ steps.tags.outputs.agent_release_version }}
+      agent_tag: ${{ steps.tags.outputs.agent_tag }}
+      verified: ${{ steps.verified.outputs.verified }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 改动基线与祖先检查需要完整历史
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 检测触发方式与组件文件
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request) mode=pull_request ;;
+            push) mode=dev ;;
+            workflow_dispatch) mode=stable ;;
+          esac
+          if [[ "$mode" == stable && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::正式版只能从 main 手动触发" >&2
+            exit 1
+          fi
+          has() { if [[ -e "$1" ]]; then echo true; else echo false; fi; }
+          master_flag=$(has master/Cargo.toml)
+          agent_flag=$(has agent/Cargo.toml)
+          web_flag=$(has web/package.json)
+          protocol_flag=$(has agent/protocol/VERSION)
+          shopt -s nullglob
+          sh_files=(script/*.sh)
+          ps_files=(script/*.ps1)
+          scripts=false
+          if (( ${#sh_files[@]} > 0 )); then scripts=true; fi
+          ps_scripts=false
+          if (( ${#ps_files[@]} > 0 )); then ps_scripts=true; fi
+          {
+            echo "mode=$mode"
+            echo "master=$master_flag"
+            echo "agent=$agent_flag"
+            echo "web=$web_flag"
+            echo "protocol=$protocol_flag"
+            echo "scripts=$scripts"
+            echo "ps_scripts=$ps_scripts"
+          } >> "$GITHUB_OUTPUT"
+          : > "$RUNNER_TEMP/verified"
+
+      - name: 判定发布与构建的组件
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.detect.outputs.mode }}
+          INPUT_MASTER: ${{ inputs.master }}
+          INPUT_AGENT: ${{ inputs.agent }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == dev ]]; then
+            # 各组件的改动基线取自其最近一次已发布版本；发布列表写入临时文件，不经环境变量传递
+            gh api --paginate --jq '.[] | {tag_name, prerelease, draft, published_at} | tojson | @base64' "repos/$GH_REPO/releases" > "$RUNNER_TEMP/releases.b64"
+            export RELEASES_FILE="$RUNNER_TEMP/releases.b64"
+          fi
+          node - <<'JS'
+          const fs = require('node:fs');
+          const { execFileSync, spawnSync } = require('node:child_process');
+          const mode = process.env.MODE;
+          const head = process.env.GITHUB_SHA;
+          const label = { master: '主控', agent: '节点端' };
+          // 组件的文件构成：专属文件（存在即视为已开始）与齐备所需文件（专属文件加共享文件）。
+          // 共享文件 script/pikalot.sh 与 agent/protocol/VERSION 不计入“已开始”，
+          // 因此只有共享文件存在时两个组件都仍是“全部缺失”。
+          const COMPONENTS = {
+            master: {
+              tagRe: /^master-v\d+\.\d+\.\d+(\+[0-9a-f]{7})?$/,
+              own: ['master/Cargo.toml', 'web/package.json'],
+              required: ['master/Cargo.toml', 'web/package.json', 'script/pikalot.sh', 'agent/protocol/VERSION'],
+              // 改动路径映射（api.md §11.2）：master/、web/ 发主控；agent/protocol/ 与 script/ 两者都发
+              touches: (p) => p.startsWith('master/') || p.startsWith('web/')
+                || p.startsWith('agent/protocol/') || p.startsWith('script/'),
+            },
+            agent: {
+              tagRe: /^agent-v\d+\.\d+\.\d+(\+[0-9a-f]{7})?$/,
+              own: ['agent/Cargo.toml', 'script/pikalot.ps1'],
+              required: ['agent/Cargo.toml', 'script/pikalot.ps1', 'script/pikalot.sh', 'agent/protocol/VERSION'],
+              // agent/ 发节点端；agent/protocol/ 与 script/ 两者都发
+              touches: (p) => p.startsWith('agent/') || p.startsWith('script/'),
+            },
+          };
+          const fail = (msg) => {
+            console.log(`::error::${msg}`);
+            process.exit(1);
+          };
+          const input = {
+            master: process.env.INPUT_MASTER === 'true',
+            agent: process.env.INPUT_AGENT === 'true',
+          };
+          // 齐备状态：ready（全部所需文件存在）、partial（已开始但不齐备）、absent（全部专属文件缺失）
+          const status = {};
+          for (const c of Object.keys(COMPONENTS)) {
+            const spec = COMPONENTS[c];
+            const missing = spec.required.filter((f) => !fs.existsSync(f));
+            const started = spec.own.some((f) => fs.existsSync(f));
+            let state = 'ready';
+            if (missing.length > 0) state = started ? 'partial' : 'absent';
+            status[c] = { state, missing };
+          }
+          for (const c of Object.keys(COMPONENTS)) {
+            if (status[c].state === 'partial') {
+              fail(`${label[c]}文件部分齐备，缺少：${status[c].missing.join('、')}`);
+            }
+          }
+          if (mode === 'stable' && !input.master && !input.agent) fail('正式版未选择任何组件');
+          for (const c of Object.keys(COMPONENTS)) {
+            if (mode !== 'stable' || !input[c]) continue;
+            const missing = [...status[c].missing];
+            // 正式版主控另需 master/agent-release（配套节点端版本，api.md §11.1）；开发版不要求
+            if (c === 'master' && !fs.existsSync('master/agent-release')) missing.push('master/agent-release');
+            if (missing.length > 0) fail(`正式版选中的${label[c]}不齐备，缺少：${missing.join('、')}`);
+          }
+          // git merge-base --is-ancestor：0 为是祖先，1 为不是，其他退出码原样报错
+          const isAncestor = (ancestor, descendant) => {
+            const r = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { encoding: 'utf8' });
+            if (r.status === 0) return true;
+            if (r.status === 1) return false;
+            console.log(`::error::git merge-base 失败（退出码 ${r.status}）：${(r.stderr || '').trim()}`);
+            process.exit(1);
+          };
+          // 开发版：改动基线按组件取最近一次已发布版本（开发版或正式版）的标签所指提交；从未发布过的组件视为有改动
+          const touched = { master: false, agent: false };
+          if (mode === 'dev') {
+            const releases = fs.readFileSync(process.env.RELEASES_FILE, 'utf8').split('\n').filter((l) => l !== '')
+              .map((l) => JSON.parse(Buffer.from(l, 'base64').toString('utf8')));
+            for (const c of Object.keys(COMPONENTS)) {
+              const last = releases
+                .filter((r) => !r.draft && r.published_at && COMPONENTS[c].tagRe.test(r.tag_name))
+                .sort((a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0))[0];
+              if (last === undefined) {
+                touched[c] = true;
+                console.log(`::notice::${label[c]}从未发布，视为有改动`);
+                continue;
+              }
+              // 以标签解析提交：网页手工发布时 target_commitish 可能是分支名；标签解析失败由 git 直接报错
+              const base = execFileSync('git', ['rev-parse', '--verify', `${last.tag_name}^{commit}`], { encoding: 'utf8' }).trim();
+              if (isAncestor(base, head)) {
+                // --no-renames：移出组件目录的重命名按删除加新增计入；docs/ 与 *.md 不计入改动
+                const names = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', base, head], { encoding: 'utf8' })
+                  .split('\n')
+                  .filter((p) => p !== '' && !(p.startsWith('docs/') || p.endsWith('.md')));
+                touched[c] = names.some(COMPONENTS[c].touches);
+                console.log(`${label[c]}改动基线 ${base}（${last.tag_name}），参与判定的改动 ${names.length} 个，触发：${touched[c]}`);
+              } else if (isAncestor(head, base)) {
+                // 当前提交是基线的祖先：较旧的运行晚执行，该组件的改动已由更新的基线发布，跳过
+                console.log(`::notice::${label[c]}：当前提交 ${head} 是基线 ${last.tag_name}（${base}）的祖先（较旧的运行晚执行），跳过该组件`);
+              } else {
+                fail(`${label[c]}改动基线 ${last.tag_name}（${base}）与当前提交 ${head} 互不为祖先（历史被改写），无法计算改动`);
+              }
+            }
+            if (!touched.master && !touched.agent) console.log('::notice::本次推送没有需要发版的组件改动');
+          }
+          const release = { master: false, agent: false };
+          const build = { master: false, agent: false };
+          for (const c of Object.keys(COMPONENTS)) {
+            const ready = status[c].state === 'ready';
+            if (status[c].state === 'absent') console.log(`::notice::${label[c]}尚未开始（缺少全部专属文件），不构建、不发版`);
+            if (mode === 'stable') release[c] = input[c];
+            if (mode === 'dev') release[c] = touched[c] && ready;
+            build[c] = ready && (mode === 'pull_request' || release[c]);
+          }
+          const lines = [
+            `release_master=${release.master}`,
+            `release_agent=${release.agent}`,
+            `build_master=${build.master}`,
+            `build_agent=${build.agent}`,
+          ];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.map((l) => `${l}\n`).join(''));
+          console.log(lines.join('\n'));
+          JS
+
+      - name: 安装 Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 安装 pnpm
+        id: pnpm
+        if: ${{ steps.detect.outputs.web == 'true' }}
+        run: |
+          set -euo pipefail
+          npm install -g "pnpm@$PNPM_VERSION"
+          store=$(pnpm store path)
+          echo "store=$store" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存 pnpm 依赖
+        if: ${{ steps.detect.outputs.web == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+
+      - name: 网页检查与构建
+        if: ${{ steps.detect.outputs.web == 'true' }}
+        run: |
+          set -euo pipefail
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web run typecheck
+          pnpm -C web run lint
+          pnpm -C web run test
+          pnpm -C web run build
+          {
+            echo "网页类型检查"
+            echo "网页 lint"
+            echo "网页测试"
+            echo "网页构建"
+          } >> "$RUNNER_TEMP/verified"
+
+      - name: 安装 Rust 工具链
+        if: ${{ steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - name: 缓存 Cargo 依赖与编译
+        if: ${{ steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            master/target
+            agent/target
+          key: cargo-check-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('master/Cargo.lock', 'agent/Cargo.lock') }}
+
+      - name: 版本规则（§11.1）
+        id: version
+        if: ${{ steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' || steps.detect.outputs.web == 'true' || steps.detect.outputs.protocol == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.detect.outputs.mode }}
+          RELEASE_MASTER: ${{ steps.release.outputs.release_master }}
+          RELEASE_AGENT: ${{ steps.release.outputs.release_agent }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const fail = (msg) => {
+            console.log(`::error::${msg}`);
+            process.exit(1);
+          };
+          const SEMVER = /^\d+\.\d+\.\d+$/;
+          const cmp = (a, b) => {
+            const x = a.split('.').map(Number);
+            const y = b.split('.').map(Number);
+            for (let i = 0; i < 3; i += 1) {
+              if (x[i] !== y[i]) return x[i] - y[i];
+            }
+            return 0;
+          };
+          const gh = (args) => execFileSync('gh', args, { encoding: 'utf8' });
+          // 组件版本取自工作区内二进制包的 Cargo 版本，同一工作区内的二进制包版本必须一致
+          const cargoVersion = (manifest) => {
+            const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', manifest], { encoding: 'utf8' }));
+            const bins = meta.packages.filter((p) => p.targets.some((t) => t.kind.includes('bin')));
+            if (bins.length === 0) fail(`${manifest} 工作区没有二进制包`);
+            const versions = [...new Set(bins.map((p) => p.version))];
+            if (versions.length !== 1) fail(`${manifest} 内二进制包版本不一致：${bins.map((p) => `${p.name} ${p.version}`).join('、')}`);
+            if (!SEMVER.test(versions[0])) fail(`${manifest} 版本必须为 X.Y.Z`);
+            return versions[0];
+          };
+          const versions = {};
+          if (fs.existsSync('master/Cargo.toml')) versions.master = cargoVersion('master/Cargo.toml');
+          if (fs.existsSync('agent/Cargo.toml')) versions.agent = cargoVersion('agent/Cargo.toml');
+          if (fs.existsSync('web/package.json')) {
+            versions.web = JSON.parse(fs.readFileSync('web/package.json', 'utf8')).version;
+            if (!SEMVER.test(versions.web)) fail('web/package.json 版本必须为 X.Y.Z');
+          }
+          let protocol;
+          if (fs.existsSync('agent/protocol/VERSION')) {
+            const raw = fs.readFileSync('agent/protocol/VERSION', 'utf8');
+            if (!/^[1-9]\d*\n?$/.test(raw)) fail('agent/protocol/VERSION 必须为单行正整数');
+            protocol = raw.trimEnd();
+          }
+          // 已发布的同组件正式版中版本最高者（草稿与预发布不计）
+          const published = (component) => {
+            const re = new RegExp(`^${component}-v(\\d+\\.\\d+\\.\\d+)$`);
+            const rows = gh(['api', '--paginate', '--jq', '.[] | [.tag_name, .draft, .prerelease] | @tsv', `repos/${process.env.GH_REPO}/releases`]).split('\n').filter(Boolean);
+            let best = null;
+            for (const row of rows) {
+              const [tag, draft, prerelease] = row.split('\t');
+              const m = re.exec(tag);
+              if (!m || draft === 'true' || prerelease === 'true') continue;
+              if (best === null || cmp(m[1], best.version) > 0) best = { tag, version: m[1] };
+            }
+            return best;
+          };
+          if (process.env.MODE === 'stable' && process.env.RELEASE_MASTER === 'true') {
+            const prev = published('master');
+            if (prev !== null) {
+              const webPrev = JSON.parse(gh(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${process.env.GH_REPO}/contents/web/package.json?ref=${prev.tag}`])).version;
+              if (webPrev !== versions.web && versions.master === prev.version) {
+                fail(`网页版本由 ${webPrev} 变为 ${versions.web}，主控版本必须变化`);
+              }
+              if (cmp(versions.master, prev.version) <= 0) {
+                fail(`主控版本 ${versions.master} 必须高于已发布的正式版 ${prev.version}`);
+              }
+            }
+          }
+          if (process.env.MODE === 'stable' && process.env.RELEASE_AGENT === 'true') {
+            const prev = published('agent');
+            if (prev !== null && cmp(versions.agent, prev.version) <= 0) {
+              fail(`节点端版本 ${versions.agent} 必须高于已发布的正式版 ${prev.version}`);
+            }
+          }
+          const out = [];
+          if (versions.master) out.push(`master_version=${versions.master}`);
+          if (versions.agent) out.push(`agent_version=${versions.agent}`);
+          if (versions.web) out.push(`web_version=${versions.web}`);
+          if (protocol) out.push(`protocol_version=${protocol}`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out.map((l) => `${l}\n`).join(''));
+          console.log(out.join('\n'));
+          JS
+          echo "版本规则（§11.1）" >> "$RUNNER_TEMP/verified"
+
+      - name: 计算发布版本与标签
+        id: tags
+        env:
+          MODE: ${{ steps.detect.outputs.mode }}
+          MASTER_VERSION: ${{ steps.version.outputs.master_version }}
+          AGENT_VERSION: ${{ steps.version.outputs.agent_version }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          const mode = process.env.MODE;
+          const sha7 = process.env.GITHUB_SHA.slice(0, 7);
+          const lines = [];
+          for (const [component, version] of [['master', process.env.MASTER_VERSION], ['agent', process.env.AGENT_VERSION]]) {
+            if (!version) continue;
+            const [major, minor, patch] = version.split('.').map(Number);
+            // 正式版用组件版本；开发版为补丁号加一并附提交前 7 位（api.md §11.2）
+            const releaseVersion = mode === 'stable' ? version : `${major}.${minor}.${patch + 1}+${sha7}`;
+            lines.push(`${component}_release_version=${releaseVersion}`, `${component}_tag=${component}-v${releaseVersion}`);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.map((l) => `${l}\n`).join(''));
+          console.log(lines.join('\n'));
+          JS
+
+      - name: 正式版配套节点端检查（§11.1）
+        # 在任何草稿创建之前完成：发布后才检查会让节点端已公开而主控失败
+        if: ${{ steps.detect.outputs.mode == 'stable' && steps.release.outputs.release_master == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTOCOL_VERSION: ${{ steps.version.outputs.protocol_version }}
+          RELEASE_AGENT: ${{ steps.release.outputs.release_agent }}
+          AGENT_THIS_VERSION: ${{ steps.tags.outputs.agent_release_version }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const fail = (msg) => {
+            console.log(`::error::${msg}`);
+            process.exit(1);
+          };
+          const raw = fs.readFileSync('master/agent-release', 'utf8');
+          if (!/^\d+\.\d+\.\d+\n?$/.test(raw)) fail('master/agent-release 必须为只含一行 X.Y.Z 的节点端版本号');
+          const pinned = raw.trimEnd();
+          const protocolNow = process.env.PROTOCOL_VERSION;
+          if (process.env.RELEASE_AGENT === 'true' && pinned === process.env.AGENT_THIS_VERSION) {
+            // (a) 等于本次同时发布的节点端正式版：协议版本与本次主控同源，无需再查询
+            console.log(`配套节点端：本次同时发布的 agent-v${pinned}`);
+          } else {
+            // (b) 指向已发布的节点端正式版，且其清单协议版本等于当前 agent/protocol/VERSION
+            const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .draft, .prerelease, ([.assets[] | select(.name == "agent-manifest.json") | .browser_download_url] | first // "")] | @tsv', `repos/${process.env.GH_REPO}/releases`], { encoding: 'utf8' });
+            const row = rows.split('\n').filter((l) => l !== '').map((l) => l.split('\t')).find((f) => f[0] === `agent-v${pinned}`);
+            if (row === undefined) fail(`配套节点端 agent-v${pinned} 不存在：既不是本次同时发布的节点端，也没有该版本的发布`);
+            const [, draft, prerelease, url] = row;
+            if (draft === 'true' || prerelease === 'true') fail(`agent-v${pinned} 不是已发布的节点端正式版`);
+            if (!url) fail(`agent-v${pinned} 缺少 agent-manifest.json`);
+            const manifest = JSON.parse(execFileSync('curl', ['-fsSL', url], { encoding: 'utf8' }));
+            if (String(manifest.protocol_version) !== protocolNow) {
+              fail(`agent-v${pinned} 的协议版本 ${manifest.protocol_version} 与当前 agent/protocol/VERSION ${protocolNow} 不一致`);
+            }
+            console.log(`配套节点端：已发布的 agent-v${pinned}，协议版本 ${protocolNow} 一致`);
+          }
+          JS
+          echo "主控正式版配套节点端检查（master/agent-release 指向本次同时发布的节点端正式版，或指向协议版本一致的已发布节点端正式版）" >> "$RUNNER_TEMP/verified"
+
+      - name: 主控 crate 依赖方向
+        if: ${{ steps.detect.outputs.master == 'true' }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const { execFileSync } = require('node:child_process');
+          const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', 'master/Cargo.toml'], { encoding: 'utf8' }));
+          const kindOf = (p) => {
+            const path = p.manifest_path.replace(/\\/g, '/');
+            if (/\/crates\/core\/Cargo\.toml$/.test(path)) return 'core';
+            if (/\/crates\/ext-api\/Cargo\.toml$/.test(path)) return 'ext-api';
+            if (/\/crates\/ext-[^/]+\/Cargo\.toml$/.test(path)) return 'ext';
+            return 'other';
+          };
+          const kinds = new Map(meta.packages.map((p) => [p.name, kindOf(p)]));
+          const bad = [];
+          for (const p of meta.packages) {
+            const from = kindOf(p);
+            for (const d of p.dependencies) {
+              const to = kinds.get(d.name);
+              if (to === undefined) continue;
+              const violated = (from === 'core' && (to === 'ext' || to === 'ext-api'))
+                || (from === 'ext' && to !== 'ext-api')
+                || (from === 'ext-api' && to === 'ext');
+              if (violated) bad.push(`${p.name} -> ${d.name}`);
+            }
+          }
+          if (bad.length > 0) {
+            console.log(`::error::crate 依赖方向违规：${bad.join('、')}`);
+            process.exit(1);
+          }
+          console.log('crate 依赖方向通过');
+          JS
+          echo "主控 crate 依赖方向" >> "$RUNNER_TEMP/verified"
+
+      - name: 主控 fmt、clippy、测试
+        if: ${{ steps.detect.outputs.master == 'true' }}
+        working-directory: master
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          {
+            echo "主控 Rust fmt"
+            echo "主控 Rust clippy"
+            echo "主控 Rust 测试"
+          } >> "$RUNNER_TEMP/verified"
+
+      - name: 节点端 fmt、clippy、测试
+        if: ${{ steps.detect.outputs.agent == 'true' }}
+        working-directory: agent
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          {
+            echo "节点端 Rust fmt"
+            echo "节点端 Rust clippy"
+            echo "节点端 Rust 测试"
+          } >> "$RUNNER_TEMP/verified"
+
+      - name: shellcheck
+        if: ${{ steps.detect.outputs.scripts == 'true' }}
+        run: |
+          set -euo pipefail
+          shellcheck script/*.sh
+          echo "shellcheck" >> "$RUNNER_TEMP/verified"
+
+      - name: 汇总已执行的验证
+        id: verified
+        run: |
+          set -euo pipefail
+          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  check-windows:
+    name: 检查（Windows）
+    needs: check
+    if: ${{ always() && needs.check.result == 'success' && (needs.check.outputs.agent == 'true' || needs.check.outputs.ps_scripts == 'true') }}
+    runs-on: windows-2025
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    outputs:
+      verified: ${{ steps.verified.outputs.verified }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 初始化验证记录
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/verified"
+
+      - name: 安装 Rust 工具链
+        if: ${{ needs.check.outputs.agent == 'true' }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - name: 缓存 Cargo 依赖与编译
+        if: ${{ needs.check.outputs.agent == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: cargo-check-windows-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
+
+      - name: 节点端 clippy、测试
+        if: ${{ needs.check.outputs.agent == 'true' }}
+        working-directory: agent
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          {
+            echo "节点端 Windows Rust clippy"
+            echo "节点端 Windows Rust 测试"
+          } >> "$RUNNER_TEMP/verified"
+
+      - name: PowerShell 5.1 语法解析
+        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = $false
+          foreach ($file in Get-ChildItem -Path 'script' -Filter '*.ps1') {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+            foreach ($err in $errors) {
+              Write-Output ("::error file={0},line={1}::{2}" -f $file.Name, $err.Extent.StartLineNumber, $err.Message)
+              $failed = $true
+            }
+          }
+          if ($failed) { throw 'PowerShell syntax errors found' }
+
+      - name: 记录 PowerShell 5.1 语法解析
+        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        run: |
+          set -euo pipefail
+          echo "PowerShell 5.1 语法解析（script/*.ps1）" >> "$RUNNER_TEMP/verified"
+
+      - name: PSScriptAnalyzer
+        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Scope CurrentUser -Force
+          Import-Module -Name PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION
+          $results = @(Invoke-ScriptAnalyzer -Path (Join-Path $PWD 'script') -Recurse -Severity Warning,Error)
+          foreach ($r in $results) {
+            $level = 'warning'
+            if ($r.Severity -eq 'Error') { $level = 'error' }
+            Write-Output ("::{0} file={1},line={2}::{3}: {4}" -f $level, $r.ScriptName, $r.Line, $r.RuleName, $r.Message)
+          }
+          $errorCount = @($results | Where-Object { $_.Severity -eq 'Error' }).Count
+          if ($errorCount -gt 0) { throw "PSScriptAnalyzer reported $errorCount error(s)" }
+
+      - name: 记录 PSScriptAnalyzer
+        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        run: |
+          set -euo pipefail
+          echo "PSScriptAnalyzer 静态检查（script/*.ps1，Error 级别失败）" >> "$RUNNER_TEMP/verified"
+
+      - name: 汇总已执行的验证
+        id: verified
+        run: |
+          set -euo pipefail
+          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  draft-agent:
+    name: 创建节点端草稿
+    needs: [check, check-windows]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_agent == 'true' && (needs.check-windows.result == 'success' || needs.check-windows.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ needs.check.outputs.agent_tag }}
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - name: 确认标签与同名 Release 不存在
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.agent_tag }}
+        run: |
+          set -euo pipefail
+          encoded="${TAG//+/%2B}"
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$encoded" --jq '.[].ref')
+          if grep -qxF "refs/tags/$TAG" <<< "$refs"; then
+            echo "::error::标签已存在：$TAG" >&2
+            exit 1
+          fi
+          rows=$(gh api --paginate --jq '.[] | [.tag_name, .draft] | @tsv' "repos/$GH_REPO/releases")
+          if awk -F '\t' -v t="$TAG" '$1 == t { found = 1 } END { exit !found }' <<< "$rows"; then
+            echo "::error::已存在同名 Release（含草稿）：$TAG" >&2
+            exit 1
+          fi
+
+      - name: 创建草稿 Release
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.agent_tag }}
+          RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
+          MODE: ${{ needs.check.outputs.mode }}
+        run: |
+          set -euo pipefail
+          prerelease=false
+          if [[ "$MODE" == dev ]]; then prerelease=true; fi
+          release_id=$(gh api -X POST "repos/$GH_REPO/releases" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            -f name="Pikalot Agent $RELEASE_VERSION" \
+            -F draft=true \
+            -F prerelease="$prerelease" \
+            --jq '.id')
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+          echo "::notice::已创建节点端草稿 $TAG（id $release_id）"
+
+  build-agent:
+    name: 构建节点端
+    needs: [check, draft-agent]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.build_agent == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      agent_linux_amd64: ${{ steps.package.outputs.agent_linux_amd64 }}
+      agent_linux_arm64: ${{ steps.package.outputs.agent_linux_arm64 }}
+      agent_manifest: ${{ steps.package.outputs.agent_manifest }}
+      pikalot_sh: ${{ steps.package.outputs.pikalot_sh }}
+      verified: ${{ steps.verified.outputs.verified }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 初始化验证记录
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/verified"
+
+      - name: 安装 Rust 工具链、zig 与 cargo-zigbuild
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+          export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -C "$RUNNER_TEMP/zig" --strip-components=1 -xJf "$RUNNER_TEMP/zig.tar.xz"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          cargo install --locked --version "$CARGO_ZIGBUILD_VERSION" cargo-zigbuild
+
+      - name: 缓存 Cargo 依赖与编译
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: cargo-build-agent-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
+
+      - name: 交叉编译、生成清单并打包节点端与脚本
+        id: package
+        env:
+          RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
+          PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          for pair in "amd64 x86_64-unknown-linux-musl" "arm64 aarch64-unknown-linux-musl"; do
+            read -r arch target <<< "$pair"
+            (cd agent && cargo zigbuild --release --locked --bins --target "$target")
+            stage="$RUNNER_TEMP/stage-agent-$arch"
+            mkdir -p "$stage"
+            cp "agent/target/$target/release/pikalot-agent" "$stage/"
+            asset="pikalot-agent-linux-$arch.tar.gz"
+            tar -C "$stage" -czf "$dist/$asset" pikalot-agent
+            sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
+            size=$(stat -c %s "$dist/$asset")
+            echo "agent_linux_$arch=$sha $size" >> "$GITHUB_OUTPUT"
+          done
+          # 节点端资产清单（api.md §11.1）：版本与协议版本均来自流水线的检查结果
+          printf '{"version": "%s", "protocol_version": %s}\n' "$RELEASE_VERSION" "$PROTOCOL_VERSION" > "$dist/agent-manifest.json"
+          manifest_sha=$(sha256sum "$dist/agent-manifest.json" | cut -d' ' -f1)
+          manifest_size=$(stat -c %s "$dist/agent-manifest.json")
+          echo "agent_manifest=$manifest_sha $manifest_size" >> "$GITHUB_OUTPUT"
+          sh_sha=$(sha256sum script/pikalot.sh | cut -d' ' -f1)
+          sh_size=$(stat -c %s script/pikalot.sh)
+          echo "pikalot_sh=$sh_sha $sh_size" >> "$GITHUB_OUTPUT"
+          echo "节点端 Linux 交叉编译（musl 静态链接，amd64、arm64）" >> "$RUNNER_TEMP/verified"
+
+      - name: 上传到草稿
+        if: ${{ needs.check.outputs.mode != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-agent.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/dist/pikalot-agent-linux-amd64.tar.gz" \
+            "$RUNNER_TEMP/dist/pikalot-agent-linux-arm64.tar.gz" \
+            "$RUNNER_TEMP/dist/agent-manifest.json" \
+            script/pikalot.sh
+
+      - name: 汇总已执行的验证
+        id: verified
+        run: |
+          set -euo pipefail
+          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  build-agent-windows:
+    name: 构建节点端（Windows）
+    needs: [check, check-windows, draft-agent]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.build_agent == 'true' && needs.check-windows.result == 'success' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
+    runs-on: windows-2025
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    permissions:
+      contents: write
+    outputs:
+      agent_windows_amd64: ${{ steps.package.outputs.agent_windows_amd64 }}
+      pikalot_ps1: ${{ steps.package.outputs.pikalot_ps1 }}
+      verified: ${{ steps.verified.outputs.verified }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 初始化验证记录
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/verified"
+
+      - name: 安装 Rust 工具链
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - name: 缓存 Cargo 依赖与编译
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: cargo-build-agent-windows-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
+
+      - name: 构建节点端（静态 C 运行时）
+        working-directory: agent
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+          RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bins
+          echo "节点端 Windows x86_64 原生构建（MSVC，静态 C 运行时）" >> "$RUNNER_TEMP/verified"
+
+      - name: 检查二进制仅依赖系统 DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Visual Studio with VC tools not found' }
+          $dumpbin = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -like '*\Hostx64\x64\dumpbin.exe' } | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $deps = @(& $dumpbin.FullName /dependents 'agent\target\release\pikalot-agent.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
+          $deps | ForEach-Object { Write-Output $_ }
+          $bad = @($deps | Where-Object { $_ -match 'VCRUNTIME|MSVCP|ucrtbase|api-ms-win-crt' })
+          if ($bad.Count -gt 0) { throw "non-static C runtime dependency: $($bad -join ', ')" }
+
+      - name: 记录二进制依赖检查
+        run: |
+          set -euo pipefail
+          echo "节点端 Windows 二进制仅依赖系统 DLL（dumpbin）" >> "$RUNNER_TEMP/verified"
+
+      - name: 打包节点端与脚本
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory -Path $dist | Out-Null
+          $zip = Join-Path $dist 'pikalot-agent-windows-amd64.zip'
+          Compress-Archive -LiteralPath 'agent\target\release\pikalot-agent.exe' -DestinationPath $zip
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          $zipSize = (Get-Item -LiteralPath $zip).Length
+          $ps1Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'script\pikalot.ps1').Hash.ToLowerInvariant()
+          $ps1Size = (Get-Item -LiteralPath 'script\pikalot.ps1').Length
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "agent_windows_amd64=$zipHash $zipSize"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "pikalot_ps1=$ps1Hash $ps1Size"
+
+      - name: 上传到草稿
+        if: ${{ needs.check.outputs.mode != 'pull_request' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-agent.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'dist\pikalot-agent-windows-amd64.zip'
+          gh release upload $env:TAG $zip 'script\pikalot.ps1'
+          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+
+      - name: 汇总已执行的验证
+        id: verified
+        run: |
+          set -euo pipefail
+          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  publish-agent:
+    name: 发布节点端
+    needs: [check, check-windows, draft-agent, build-agent, build-agent-windows]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_agent == 'true' && (needs.check-windows.result == 'success' || needs.check-windows.result == 'skipped') && needs.draft-agent.result == 'success' && needs.build-agent.result == 'success' && needs.build-agent-windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.draft-agent.outputs.tag }}
+      MODE: ${{ needs.check.outputs.mode }}
+      RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
+      PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
+      AGENT_LINUX_AMD64: ${{ needs.build-agent.outputs.agent_linux_amd64 }}
+      AGENT_LINUX_ARM64: ${{ needs.build-agent.outputs.agent_linux_arm64 }}
+      AGENT_MANIFEST: ${{ needs.build-agent.outputs.agent_manifest }}
+      PIKALOT_SH: ${{ needs.build-agent.outputs.pikalot_sh }}
+      AGENT_WINDOWS_AMD64: ${{ needs.build-agent-windows.outputs.agent_windows_amd64 }}
+      PIKALOT_PS1: ${{ needs.build-agent-windows.outputs.pikalot_ps1 }}
+      VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-agent.outputs.verified }};${{ needs.build-agent-windows.outputs.verified }}
+    steps:
+      - name: 查找草稿
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rows=$(gh api --paginate --jq '.[] | [.id, .tag_name, .draft] | @tsv' "repos/$GH_REPO/releases")
+          ids=$(awk -F '\t' -v t="$TAG" '$2 == t && $3 == "true" { print $1 }' <<< "$rows")
+          if [[ -z "$ids" ]]; then
+            echo "::error::未找到草稿 $TAG" >&2
+            exit 1
+          fi
+          if [[ "$ids" == *$'\n'* ]]; then
+            echo "::error::草稿 $TAG 不唯一" >&2
+            exit 1
+          fi
+          echo "release_id=$ids" >> "$GITHUB_OUTPUT"
+
+      - name: 生成期望资产清单
+        run: |
+          set -euo pipefail
+          row() {
+            local sha size
+            read -r sha size <<< "$2"
+            printf '%s\t%s\t%s\n' "$1" "$sha" "$size"
+          }
+          {
+            row pikalot-agent-linux-amd64.tar.gz "$AGENT_LINUX_AMD64"
+            row pikalot-agent-linux-arm64.tar.gz "$AGENT_LINUX_ARM64"
+            row pikalot-agent-windows-amd64.zip "$AGENT_WINDOWS_AMD64"
+            row pikalot.sh "$PIKALOT_SH"
+            row pikalot.ps1 "$PIKALOT_PS1"
+            row agent-manifest.json "$AGENT_MANIFEST"
+          } > "$RUNNER_TEMP/expected.tsv"
+
+      - name: 校验资产、上传 SHA256SUMS 并复核
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.find.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          check_assets() {
+            local expected="$1" assets name state size digest line sha exp_size expected_count
+            local -A got=()
+            assets=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '.assets[] | [.name, .state, .size, (.digest // "")] | @tsv')
+            while IFS=$'\t' read -r name state size digest; do
+              [[ -n "$name" ]] || continue
+              if [[ -n "${got[$name]:-}" ]]; then echo "::error::资产重复：$name" >&2; exit 1; fi
+              got[$name]=1
+              line=$(awk -F '\t' -v n="$name" '$1 == n' "$expected")
+              if [[ -z "$line" ]]; then echo "::error::多余的资产：$name" >&2; exit 1; fi
+              IFS=$'\t' read -r _ sha exp_size <<< "$line"
+              if [[ "$state" != uploaded ]]; then echo "::error::资产状态异常：$name=$state" >&2; exit 1; fi
+              if [[ "$size" != "$exp_size" ]]; then echo "::error::资产大小与构建结果不一致：$name" >&2; exit 1; fi
+              if [[ "$digest" != "sha256:$sha" ]]; then echo "::error::资产摘要与构建结果不一致：$name" >&2; exit 1; fi
+            done <<< "$assets"
+            expected_count=$(wc -l < "$expected")
+            if [[ ${#got[@]} -ne $expected_count ]]; then echo "::error::资产数量与清单不一致" >&2; exit 1; fi
+          }
+          check_assets "$RUNNER_TEMP/expected.tsv"
+          sums="$RUNNER_TEMP/SHA256SUMS"
+          LC_ALL=C sort "$RUNNER_TEMP/expected.tsv" | awk -F '\t' '{ print $2 "  " $1 }' > "$sums"
+          gh release upload "$TAG" "$sums"
+          final="$RUNNER_TEMP/expected-final.tsv"
+          sums_sha=$(sha256sum "$sums" | cut -d' ' -f1)
+          sums_size=$(stat -c %s "$sums")
+          {
+            cat "$RUNNER_TEMP/expected.tsv"
+            printf 'SHA256SUMS\t%s\t%s\n' "$sums_sha" "$sums_size"
+          } > "$final"
+          check_assets "$final"
+
+      - name: 公开 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.find.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          prerelease=true
+          channel=dev
+          kind=开发版
+          if [[ "$MODE" == stable ]]; then
+            prerelease=false
+            channel=stable
+            kind=正式版
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "- 组件：节点端"
+            echo "- 标签：\`$TAG\`（$kind）"
+            echo "- 渠道：$channel"
+            echo "- 版本：\`$RELEASE_VERSION\`"
+            echo "- 协议版本：\`$PROTOCOL_VERSION\`"
+            echo "- 支持平台：节点端 Linux x86_64、aarch64（musl 静态链接）；Windows x86_64（Windows 10 / Server 2016 及以上，静态 C 运行时）"
+            echo "- 提交：\`$GITHUB_SHA\`"
+            echo "- 运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "## 资产 SHA-256"
+            echo
+            echo "| 资产 | SHA-256 | 大小（字节） |"
+            echo "| --- | --- | --- |"
+            awk -F '\t' '{ printf "| `%s` | `%s` | %s |\n", $1, $2, $3 }' "$RUNNER_TEMP/expected-final.tsv"
+            echo
+            echo "## 本次执行的验证"
+            echo
+            echo "- 发布资产校验：名称、状态、大小与 GitHub 摘要一致，SHA256SUMS 已复核"
+            if [[ -n "$VERIFIED" ]]; then
+              IFS=';' read -ra items <<< "$VERIFIED"
+              for item in "${items[@]}"; do
+                if [[ -n "$item" ]]; then echo "- $item"; fi
+              done
+            fi
+          } > "$notes"
+          draft_state=$(gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
+            -F draft=false \
+            -F prerelease="$prerelease" \
+            -f make_latest=false \
+            -F "body=@$notes" \
+            --jq '.draft')
+          if [[ "$draft_state" != false ]]; then
+            echo "::error::Release $TAG 未能公开" >&2
+            exit 1
+          fi
+          echo "::notice::已公开 $TAG"
+
+  draft-master:
+    name: 创建主控草稿
+    needs: [check, check-windows, publish-agent]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_master == 'true' && (needs.check-windows.result == 'success' || needs.check-windows.result == 'skipped') && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ needs.check.outputs.master_tag }}
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - name: 确认标签与同名 Release 不存在
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.master_tag }}
+        run: |
+          set -euo pipefail
+          encoded="${TAG//+/%2B}"
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$encoded" --jq '.[].ref')
+          if grep -qxF "refs/tags/$TAG" <<< "$refs"; then
+            echo "::error::标签已存在：$TAG" >&2
+            exit 1
+          fi
+          rows=$(gh api --paginate --jq '.[] | [.tag_name, .draft] | @tsv' "repos/$GH_REPO/releases")
+          if awk -F '\t' -v t="$TAG" '$1 == t { found = 1 } END { exit !found }' <<< "$rows"; then
+            echo "::error::已存在同名 Release（含草稿）：$TAG" >&2
+            exit 1
+          fi
+
+      - name: 创建草稿 Release
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.master_tag }}
+          RELEASE_VERSION: ${{ needs.check.outputs.master_release_version }}
+          MODE: ${{ needs.check.outputs.mode }}
+        run: |
+          set -euo pipefail
+          prerelease=false
+          if [[ "$MODE" == dev ]]; then prerelease=true; fi
+          release_id=$(gh api -X POST "repos/$GH_REPO/releases" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            -f name="Pikalot Master $RELEASE_VERSION" \
+            -F draft=true \
+            -F prerelease="$prerelease" \
+            --jq '.id')
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+          echo "::notice::已创建主控草稿 $TAG（id $release_id）"
+
+  build-master:
+    name: 构建主控
+    needs: [check, draft-master]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.build_master == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-master.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      master_linux_amd64: ${{ steps.package.outputs.master_linux_amd64 }}
+      master_linux_arm64: ${{ steps.package.outputs.master_linux_arm64 }}
+      pikalot_sh: ${{ steps.package.outputs.pikalot_sh }}
+      companion: ${{ steps.companion.outputs.companion }}
+      verified: ${{ steps.verified.outputs.verified }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 初始化验证记录
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/verified"
+
+      - name: 安装 Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 安装 pnpm
+        id: pnpm
+        run: |
+          set -euo pipefail
+          npm install -g "pnpm@$PNPM_VERSION"
+          store=$(pnpm store path)
+          echo "store=$store" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存 pnpm 依赖
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+
+      - name: 构建网页
+        run: |
+          set -euo pipefail
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web run build
+          echo "主控内嵌网页构建" >> "$RUNNER_TEMP/verified"
+
+      - name: 安装 Rust 工具链、zig 与 cargo-zigbuild
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+          export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -C "$RUNNER_TEMP/zig" --strip-components=1 -xJf "$RUNNER_TEMP/zig.tar.xz"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          cargo install --locked --version "$CARGO_ZIGBUILD_VERSION" cargo-zigbuild
+
+      - name: 缓存 Cargo 依赖与编译
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            master/target
+          key: cargo-build-master-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('master/Cargo.lock') }}
+
+      - name: 写入配套节点端开发版（仅开发版）
+        if: ${{ needs.check.outputs.mode == 'dev' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
+          AGENT_RELEASED: ${{ needs.check.outputs.release_agent }}
+          AGENT_THIS_VERSION: ${{ needs.check.outputs.agent_release_version }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const fail = (msg) => {
+            console.log(`::error::${msg}`);
+            process.exit(1);
+          };
+          const repo = process.env.GH_REPO;
+          const protocol = process.env.PROTOCOL_VERSION;
+          // 本次运行发布了节点端：直接使用本次发布的版本（同一份源码的协议版本，与本次主控一致）
+          if (process.env.AGENT_RELEASED === 'true') {
+            const version = process.env.AGENT_THIS_VERSION;
+            if (!/^\d+\.\d+\.\d+\+[0-9a-f]{7}$/.test(version)) fail(`本次节点端开发版版本无效：${version}`);
+            fs.writeFileSync('master/agent-release', `${version}\n`);
+            console.log(`主控开发版配套节点端：本次发布的 ${version}`);
+            process.exit(0);
+          }
+          // 否则取协议版本一致的最新节点端开发版（按发布时间降序）
+          const re = /^agent-v(\d+\.\d+\.\d+\+[0-9a-f]{7})$/;
+          const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .prerelease, .draft, .published_at] | @tsv', `repos/${repo}/releases`], { encoding: 'utf8' });
+          const candidates = rows.split('\n').filter(Boolean).map((line) => {
+            const [tag, prerelease, draft, publishedAt] = line.split('\t');
+            return { tag, prerelease: prerelease === 'true', draft: draft === 'true', publishedAt };
+          }).filter((r) => r.prerelease && !r.draft && re.test(r.tag))
+            .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : a.publishedAt > b.publishedAt ? -1 : 0));
+          for (const c of candidates) {
+            const version = re.exec(c.tag)[1];
+            const assets = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${c.tag}`], { encoding: 'utf8' })).assets;
+            const asset = assets.find((a) => a.name === 'agent-manifest.json');
+            if (!asset) continue;
+            const manifest = JSON.parse(execFileSync('curl', ['-fsSL', asset.browser_download_url], { encoding: 'utf8' }));
+            if (manifest.version === version && String(manifest.protocol_version) === protocol) {
+              fs.writeFileSync('master/agent-release', `${version}\n`);
+              console.log(`主控开发版配套节点端：${version}（协议版本 ${protocol}）`);
+              process.exit(0);
+            }
+          }
+          fail(`没有协议版本为 ${protocol} 的节点端开发版，无法构建主控开发版`);
+          JS
+          echo "主控开发版配套节点端版本由流水线写入（本次发布的节点端，或协议版本一致的最新节点端开发版）" >> "$RUNNER_TEMP/verified"
+
+      - name: 读取配套节点端版本
+        id: companion
+        if: ${{ needs.check.outputs.mode != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          companion=$(< master/agent-release)
+          echo "companion=$companion" >> "$GITHUB_OUTPUT"
+
+      - name: 交叉编译并打包主控与脚本
+        id: package
+        env:
+          RELEASE_VERSION: ${{ needs.check.outputs.master_release_version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          for pair in "amd64 x86_64-unknown-linux-musl" "arm64 aarch64-unknown-linux-musl"; do
+            read -r arch target <<< "$pair"
+            (cd master && cargo zigbuild --release --locked --bins --target "$target")
+            stage="$RUNNER_TEMP/stage-master-$arch"
+            mkdir -p "$stage"
+            cp "master/target/$target/release/pikalot-master" "$stage/"
+            asset="pikalot-master-linux-$arch.tar.gz"
+            tar -C "$stage" -czf "$dist/$asset" pikalot-master
+            sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
+            size=$(stat -c %s "$dist/$asset")
+            echo "master_linux_$arch=$sha $size" >> "$GITHUB_OUTPUT"
+          done
+          sh_sha=$(sha256sum script/pikalot.sh | cut -d' ' -f1)
+          sh_size=$(stat -c %s script/pikalot.sh)
+          echo "pikalot_sh=$sh_sha $sh_size" >> "$GITHUB_OUTPUT"
+          echo "主控 Linux 交叉编译（musl 静态链接，amd64、arm64）" >> "$RUNNER_TEMP/verified"
+
+      - name: 上传到草稿
+        if: ${{ needs.check.outputs.mode != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-master.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/dist/pikalot-master-linux-amd64.tar.gz" \
+            "$RUNNER_TEMP/dist/pikalot-master-linux-arm64.tar.gz" \
+            script/pikalot.sh
+
+      - name: 汇总已执行的验证
+        id: verified
+        run: |
+          set -euo pipefail
+          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  publish-master:
+    name: 发布主控
+    needs: [check, check-windows, draft-master, build-master, publish-agent]
+    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_master == 'true' && needs.draft-master.result == 'success' && needs.build-master.result == 'success' && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.draft-master.outputs.tag }}
+      MODE: ${{ needs.check.outputs.mode }}
+      RELEASE_VERSION: ${{ needs.check.outputs.master_release_version }}
+      WEB_VERSION: ${{ needs.check.outputs.web_version }}
+      PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
+      COMPANION: ${{ needs.build-master.outputs.companion }}
+      MASTER_LINUX_AMD64: ${{ needs.build-master.outputs.master_linux_amd64 }}
+      MASTER_LINUX_ARM64: ${{ needs.build-master.outputs.master_linux_arm64 }}
+      PIKALOT_SH: ${{ needs.build-master.outputs.pikalot_sh }}
+      VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-master.outputs.verified }}
+    steps:
+      - name: 查找草稿
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rows=$(gh api --paginate --jq '.[] | [.id, .tag_name, .draft] | @tsv' "repos/$GH_REPO/releases")
+          ids=$(awk -F '\t' -v t="$TAG" '$2 == t && $3 == "true" { print $1 }' <<< "$rows")
+          if [[ -z "$ids" ]]; then
+            echo "::error::未找到草稿 $TAG" >&2
+            exit 1
+          fi
+          if [[ "$ids" == *$'\n'* ]]; then
+            echo "::error::草稿 $TAG 不唯一" >&2
+            exit 1
+          fi
+          echo "release_id=$ids" >> "$GITHUB_OUTPUT"
+
+      - name: 生成期望资产清单
+        run: |
+          set -euo pipefail
+          row() {
+            local sha size
+            read -r sha size <<< "$2"
+            printf '%s\t%s\t%s\n' "$1" "$sha" "$size"
+          }
+          {
+            row pikalot-master-linux-amd64.tar.gz "$MASTER_LINUX_AMD64"
+            row pikalot-master-linux-arm64.tar.gz "$MASTER_LINUX_ARM64"
+            row pikalot.sh "$PIKALOT_SH"
+          } > "$RUNNER_TEMP/expected.tsv"
+
+      - name: 校验资产、上传 SHA256SUMS 并复核
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.find.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          check_assets() {
+            local expected="$1" assets name state size digest line sha exp_size expected_count
+            local -A got=()
+            assets=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '.assets[] | [.name, .state, .size, (.digest // "")] | @tsv')
+            while IFS=$'\t' read -r name state size digest; do
+              [[ -n "$name" ]] || continue
+              if [[ -n "${got[$name]:-}" ]]; then echo "::error::资产重复：$name" >&2; exit 1; fi
+              got[$name]=1
+              line=$(awk -F '\t' -v n="$name" '$1 == n' "$expected")
+              if [[ -z "$line" ]]; then echo "::error::多余的资产：$name" >&2; exit 1; fi
+              IFS=$'\t' read -r _ sha exp_size <<< "$line"
+              if [[ "$state" != uploaded ]]; then echo "::error::资产状态异常：$name=$state" >&2; exit 1; fi
+              if [[ "$size" != "$exp_size" ]]; then echo "::error::资产大小与构建结果不一致：$name" >&2; exit 1; fi
+              if [[ "$digest" != "sha256:$sha" ]]; then echo "::error::资产摘要与构建结果不一致：$name" >&2; exit 1; fi
+            done <<< "$assets"
+            expected_count=$(wc -l < "$expected")
+            if [[ ${#got[@]} -ne $expected_count ]]; then echo "::error::资产数量与清单不一致" >&2; exit 1; fi
+          }
+          check_assets "$RUNNER_TEMP/expected.tsv"
+          sums="$RUNNER_TEMP/SHA256SUMS"
+          LC_ALL=C sort "$RUNNER_TEMP/expected.tsv" | awk -F '\t' '{ print $2 "  " $1 }' > "$sums"
+          gh release upload "$TAG" "$sums"
+          final="$RUNNER_TEMP/expected-final.tsv"
+          sums_sha=$(sha256sum "$sums" | cut -d' ' -f1)
+          sums_size=$(stat -c %s "$sums")
+          {
+            cat "$RUNNER_TEMP/expected.tsv"
+            printf 'SHA256SUMS\t%s\t%s\n' "$sums_sha" "$sums_size"
+          } > "$final"
+          check_assets "$final"
+
+      - name: 公开 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.find.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          prerelease=true
+          latest=false
+          channel=dev
+          kind=开发版
+          if [[ "$MODE" == stable ]]; then
+            prerelease=false
+            latest=true
+            channel=stable
+            kind=正式版
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "- 组件：主控"
+            echo "- 标签：\`$TAG\`（$kind）"
+            echo "- 渠道：$channel"
+            echo "- 版本：\`$RELEASE_VERSION\`"
+            echo "- 网页版本：\`$WEB_VERSION\`（已嵌入主控）"
+            echo "- 协议版本：\`$PROTOCOL_VERSION\`"
+            echo "- 配套节点端版本：\`$COMPANION\`"
+            echo "- 支持平台：主控 Linux x86_64、aarch64（musl 静态链接）"
+            echo "- 提交：\`$GITHUB_SHA\`"
+            echo "- 运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "## 资产 SHA-256"
+            echo
+            echo "| 资产 | SHA-256 | 大小（字节） |"
+            echo "| --- | --- | --- |"
+            awk -F '\t' '{ printf "| `%s` | `%s` | %s |\n", $1, $2, $3 }' "$RUNNER_TEMP/expected-final.tsv"
+            echo
+            echo "## 本次执行的验证"
+            echo
+            echo "- 发布资产校验：名称、状态、大小与 GitHub 摘要一致，SHA256SUMS 已复核"
+            if [[ -n "$VERIFIED" ]]; then
+              IFS=';' read -ra items <<< "$VERIFIED"
+              for item in "${items[@]}"; do
+                if [[ -n "$item" ]]; then echo "- $item"; fi
+              done
+            fi
+          } > "$notes"
+          draft_state=$(gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
+            -F draft=false \
+            -F prerelease="$prerelease" \
+            -f make_latest="$latest" \
+            -F "body=@$notes" \
+            --jq '.draft')
+          if [[ "$draft_state" != false ]]; then
+            echo "::error::Release $TAG 未能公开" >&2
+            exit 1
+          fi
+          echo "::notice::已公开 $TAG"
+
+  prune:
+    name: 清理旧开发版
+    needs: [check, publish-agent, publish-master]
+    # 任一组件发布成功即清理（api.md §11.3 第 6 步）；清理失败不影响已发布内容
+    if: ${{ always() && needs.check.result == 'success' && (needs.publish-agent.result == 'success' || needs.publish-master.result == 'success') }}
+    # 清理使用独立并发组且不取消进行中的运行，避免两次运行同时删除同一发布
+    concurrency:
+      group: ci-prune-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 安装 Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 保留最新开发版并删除更早的预发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --jq '.[] | {id, tag_name, prerelease, draft, published_at, body} | tojson | @base64' "repos/$GH_REPO/releases" > "$RUNNER_TEMP/releases.b64"
+          victims="$RUNNER_TEMP/prune.tsv"
+          RELEASES_FILE="$RUNNER_TEMP/releases.b64" VICTIMS_FILE="$victims" node - <<'JS'
+          const fs = require('node:fs');
+          const fail = (msg) => {
+            console.log(`::error::${msg}`);
+            process.exit(1);
+          };
+          const releases = fs.readFileSync(process.env.RELEASES_FILE, 'utf8').split('\n').filter((l) => l !== '')
+            .map((l) => JSON.parse(Buffer.from(l, 'base64').toString('utf8')));
+          // 保留数量（api.md §11.3 第 6 步）：节点端开发版 5 个，主控开发版 1 个；正式版与草稿不计入、不删除
+          const KEEP = { agent: 5, master: 1 };
+          const DEV = {
+            agent: /^agent-v\d+\.\d+\.\d+\+[0-9a-f]{7}$/,
+            master: /^master-v\d+\.\d+\.\d+\+[0-9a-f]{7}$/,
+          };
+          const STABLE_MASTER = /^master-v\d+\.\d+\.\d+$/;
+          const newestFirst = (a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0);
+          const devOf = (c) => releases.filter((r) => !r.draft && r.prerelease && DEV[c].test(r.tag_name)).sort(newestFirst);
+          const agentDev = devOf('agent');
+          const masterDev = devOf('master');
+          // 保留的主控发布：全部正式版，以及最新的 KEEP.master 个开发版
+          const keptMasterDev = masterDev.slice(0, KEEP.master);
+          const retainedMasters = releases.filter((r) => !r.draft && (STABLE_MASTER.test(r.tag_name) || keptMasterDev.includes(r)));
+          // 配套节点端版本只从发布说明中“- 配套节点端版本：`X`”一行读取，必须恰好一处；读取失败即报错，不当作无引用
+          const companionOf = (r) => {
+            if (typeof r.body !== 'string') fail(`${r.tag_name} 的发布说明无法读取，不能确定配套节点端版本`);
+            const hits = [...r.body.matchAll(/^- 配套节点端版本：`([^`\n]+)`$/gm)];
+            if (hits.length !== 1) fail(`${r.tag_name} 的发布说明中“配套节点端版本”必须恰好出现一次，实际 ${hits.length} 次`);
+            const version = hits[0][1];
+            if (!/^\d+\.\d+\.\d+(\+[0-9a-f]{7})?$/.test(version)) fail(`${r.tag_name} 的配套节点端版本格式无效：${version}`);
+            return version;
+          };
+          const referenced = new Set(retainedMasters.map(companionOf));
+          const victims = [];
+          for (const r of agentDev.slice(KEEP.agent)) {
+            const version = r.tag_name.slice('agent-v'.length);
+            if (referenced.has(version)) {
+              console.log(`::notice::保留 ${r.tag_name}：被保留的主控发布引用为配套版本`);
+              continue;
+            }
+            victims.push(`agent\t${r.id}\t${r.tag_name}`);
+          }
+          for (const r of masterDev.slice(KEEP.master)) victims.push(`master\t${r.id}\t${r.tag_name}`);
+          fs.writeFileSync(process.env.VICTIMS_FILE, victims.map((l) => `${l}\n`).join(''));
+          JS
+          while IFS=$'\t' read -r component id tag; do
+            echo "::notice::删除旧开发版预发布 $tag（$component，id $id）"
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/${tag//+/%2B}"
+          done < "$victims"
+
+  cleanup:
+    name: 清理草稿
+    needs: [check, draft-agent, build-agent, build-agent-windows, publish-agent, draft-master, build-master, publish-master]
+    if: ${{ always() && needs.check.result == 'success' && (needs.draft-agent.result == 'success' || needs.draft-master.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 删除本次节点端草稿
+        if: ${{ always() && needs.draft-agent.result == 'success' && (needs.build-agent.result != 'success' || needs.build-agent-windows.result != 'success' || needs.publish-agent.result != 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft-agent.outputs.release_id }}
+          TAG: ${{ needs.draft-agent.outputs.tag }}
+        run: |
+          set -euo pipefail
+          info=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '[.draft, .tag_name] | @tsv')
+          IFS=$'\t' read -r draft tag <<< "$info"
+          if [[ "$tag" != "$TAG" ]]; then
+            echo "::error::Release $RELEASE_ID 的标签与本次不符，不删除" >&2
+            exit 1
+          fi
+          if [[ "$draft" != true ]]; then
+            echo "::notice::Release $RELEASE_ID 已公开，不删除"
+            exit 0
+          fi
+          gh api -X DELETE "repos/$GH_REPO/releases/$RELEASE_ID"
+          echo "::notice::已删除草稿 $TAG（id $RELEASE_ID）"
+
+      - name: 删除本次主控草稿
+        if: ${{ always() && needs.draft-master.result == 'success' && (needs.build-master.result != 'success' || needs.publish-master.result != 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft-master.outputs.release_id }}
+          TAG: ${{ needs.draft-master.outputs.tag }}
+        run: |
+          set -euo pipefail
+          info=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '[.draft, .tag_name] | @tsv')
+          IFS=$'\t' read -r draft tag <<< "$info"
+          if [[ "$tag" != "$TAG" ]]; then
+            echo "::error::Release $RELEASE_ID 的标签与本次不符，不删除" >&2
+            exit 1
+          fi
+          if [[ "$draft" != true ]]; then
+            echo "::notice::Release $RELEASE_ID 已公开，不删除"
+            exit 0
+          fi
+          gh api -X DELETE "repos/$GH_REPO/releases/$RELEASE_ID"
+          echo "::notice::已删除草稿 $TAG（id $RELEASE_ID）"
