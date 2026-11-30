@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { ApiError, createHttpClient, isApiError } from './http'
+import { ApiError, createHttpClient, isApiError, type UnauthorizedHandler } from './http'
 
 function jsonResponse(body: unknown, status = 200, statusText = 'OK'): Response {
   return new Response(JSON.stringify(body), {
@@ -215,7 +215,7 @@ describe('http 客户端', () => {
     vi.useFakeTimers()
     const failure = new Error('redirect failed')
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const onUnauthorized = vi.fn(() => {
+    const onUnauthorized = vi.fn<UnauthorizedHandler>(() => {
       if (mode === '同步') throw failure
       return Promise.reject(failure)
     })
