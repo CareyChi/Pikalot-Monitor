@@ -247,13 +247,15 @@ jobs:
           JS
 
       - name: 安装 Node
+        id: node
+        if: ${{ !cancelled() && steps.detect.outcome == 'success' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: 安装 pnpm
         id: pnpm
-        if: ${{ steps.detect.outputs.web == 'true' }}
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.detect.outputs.web == 'true' }}
         run: |
           set -euo pipefail
           npm install -g "pnpm@$PNPM_VERSION"
@@ -261,21 +263,41 @@ jobs:
           echo "store=$store" >> "$GITHUB_OUTPUT"
 
       - name: 缓存 pnpm 依赖
-        if: ${{ steps.detect.outputs.web == 'true' }}
+        if: ${{ !cancelled() && steps.pnpm.outcome == 'success' && steps.detect.outputs.web == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm.outputs.store }}
           key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
 
-      - name: 网页检查与构建
-        if: ${{ steps.detect.outputs.web == 'true' }}
+      - name: 安装网页依赖
+        id: web_deps
+        if: ${{ !cancelled() && steps.pnpm.outcome == 'success' && steps.detect.outputs.web == 'true' }}
         run: |
           set -euo pipefail
           pnpm -C web install --frozen-lockfile
-          pnpm -C web run typecheck
-          pnpm -C web run lint
-          pnpm -C web run test
+
+      - name: 网页类型检查、lint、测试
+        id: web_checks
+        if: ${{ !cancelled() && steps.web_deps.outcome == 'success' && steps.detect.outputs.web == 'true' }}
+        run: |
+          set -euo pipefail
+          status=0
+          pnpm -C web run typecheck || status=$?
+          pnpm -C web run lint || status=$?
+          pnpm -C web run test || status=$?
+          if (( status != 0 )); then exit "$status"; fi
+
+      - name: 构建网页
+        id: web_build
+        if: ${{ !cancelled() && steps.web_deps.outcome == 'success' && steps.detect.outputs.web == 'true' }}
+        run: |
+          set -euo pipefail
           pnpm -C web run build
+
+      - name: 记录网页检查与构建
+        if: ${{ !cancelled() && steps.web_checks.outcome == 'success' && steps.web_build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
           {
             echo "网页类型检查"
             echo "网页 lint"
@@ -284,14 +306,15 @@ jobs:
           } >> "$RUNNER_TEMP/verified"
 
       - name: 安装 Rust 工具链
-        if: ${{ steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' }}
+        id: rust
+        if: ${{ !cancelled() && steps.detect.outcome == 'success' && (steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true') }}
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
           echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
 
       - name: 缓存 Cargo 依赖与编译
-        if: ${{ steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' }}
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && (steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -303,7 +326,7 @@ jobs:
 
       - name: 版本规则（§11.1）
         id: version
-        if: ${{ steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' || steps.detect.outputs.web == 'true' || steps.detect.outputs.protocol == 'true' }}
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && steps.node.outcome == 'success' && (!(steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true') || steps.rust.outcome == 'success') && (steps.detect.outputs.master == 'true' || steps.detect.outputs.agent == 'true' || steps.detect.outputs.web == 'true' || steps.detect.outputs.protocol == 'true') }}
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ steps.detect.outputs.mode }}
@@ -394,6 +417,7 @@ jobs:
 
       - name: 计算发布版本与标签
         id: tags
+        if: ${{ !cancelled() && steps.version.outcome == 'success' }}
         env:
           MODE: ${{ steps.detect.outputs.mode }}
           MASTER_VERSION: ${{ steps.version.outputs.master_version }}
@@ -418,7 +442,7 @@ jobs:
 
       - name: 正式版配套节点端检查（§11.1）
         # 在任何草稿创建之前完成：发布后才检查会让节点端已公开而主控失败
-        if: ${{ steps.detect.outputs.mode == 'stable' && steps.release.outputs.release_master == 'true' }}
+        if: ${{ !cancelled() && steps.tags.outcome == 'success' && steps.detect.outputs.mode == 'stable' && steps.release.outputs.release_master == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PROTOCOL_VERSION: ${{ steps.version.outputs.protocol_version }}
@@ -458,7 +482,7 @@ jobs:
           echo "主控正式版配套节点端检查（master/agent-release 指向本次同时发布的节点端正式版，或指向协议版本一致的已发布节点端正式版）" >> "$RUNNER_TEMP/verified"
 
       - name: 主控 crate 依赖方向
-        if: ${{ steps.detect.outputs.master == 'true' }}
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.rust.outcome == 'success' && steps.detect.outputs.master == 'true' }}
         run: |
           set -euo pipefail
           node - <<'JS'
@@ -492,14 +516,30 @@ jobs:
           JS
           echo "主控 crate 依赖方向" >> "$RUNNER_TEMP/verified"
 
-      - name: 主控 fmt、clippy、测试
-        if: ${{ steps.detect.outputs.master == 'true' }}
+      - name: 主控 fmt
+        id: master_fmt
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && steps.detect.outputs.master == 'true' }}
         working-directory: master
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked --workspace
+
+      # 主控编译需要网页构建产出的 web/dist。
+      - name: 主控 clippy、测试
+        id: master_checks
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && steps.web_build.outcome == 'success' && steps.detect.outputs.master == 'true' }}
+        working-directory: master
+        run: |
+          set -euo pipefail
+          status=0
+          cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings || status=$?
+          cargo test --locked --workspace --no-fail-fast || status=$?
+          if (( status != 0 )); then exit "$status"; fi
+
+      - name: 记录主控 fmt、clippy、测试
+        if: ${{ !cancelled() && steps.master_fmt.outcome == 'success' && steps.master_checks.outcome == 'success' }}
+        run: |
+          set -euo pipefail
           {
             echo "主控 Rust fmt"
             echo "主控 Rust clippy"
@@ -507,13 +547,15 @@ jobs:
           } >> "$RUNNER_TEMP/verified"
 
       - name: 节点端 fmt、clippy、测试
-        if: ${{ steps.detect.outputs.agent == 'true' }}
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && steps.detect.outputs.agent == 'true' }}
         working-directory: agent
         run: |
           set -euo pipefail
-          cargo fmt --all -- --check
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked --workspace
+          status=0
+          cargo fmt --all -- --check || status=$?
+          cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings || status=$?
+          cargo test --locked --workspace --no-fail-fast || status=$?
+          if (( status != 0 )); then exit "$status"; fi
           {
             echo "节点端 Rust fmt"
             echo "节点端 Rust clippy"
@@ -521,7 +563,7 @@ jobs:
           } >> "$RUNNER_TEMP/verified"
 
       - name: shellcheck
-        if: ${{ steps.detect.outputs.scripts == 'true' }}
+        if: ${{ !cancelled() && steps.detect.outcome == 'success' && steps.detect.outputs.scripts == 'true' }}
         run: |
           set -euo pipefail
           shellcheck script/*.sh
@@ -529,6 +571,7 @@ jobs:
 
       - name: 汇总已执行的验证
         id: verified
+        if: ${{ !cancelled() && steps.detect.outcome == 'success' }}
         run: |
           set -euo pipefail
           verified=$(paste -sd';' "$RUNNER_TEMP/verified")
@@ -537,7 +580,8 @@ jobs:
   check-windows:
     name: 检查（Windows）
     needs: check
-    if: ${{ always() && needs.check.result == 'success' && (needs.check.outputs.agent == 'true' || needs.check.outputs.ps_scripts == 'true') }}
+    # 仅构建主控时也需要此作业成功，Windows 检查步骤仍按组件启用。
+    if: ${{ !cancelled() && (needs.check.outputs.agent == 'true' || needs.check.outputs.ps_scripts == 'true' || needs.check.outputs.build_master == 'true') }}
     runs-on: windows-2025
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -550,19 +594,21 @@ jobs:
           persist-credentials: false
 
       - name: 初始化验证记录
+        id: init_verified
         run: |
           set -euo pipefail
           : > "$RUNNER_TEMP/verified"
 
       - name: 安装 Rust 工具链
-        if: ${{ needs.check.outputs.agent == 'true' }}
+        id: rust
+        if: ${{ !cancelled() && steps.init_verified.outcome == 'success' && needs.check.outputs.agent == 'true' }}
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
           echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
 
       - name: 缓存 Cargo 依赖与编译
-        if: ${{ needs.check.outputs.agent == 'true' }}
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && needs.check.outputs.agent == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -572,19 +618,22 @@ jobs:
           key: cargo-check-windows-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
 
       - name: 节点端 clippy、测试
-        if: ${{ needs.check.outputs.agent == 'true' }}
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && needs.check.outputs.agent == 'true' }}
         working-directory: agent
         run: |
           set -euo pipefail
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked --workspace
+          status=0
+          cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings || status=$?
+          cargo test --locked --workspace --no-fail-fast || status=$?
+          if (( status != 0 )); then exit "$status"; fi
           {
             echo "节点端 Windows Rust clippy"
             echo "节点端 Windows Rust 测试"
           } >> "$RUNNER_TEMP/verified"
 
       - name: PowerShell 5.1 语法解析
-        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        id: ps_parse
+        if: ${{ !cancelled() && steps.init_verified.outcome == 'success' && needs.check.outputs.ps_scripts == 'true' }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -601,13 +650,14 @@ jobs:
           if ($failed) { throw 'PowerShell syntax errors found' }
 
       - name: 记录 PowerShell 5.1 语法解析
-        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        if: ${{ !cancelled() && steps.ps_parse.outcome == 'success' && needs.check.outputs.ps_scripts == 'true' }}
         run: |
           set -euo pipefail
           echo "PowerShell 5.1 语法解析（script/*.ps1）" >> "$RUNNER_TEMP/verified"
 
       - name: PSScriptAnalyzer
-        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        id: ps_analyzer
+        if: ${{ !cancelled() && steps.init_verified.outcome == 'success' && needs.check.outputs.ps_scripts == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -623,13 +673,14 @@ jobs:
           if ($errorCount -gt 0) { throw "PSScriptAnalyzer reported $errorCount error(s)" }
 
       - name: 记录 PSScriptAnalyzer
-        if: ${{ needs.check.outputs.ps_scripts == 'true' }}
+        if: ${{ !cancelled() && steps.ps_analyzer.outcome == 'success' && needs.check.outputs.ps_scripts == 'true' }}
         run: |
           set -euo pipefail
           echo "PSScriptAnalyzer 静态检查（script/*.ps1，Error 级别失败）" >> "$RUNNER_TEMP/verified"
 
       - name: 汇总已执行的验证
         id: verified
+        if: ${{ !cancelled() && steps.init_verified.outcome == 'success' }}
         run: |
           set -euo pipefail
           verified=$(paste -sd';' "$RUNNER_TEMP/verified")
@@ -638,7 +689,7 @@ jobs:
   draft-agent:
     name: 创建节点端草稿
     needs: [check, check-windows]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_agent == 'true' && (needs.check-windows.result == 'success' || needs.check-windows.result == 'skipped') }}
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_agent == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -687,8 +738,8 @@ jobs:
 
   build-agent:
     name: 构建节点端
-    needs: [check, draft-agent]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.build_agent == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
+    needs: [check, check-windows, draft-agent]
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.build_agent == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -889,7 +940,7 @@ jobs:
   publish-agent:
     name: 发布节点端
     needs: [check, check-windows, draft-agent, build-agent, build-agent-windows]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_agent == 'true' && (needs.check-windows.result == 'success' || needs.check-windows.result == 'skipped') && needs.draft-agent.result == 'success' && needs.build-agent.result == 'success' && needs.build-agent-windows.result == 'success' }}
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_agent == 'true' && needs.draft-agent.result == 'success' && needs.build-agent.result == 'success' && needs.build-agent-windows.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1035,7 +1086,7 @@ jobs:
   draft-master:
     name: 创建主控草稿
     needs: [check, check-windows, publish-agent]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_master == 'true' && (needs.check-windows.result == 'success' || needs.check-windows.result == 'skipped') && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_master == 'true' && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1084,8 +1135,8 @@ jobs:
 
   build-master:
     name: 构建主控
-    needs: [check, draft-master]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.build_master == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-master.result == 'success') }}
+    needs: [check, check-windows, draft-master]
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.build_master == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-master.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1259,7 +1310,7 @@ jobs:
   publish-master:
     name: 发布主控
     needs: [check, check-windows, draft-master, build-master, publish-agent]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.release_master == 'true' && needs.draft-master.result == 'success' && needs.build-master.result == 'success' && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_master == 'true' && needs.draft-master.result == 'success' && needs.build-master.result == 'success' && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1404,9 +1455,9 @@ jobs:
 
   prune:
     name: 清理旧开发版
-    needs: [check, publish-agent, publish-master]
+    needs: [check, check-windows, publish-agent, publish-master]
     # 任一组件发布成功即清理（api.md §11.3 第 6 步）；清理失败不影响已发布内容
-    if: ${{ always() && needs.check.result == 'success' && (needs.publish-agent.result == 'success' || needs.publish-master.result == 'success') }}
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && (needs.publish-agent.result == 'success' || needs.publish-master.result == 'success') }}
     # 清理使用独立并发组且不取消进行中的运行，避免两次运行同时删除同一发布
     concurrency:
       group: ci-prune-${{ github.repository }}
