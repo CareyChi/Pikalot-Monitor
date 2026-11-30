@@ -330,10 +330,16 @@ async fn probe_expires_in_ten_seconds_and_leaves_the_original_connection_open() 
         tokio::time::advance(Duration::from_secs(9)).await;
         assert!(futures_util::poll!(std::pin::pin!(probe.next())).is_pending());
         tokio::time::advance(Duration::from_secs(1)).await;
+        // 等待套接字可读前恢复时钟，避免运行时空闲时跳到外层超时。
+        tokio::time::resume();
         let result = endpoint_result(&mut old).await;
         assert_eq!(result.seq, 11);
         assert!(!result.success);
         assert_eq!(result.error, "deadline has elapsed");
+        assert!(matches!(
+            probe.next().await,
+            Some(Err(_)) | Some(Ok(Message::Close(_))) | None
+        ));
         assert_eq!(fs::read(&path).unwrap(), original);
         session
             .send(Payload::Metrics(Metrics::default()))
