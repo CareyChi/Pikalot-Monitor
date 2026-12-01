@@ -94,16 +94,13 @@ describe('session 会话状态与双 401 处理', () => {
     ])
   })
 
-  test.each([
-    ['member', 1_800_000_000_000],
-    ['admin', 1],
-  ])('拒绝非有效管理员会话（%s，过期时间 %s）', async (role, expires_at) => {
+  test('拒绝非有效管理员会话（member，过期时间 1800000000000）', async () => {
     const response = () =>
       jsonResponse({
         data: {
-          user: { id: 1, username: 'user', role },
+          user: { id: 1, username: 'user', role: 'member' },
           csrf_token: 'csrf-rejected',
-          expires_at,
+          expires_at: 1_800_000_000_000,
         },
       })
     const fetchImpl = vi.fn<typeof fetch>()
@@ -120,6 +117,32 @@ describe('session 会话状态与双 401 处理', () => {
     expect(session.isAuthenticated).toBe(false)
     expect(session.getCsrfToken()).toBeNull()
     expect(onIdentityChange).not.toHaveBeenCalled()
+  })
+
+  test('接受过期时间早于本地时间的管理员会话（admin，过期时间 1）', async () => {
+    const response = () =>
+      jsonResponse({
+        data: {
+          user: { id: 1, username: 'user', role: 'admin' },
+          csrf_token: 'csrf-rejected',
+          expires_at: 1,
+        },
+      })
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => response())
+      .mockImplementationOnce(async () => response())
+    const session = useSessionStore()
+    const onIdentityChange = vi.fn()
+    session.configure({ fetchImpl })
+    session.onIdentityChange(onIdentityChange)
+
+    const expectedUser = { id: 1, username: 'user', role: 'admin' }
+    await expect(session.ensureInitialized()).resolves.toEqual(expectedUser)
+    await expect(session.login({ username: 'user', password: 'password123' }))
+      .resolves.toEqual(expectedUser)
+    expect(session.isAuthenticated).toBe(true)
+    expect(session.getCsrfToken()).toBe('csrf-rejected')
+    expect(onIdentityChange).toHaveBeenCalledTimes(2)
   })
 
   test('登录、定时续期与登出按 API09/11/12 执行，CSRF 令牌只存内存', async () => {

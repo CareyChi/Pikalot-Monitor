@@ -624,6 +624,63 @@ describe('H01 条目 4：扩展状态与 netcard 分组补齐', () => {
       },
     })
   })
+
+  test('已使用的扩展被移出声明后再次加入声明，保留使用状态并重新触发加载', async () => {
+    const urls: string[] = []
+    let fetchCount = 0
+    const ctx = createThemeHostContext({
+      mode: 'guest',
+      declaredExtensions: ['netcard'],
+      fetcher: async (input) => {
+        const url = String(input)
+        urls.push(url)
+        fetchCount += 1
+        return jsonResponse({
+          generated_at: 1795820000000 + fetchCount,
+          window_start: 1795759200000,
+          window_start_time: fetchCount === 1 ? '14:00' : '15:00',
+          groups: [{ key: 'ct', name: '电信' }],
+          nodes: {
+            '1': {
+              blocked: false,
+              groups: {
+                ct: { latency_ms: 30 + fetchCount, loss: 0 },
+              },
+            },
+          },
+        })
+      },
+    })
+
+    let state: Readonly<Ref<ExtensionState<'netcard'>>> | null = null
+    await mountWithHost(
+      ctx,
+      defineComponent({
+        setup() {
+          state = useExtension('netcard', 1)
+          return () => h('div')
+        },
+      }),
+    )
+    await flushMicrotasks()
+
+    expect(urls).toEqual(['/data/v1/ext/netcard.json'])
+    expect(state!.value.status).toBe('ready')
+    expect(state!.value.data?.windowStartTime).toBe('14:00')
+
+    // 停用模块：状态切换为 absent 且不发新请求
+    ctx.setDeclaredExtensions([])
+    expect(state!.value).toEqual({ status: 'absent', data: null })
+    expect(urls).toHaveLength(1)
+
+    // 再次启用模块：立即触发一次重新加载并恢复 ready
+    ctx.setDeclaredExtensions(['netcard'])
+    expect(urls).toEqual(['/data/v1/ext/netcard.json', '/data/v1/ext/netcard.json'])
+    await flushMicrotasks()
+
+    expect(state!.value.status).toBe('ready')
+    expect(state!.value.data?.windowStartTime).toBe('15:00')
+  })
 })
 
 describe('H01 条目 5：游客与登录的网络历史权限与端点', () => {

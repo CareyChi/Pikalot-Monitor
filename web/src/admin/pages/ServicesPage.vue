@@ -205,7 +205,7 @@ defineExpose({
       <tbody>
         <tr v-if="!controller.loading.value && controller.services.value.length === 0">
           <td colspan="9">
-            <PkEmpty :title="t('services.empty')" />
+            <PkEmpty :text="t('services.empty')" />
           </td>
         </tr>
 

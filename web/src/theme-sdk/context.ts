@@ -589,18 +589,26 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
 
     if (hadTraffic !== declared.has('traffic')) {
       extensionRequestSeq.traffic += 1
+      const trafficUsed = trafficStore.value.used
       trafficStore.value = {
         status: declared.has('traffic') ? 'loading' : 'absent',
         byNode: new Map(),
-        used: false,
+        used: trafficUsed,
+      }
+      if (autoFetch && trafficUsed && declared.has('traffic')) {
+        void loadExtension('traffic')
       }
     }
     if (hadNetcard !== declared.has('netcard')) {
       extensionRequestSeq.netcard += 1
+      const netcardUsed = netcardStore.value.used
       netcardStore.value = {
         status: declared.has('netcard') ? 'loading' : 'absent',
         byNode: new Map(),
-        used: false,
+        used: netcardUsed,
+      }
+      if (autoFetch && netcardUsed && declared.has('netcard')) {
+        void loadExtension('netcard')
       }
     }
   }

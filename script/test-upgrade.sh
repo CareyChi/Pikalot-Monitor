@@ -180,7 +180,7 @@ test_channel_versions() (
     # shellcheck disable=SC1091
     source "$script_dir/pikalot.sh"
     # curl 由加载的版本解析函数调用。
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     curl() { cat "$test_dir/releases.json"; }
     local name channel current requested expected actual upgrade
     while read -r name channel current requested expected; do

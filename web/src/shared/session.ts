@@ -138,7 +138,7 @@ export const useSessionStore = defineStore('session', () => {
     data: SessionResponse,
     reason: 'init' | 'login',
   ): Promise<SessionUser | null> {
-    if (data.user?.role !== 'admin' || !(data.expires_at > Date.now())) {
+    if (data.user?.role !== 'admin') {
       await handleUnauthorized('public')
       return null
     }

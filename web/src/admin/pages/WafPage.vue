@@ -13,7 +13,7 @@ import AdminPagination from '../components/AdminPagination.vue'
 import IpActionConfirmDialog from '../components/IpActionConfirmDialog.vue'
 import SettingsTabs from '../components/SettingsTabs.vue'
 import { useAdminHttp } from '../http'
-import { formatUtcTimestamp } from '../onlineUsers'
+import { formatLocalTimestamp } from '../onlineUsers'
 import {
   createWafController,
   formatWafReason,
@@ -183,7 +183,7 @@ defineExpose({
             <span class="pk-mono-id">{{ row.block_identifier }}</span>
           </td>
           <td class="pk-col-time">
-            <span class="pk-mono-time">{{ formatUtcTimestamp(row.last_blocked_at) }}</span>
+            <span class="pk-mono-time">{{ formatLocalTimestamp(row.last_blocked_at) }}</span>
           </td>
           <td class="pk-col-actions">
             <PkButton

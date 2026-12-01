@@ -31,7 +31,7 @@ export function buildOnlineUserRowKey(item: OnlineUserItem, index: number): stri
   return `${item.ip}|${item.connected_at}|${item.user_id ?? 'guest'}|${index}`
 }
 
-export function formatUtcTimestamp(timestampMs: number): string {
+export function formatLocalTimestamp(timestampMs: number): string {
   if (!Number.isFinite(timestampMs)) {
     return ''
   }
@@ -39,7 +39,8 @@ export function formatUtcTimestamp(timestampMs: number): string {
   if (Number.isNaN(date.getTime())) {
     return ''
   }
-  return date.toISOString()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
 /**

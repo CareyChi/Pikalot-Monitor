@@ -16,7 +16,7 @@ import { useAdminHttp } from '../http'
 import {
   createOnlineUsersController,
   formatOnlineUserBlockError,
-  formatUtcTimestamp,
+  formatLocalTimestamp,
   type OnlineUserRow,
 } from '../onlineUsers'
 import { useToast } from '../useToast'
@@ -171,7 +171,7 @@ defineExpose({
             </span>
           </td>
           <td class="pk-col-time">
-            <span class="pk-mono-time">{{ formatUtcTimestamp(row.connected_at) }}</span>
+            <span class="pk-mono-time">{{ formatLocalTimestamp(row.connected_at) }}</span>
           </td>
           <td class="pk-col-actions">
             <PkButton
