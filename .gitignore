@@ -23,3 +23,8 @@ dist-theme/
 *.pem
 *.key
 *.log
+
+# 本机过程文件与工具目录（不入库）
+/.claude/p[0-9]*-*
+/.trae/
+/.screenshots/
