@@ -28,7 +28,7 @@
 - agy 与 Codex 额度耗尽时先看周剩余额度：≥ 10% 则等 5 小时额度重置后用原工具、原模型继续，不使用备用模型；< 10% 才使用备选与替补链。细则见 [quota.md](quota.md)「等待或切换」。
 - 按“首选→备选”派发，未登记重置时间的池视为可用。耗尽时按 quota.md 登记到下表，到期改回“—”。
 - agy 与 GPT 的周额度都不足时用 quota.md 的替补链。前端开发各行按对照表顺序；其他任务中 Neon 的首位替补是 Claude Opus 5.5 high（Claude 子智能体，model `opus`）。
-- 主会话不经 agy，保持 Claude Sonnet 5.5 high。
+- Claude 主会话不经 agy，使用 Claude Sonnet 5.5 high。Codex 主会话负责规划、决策、分派与验收，按下方「Codex 主会话」执行。
 
 | 额度池 | 5 小时额度重置 | 周额度重置 | 登记时间 |
 |---|---|---|---|
@@ -36,20 +36,25 @@
 | agy Claude | — | — | — |
 | GPT（Codex） | — | — | — |
 
+### Codex 主会话
+
+- 本节覆盖本文及其引用的工作流中所有 Haiku 5.5 派发项，包含首选、备选和专门执行者。Haiku 5.5 `xhigh` 改用 GPT-6 Luna `max`，低于 `xhigh` 的强度统一改用 GPT-6 Luna `xhigh`。保留任务原有职责与权限。如果同一行的替补因此重复，只派发一次。
+- 阶段审查、难点独立审查、简单改动审查及复审均交给 TRAE GUI 的 DeepSeek-V4.1-Flash（思考强度高）。由 GPT-6 Luna max 操作者隔离本机资料后按 [trae.md](trae.md) 执行。主会话根据审查结果决定修复和验收。TRAE 无法运行或未产出时，报告受阻并等待恢复，不启用对照表中的其他审查链，不由主会话代审。
+
 ### 对照表
 
 Terra、Sol、Luna 为 GPT 模型；Opus、Sonnet、Haiku 为 Claude 5.5；Neon low、medium 即 `gemini-4-neon-low`、`gemini-4-neon-medium`；Hydrogen low 即 `gemini-4-hydrogen-low`。替补链与前端外部链见 quota.md。
 
 | 任务类型 | 首选 | 备选（按顺序） |
 |---|---|---|
-| 主会话本职（见表下说明） | 主会话 Sonnet 5.5 high | GPT-6.1 Sol xhigh |
+| 主会话本职（见表下说明） | 主会话所在模型 |  |
 | 验收与集成的取证、测量：运行验收命令、本地按 CI 步骤检查、启动本机服务按写明步骤做功能联调、截图、按写明的脚本做浏览器验收与性能测量，只返回数据 | `general-purpose`：haiku xhigh | `codex-general`：`codex gpt-6.1-terra medium`，workspace-write |
 | 简单操作：规格逐条写明的机械改动（小修、批量替换、重命名、表格与编号） | Haiku xhigh（后端 `backend-simple`，前端 `frontend-impl`，其他 `general-purpose`） | `backend-codex`、`frontend-codex` 或 `codex-general`（workspace-write）：`codex gpt-6.1-terra medium` |
 | 读取信息：文件、代码、文档、diff、日志、命令输出与检索 | `general-purpose`：haiku high | `codex-general`：`codex gpt-6.1-terra medium`，read-only |
 | 网络搜索与查资料 | `general-purpose`：haiku high | — |
 | 后端机械任务：CRUD、数据类型、路由注册、补单测 | `backend-codex`：`codex gpt-6-luna max` | Haiku xhigh（`backend-simple`）→ `codex gpt-6.1-terra medium`（`backend-codex`）→ agy Neon medium |
 | 后端一般业务与接口（默认） | `backend-codex`：`codex gpt-6.2-sol low` | Terra xhigh → 后端替补链 |
-| 后端复杂开发，或默认档两次未完成 | `backend-codex`：`codex gpt-6.2-sol medium` | agy Neon medium（`agy-impl`）→ `codex gpt-6.2-sol high`（`backend-codex`）→ GPT-6.1 Sol high → 后端替补链 |
+| 后端复杂开发 | `backend-codex`：`codex gpt-6.2-sol low` | agy Neon medium（`agy-impl`）→ `codex gpt-6.2-sol high`（`backend-codex`）→ GPT-6.1 Sol high → 后端替补链 |
 | Codex 运行失败的后端任务 | `agy-impl`：agy Neon low | Neon medium → Opus high（`backend-impl`，model `opus`） |
 | 后端难点 | `backend-critical`：`codex gpt-6.2-sol medium` | agy Neon medium（`agy-impl`）→ Opus high（`backend-impl`，model `opus`）→ `codex gpt-6.2-sol high`（`backend-critical`）→ GPT-6.1 Sol xhigh |
 | 一般前端：组件、页面、接口对接（默认） | `agy-impl`：agy Neon low | agy `claude-sonnet-5-5-high` → agy Neon medium → Sonnet high（`frontend-impl`） |
@@ -72,8 +77,10 @@ Terra、Sol、Luna 为 GPT 模型；Opus、Sonnet、Haiku 为 Claude 5.5；Neon 
   - 文档：撰写开发与设计文档、规则文件的内容。
 - 下列环节不属于主会话本职，即使发生在验收或集成阶段也按对应行派发：读取与检索（读取信息行）；运行命令、截图与测量（取证行）；代码审查（各审查行）；实现与修复（各开发行）；状态列、编号、批量替换等规格已定的机械改动（简单操作行）；git 提交、推送与其他写 `.git` 的操作。
 - 服务器相关行另受 AGENTS.md「服务器」约束。
-- 派给 TRAE GUI 的审查（含复审）由主会话用 computer use 直接操作，不经子智能体与外部 CLI 脚本；操作前读 [trae.md](trae.md) 并按其执行。当前环境没有 computer use 工具、TRAE 无法操作或任务没有产出结果时，按备选顺序派发。
+- 需要 computer use 的操作一律派 `general-purpose` 子智能体（model `haiku`，effort `xhigh`）执行，主会话不调用 computer use 工具。本条优先于对照表其他行的执行者，同时只运行 1 个（桌面是独占资源）。操作者进行界面操作期间，主会话不结束当前轮次：任务单指定会话临时目录下的完成标记文件，主会话派出后用前台命令等到该文件出现（单次超时 10 分钟，未出现则继续等）。
+- 派给 TRAE GUI 的审查（含复审）按上条派发，不经外部 CLI 脚本；任务单要求操作者按 [trae.md](trae.md) 执行，写明审查范围、公共要求与分片内容，要求逐字交回结果文件。操作者只做操作与取回，结果由主会话判定。子智能体没有 computer use 工具、TRAE 无法操作或任务没有产出结果时，Claude 主会话按备选顺序派发，Codex 主会话按上方「Codex 主会话」处理。
 - 外部 CLI 的模型与 effort 由任务单传给 `.claude/scripts/` 的脚本，脚本不写死。Claude 子智能体用 `Agent` 工具并显式指定 `model` 与 `effort`。
+- 2026-12-31（含当天）前，经 Codex 执行的任务（含 `resume`、`amend`）一律使用 fast 模式。由本机 Codex 配置 `~/.codex/config.toml` 的 `service_tier` 开启，取值 `fast` 或 `priority`（`fast` 在请求中以 `priority` 发送）；期内不改为其他值，任务脚本不覆盖。运行日志出现该服务层级未随请求发送的警告（`service tier ... will be omitted`）时，在汇报中说明。2027-01-01 起本条失效。
 - git 提交、推送与其他写 `.git` 的操作派 `general-purpose`（haiku xhigh）。
 
 ### 派发前定行

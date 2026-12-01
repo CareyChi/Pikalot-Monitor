@@ -9,7 +9,7 @@ use axum::{
     routing::get,
     Router,
 };
-use pikalot_core::snapshot::{self, NodeNetAccess};
+use pikalot_core::snapshot;
 use std::collections::BTreeMap;
 
 pub(super) fn mount(router: Router) -> Router {
@@ -21,10 +21,10 @@ pub(super) fn mount(router: Router) -> Router {
 
 /// API19 认证实时快照：`GET /api/v1/live`
 async fn auth_live(
-    auth: AuthUser,
+    _auth: AuthUser,
     Extension(store): Extension<SnapshotStore>,
 ) -> Result<Response, ApiError> {
-    let payload = store.build_auth_live(&auth).await.map_err(|error| {
+    let payload = store.build_auth_live().await.map_err(|error| {
         tracing::error!(%error, "生成认证实时快照失败");
         ApiError::new(ErrorCode::Internal, "主控内部错误")
     })?;
@@ -33,10 +33,10 @@ async fn auth_live(
 
 /// API20 认证元数据：`GET /api/v1/meta`
 async fn auth_meta(
-    auth: AuthUser,
+    _auth: AuthUser,
     Extension(store): Extension<SnapshotStore>,
 ) -> Result<Response, ApiError> {
-    let payload = store.build_auth_meta(&auth).await.map_err(|error| {
+    let payload = store.build_auth_meta().await.map_err(|error| {
         tracing::error!(%error, "生成认证元数据失败");
         ApiError::new(ErrorCode::Internal, "主控内部错误")
     })?;
@@ -45,7 +45,7 @@ async fn auth_meta(
 
 /// API21 节点网络历史：`GET /api/v1/nodes/<id>/net?range=1d|7d|30d`
 async fn auth_node_net(
-    auth: AuthUser,
+    _auth: AuthUser,
     Extension(store): Extension<SnapshotStore>,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
@@ -56,19 +56,14 @@ async fn auth_node_net(
         .filter(|&value| value > 0)
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "节点不存在"))?;
 
-    let access = snapshot::check_auth_node_access(
-        store.database(),
-        node_id,
-        auth.user().id,
-        auth.is_admin(),
-    )
-    .await
-    .map_err(|error| {
-        tracing::error!(node_id, %error, "检查节点访问权限失败");
-        ApiError::new(ErrorCode::Internal, "主控内部错误")
-    })?;
+    let exists = snapshot::auth_node_exists(store.database(), node_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(node_id, %error, "检查节点是否存在失败");
+            ApiError::new(ErrorCode::Internal, "主控内部错误")
+        })?;
 
-    if access == NodeNetAccess::NotFound {
+    if !exists {
         return Err(ApiError::new(ErrorCode::NotFound, "节点不存在"));
     }
 
@@ -78,13 +73,8 @@ async fn auth_node_net(
         ApiError::validation("范围参数无效", fields)
     })?;
 
-    if access == NodeNetAccess::GuestVisible && range != HistoryRange::Day1 {
-        return Err(ApiError::new(ErrorCode::Forbidden, "无权读取该时间范围"));
-    }
-
-    let include_hidden_services = access == NodeNetAccess::OwnerOrAdmin;
     let payload = store
-        .get_auth_net(node_id, range, include_hidden_services)
+        .get_auth_net(node_id, range, true)
         .await
         .map_err(|error| match error {
             HistoryLoadError::NotFound => ApiError::new(ErrorCode::NotFound, "节点不存在"),
@@ -153,7 +143,7 @@ mod tests {
     use pikalot_core::{
         account::{self, CreatedSession},
         node::{NodeMetrics, StoredHostInfo},
-        storage::{initialize, migrations, Database, InitOptions, MAIN_DB_FILENAME},
+        storage::{initialize, Database, InitOptions, MAIN_DB_FILENAME},
     };
     use serde_json::Value;
     use std::{
@@ -169,8 +159,9 @@ mod tests {
         _dir: tempfile::TempDir,
         db: Arc<Database>,
         app: Router,
+        store: SnapshotStore,
         admin: CreatedSession,
-        member: CreatedSession,
+        legacy_token: &'static str,
     }
 
     async fn setup_auth_env() -> AuthTestEnv {
@@ -178,7 +169,7 @@ mod tests {
         let path = dir.path().join(MAIN_DB_FILENAME);
         initialize(
             &path,
-            &[migrations::core()],
+            &crate::service::extensions::migration_groups(),
             InitOptions {
                 panel_port: 8008,
                 agent_address: "example.com:443",
@@ -231,6 +222,7 @@ mod tests {
             temperature: Some(42.345),
         })
         .unwrap();
+        let legacy_token = "legacy-member-session";
         let protocol_version = AgentConfig::default().master_protocol_version as i64;
         db.write(move |tx| {
             tx.execute(
@@ -241,6 +233,11 @@ mod tests {
                 "INSERT INTO users (id, username, password_hash, role, agent_secret)
                  VALUES (2, 'member', ?1, 'member', 'member-secret-123456789012345678')",
                 [member_hash],
+            )?;
+            tx.execute(
+                "INSERT INTO sessions (token_hash, user_id, csrf_token, ip, expires_at)
+                 VALUES (?1, 2, 'legacy-csrf', '192.0.2.1', ?2)",
+                (account::hash_token(legacy_token), now + 60_000),
             )?;
             tx.execute(
                 "INSERT INTO nodes (
@@ -260,16 +257,13 @@ mod tests {
         let admin = account::login(&db, "admin", "adminpass", "192.0.2.1", now)
             .await
             .unwrap();
-        let member = account::login(&db, "member", "memberpass", "192.0.2.1", now)
-            .await
-            .unwrap();
         let hub = AgentHub::with_config(db.clone(), AgentConfig::default(), Arc::clone(&clock));
         hub.load_from_db().await.unwrap();
         let store = SnapshotStore::with_clock(db.clone(), hub, 3, Arc::clone(&clock));
         store.refresh_once().await.unwrap();
 
         let app = http::finish(
-            mount(http::routes()).layer(Extension(store)),
+            mount(http::routes()).layer(Extension(store.clone())),
             ClientIps::new(
                 vec![],
                 IpSource::new(true, String::new()).unwrap(),
@@ -285,8 +279,9 @@ mod tests {
             _dir: dir,
             db,
             app,
+            store,
             admin,
-            member,
+            legacy_token,
         }
     }
 
@@ -302,7 +297,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api19_and_api20_respect_role_scope_headers_and_hash() {
+    async fn api19_and_api20_require_admin_and_preserve_headers_and_hash() {
         let env = setup_auth_env().await;
 
         // 未登录一律 401。
@@ -364,44 +359,17 @@ mod tests {
         assert_eq!(admin_live["data"]["nodes"][1][3], 5.56);
         assert_eq!(admin_live["data"]["nodes"][1][18], 42.35);
 
-        // 成员只看到游客可见节点 1 与本人节点 3，不含 theme.load_error。
-        let member_meta: Value = serde_json::from_slice(
-            &to_bytes(
-                get_auth(&env.app, "/api/v1/meta", Some(&env.member.token))
-                    .await
-                    .into_body(),
-                1024 * 1024,
-            )
-            .await
-            .unwrap(),
-        )
-        .unwrap();
-        let member_hash = member_meta["data"]["hash"].as_str().unwrap().to_owned();
-        assert_ne!(member_hash, admin_hash);
-        assert!(!member_meta["data"]["theme"]
-            .as_object()
-            .unwrap()
-            .contains_key("load_error"));
-        let member_node_ids: Vec<i64> = member_meta["data"]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| n["id"].as_i64().unwrap())
-            .collect();
-        assert_eq!(member_node_ids, vec![1, 3]);
-
-        let member_live: Value = serde_json::from_slice(
-            &to_bytes(
-                get_auth(&env.app, "/api/v1/live", Some(&env.member.token))
-                    .await
-                    .into_body(),
-                1024 * 1024,
-            )
-            .await
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(member_live["data"]["meta"], member_hash);
+        for path in ["/api/v1/meta", "/api/v1/live"] {
+            let response = get_auth(&env.app, path, Some(env.legacy_token)).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            pikalot_core::waf::clear_token(&env.db, "192.0.2.1")
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+        }
 
         // 修改 agent_version 后 API20 hash 随之变化。
         env.db
@@ -426,6 +394,163 @@ mod tests {
             admin_meta_after["data"]["hash"].as_str().unwrap(),
             admin_hash
         );
+    }
+
+    #[tokio::test]
+    async fn api21_reads_all_ranges_and_separates_guest_and_privileged_cache_keys() {
+        let env = setup_auth_env().await;
+        let now = 1_795_820_000_000_i64;
+        let day = 86_400_000_i64;
+        env.db.write(move |tx| {
+            tx.execute_batch(
+                "INSERT INTO services (id, owner_id, name, weight, target, hidden_for_guest, created_at, updated_at)
+                 VALUES (1, 1, '公开', 1, 'https://example.com', 0, 0, 0),
+                        (2, 1, '隐藏', 5, 'https://example.com', 1, 0, 0),
+                        (3, 1, '同权重', 5, 'https://example.com', 0, 0, 0),
+                        (4, 1, '范围外', 9, 'https://example.com', 0, 0, 0);",
+            )?;
+            tx.execute(
+                "INSERT INTO probe_records VALUES
+                   (1, ?1 - ?2, 1, 10), (1, ?1 - 1, 2, 0), (1, ?1 - 1, 3, 1),
+                   (1, ?1 - 7 * ?2, 1, 20), (1, ?1 - 30 * ?2, 1, 30),
+                   (1, ?1 - 30 * ?2 - 1, 4, 40), (1, ?1 - 1, 99, 99),
+                   (3, ?1 - 1, 2, 0), (3, ?1 - 7 * ?2, 2, 7), (3, ?1 - 30 * ?2, 2, 30)",
+                (now, day),
+            )?;
+            Ok(())
+        }).await.unwrap();
+
+        let app = &env.app;
+        let read = |node, range, who| async move {
+            let uri = format!("/api/v1/nodes/{node}/net{range}");
+            let response = get_auth(app, &uri, Some(who)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let body = to_bytes(response.into_body(), 2048).await.unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()["data"].clone()
+        };
+
+        for (range, days, bucket_ms) in [
+            ("", 1, 30_000),
+            ("?range=7d", 7, 1_800_000),
+            ("?range=30d", 30, 7_200_000),
+        ] {
+            let align = |ts: i64| ts.div_euclid(bucket_ms) * bucket_ms;
+            let last_bucket = align(now - 1);
+            let admin = read(1, range, env.admin.token.as_str()).await;
+            assert_eq!(
+                admin["services"],
+                serde_json::json!([
+                    {"id": 2, "name": "隐藏"}, {"id": 3, "name": "同权重"}, {"id": 1, "name": "公开"}
+                ])
+            );
+            let timestamps: Vec<_> = [30, 7, 1]
+                .into_iter()
+                .filter(|&n| n <= days)
+                .map(|n| align(now - n * day))
+                .collect();
+            let delays: Vec<_> = [30, 7, 1]
+                .into_iter()
+                .filter(|&n| n <= days)
+                .map(|n| {
+                    10 * match n {
+                        30 => 3,
+                        7 => 2,
+                        _ => 1,
+                    }
+                })
+                .collect();
+            assert_eq!(
+                admin["series"],
+                serde_json::json!([
+                    {"service_id": 2, "t": [last_bucket], "d": [0.0]},
+                    {"service_id": 3, "t": [last_bucket], "d": [1.0]},
+                    {"service_id": 1, "t": timestamps, "d": delays.iter().map(|&delay| f64::from(delay)).collect::<Vec<_>>()}
+                ])
+            );
+            let historical_node = read(3, range, env.admin.token.as_str()).await;
+            assert_eq!(
+                historical_node["services"],
+                serde_json::json!([{"id": 2, "name": "隐藏"}])
+            );
+            assert_eq!(
+                historical_node["series"][0]["t"].as_array().unwrap().len(),
+                timestamps.len()
+            );
+        }
+        let guest = env
+            .store
+            .get_auth_net(1, HistoryRange::Day1, false)
+            .await
+            .unwrap();
+        let guest = serde_json::to_value(guest.as_ref()).unwrap();
+        assert_eq!(
+            guest,
+            serde_json::json!({
+                "v": 1,
+                "node_id": 1,
+                "services": [{"id": 3, "name": "同权重"}, {"id": 1, "name": "公开"}],
+                "series": [
+                    {"service_id": 3, "t": [now - 20_000], "d": [1.0]},
+                    {"service_id": 1, "t": [now - day - 20_000], "d": [10.0]}
+                ]
+            })
+        );
+        assert_eq!(
+            read(1, "", env.admin.token.as_str()).await["services"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "仅手动测量 30 天合成数据的生成耗时"]
+    async fn measure_network_history_30d() {
+        let env = setup_auth_env().await;
+        let now = 1_795_820_000_000_i64;
+        env.db
+            .write(move |tx| {
+                tx.execute_batch(
+                    "WITH RECURSIVE ids(id) AS (
+                        VALUES (1) UNION ALL SELECT id + 1 FROM ids WHERE id < 20
+                     )
+                     INSERT INTO services (id, owner_id, name, target, created_at, updated_at)
+                     SELECT id, 1, '服务 ' || id, 'https://example.com', 0, 0 FROM ids;",
+                )?;
+                tx.execute(
+                    "WITH RECURSIVE minutes(n) AS (
+                        VALUES (0) UNION ALL SELECT n + 1 FROM minutes WHERE n < 43199
+                     )
+                     INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
+                     SELECT 1, ?1 - 2592000000 + n * 60000, s.id, 12.345
+                     FROM minutes CROSS JOIN services s",
+                    [now],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let result = env
+            .store
+            .get_auth_net(1, HistoryRange::Day30, true)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        let payload = serde_json::to_value(result.as_ref()).unwrap();
+        let points: usize = payload["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|series| series["t"].as_array().unwrap().len())
+            .sum();
+        println!("{:.3} ms, {points} 点", elapsed.as_secs_f64() * 1000.0);
     }
 
     #[tokio::test]
@@ -454,43 +579,25 @@ mod tests {
             );
         }
 
-        // 成员对他人隐藏节点 2 返回 404。
-        assert_eq!(
-            get_auth(&env.app, "/api/v1/nodes/2/net", Some(&env.member.token))
-                .await
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        // 成员对他人游客可见节点 1 可取 1d，但 7d 与 30d 返回 403。
-        assert_eq!(
-            get_auth(&env.app, "/api/v1/nodes/1/net", Some(&env.member.token))
-                .await
-                .status(),
-            StatusCode::OK
-        );
-        for range in ["7d", "30d"] {
-            let resp = get_auth(
-                &env.app,
-                &format!("/api/v1/nodes/1/net?range={range}"),
-                Some(&env.member.token),
-            )
-            .await;
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        for uri in [
+            "/api/v1/nodes/2/net",
+            "/api/v1/nodes/1/net",
+            "/api/v1/nodes/1/net?range=7d",
+            "/api/v1/nodes/1/net?range=30d",
+            "/api/v1/nodes/3/net?range=30d",
+        ] {
+            let response = get_auth(&env.app, uri, Some(env.legacy_token)).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
             let body: Value =
-                serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.unwrap()).unwrap();
-            assert_eq!(body["error"]["code"], "FORBIDDEN");
+                serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
+            pikalot_core::waf::clear_token(&env.db, "192.0.2.1")
+                .await
+                .unwrap();
         }
-        // 成员对本人隐藏节点 3 可取 30d。
-        assert_eq!(
-            get_auth(
-                &env.app,
-                "/api/v1/nodes/3/net?range=30d",
-                Some(&env.member.token)
-            )
-            .await
-            .status(),
-            StatusCode::OK
-        );
+        let missing = get_auth(&env.app, "/api/v1/nodes/99/net", Some(&env.admin.token)).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         // 非法 range 返回 422。
         for bad in [
             "/api/v1/nodes/1/net?range=2d",

@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export LC_ALL=C.UTF-8
+test_dir="$(mktemp -d)"
+test_dir="$(cd -- "$test_dir" && pwd -P)"
+trap 'rm -rf -- "$test_dir"' EXIT
+trap 'printf "FAIL %s（断言行 %s）\n" "${scenario:-准备}" "$LINENO" >&2' ERR
+
+real_install="$(command -v install)"
+real_chmod="$(command -v chmod)"
+export real_install real_chmod
+
+fake_command() {
+    local command_name="$1"
+    shift
+    local service url count
+    local -a args
+    case "$command_name" in
+    uname)
+        case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac
+        ;;
+    id)
+        [[ "$1" == -u ]]
+        echo 0
+        ;;
+    flock)
+        [[ "$1" == -n && "$2" == 9 && "$scenario" != locked ]]
+        ;;
+    install)
+        printf 'install %s\n' "$*" >> "$events"
+        args=()
+        while (( $# )); do
+            case "$1" in
+                -o|-g) shift 2 ;;
+                *) args+=("$1"); shift ;;
+            esac
+        done
+        if [[ "$OSTYPE" == msys && "${args[0]}" == -d ]]; then
+            mkdir -p -- "${args[${#args[@]}-1]}"
+        else
+            "$real_install" "${args[@]}"
+        fi
+        ;;
+    chown)
+        printf 'chown %s\n' "$*" >> "$events"
+        ;;
+    chmod)
+        printf 'chmod %s\n' "$*" >> "$events"
+        if [[ "$OSTYPE" != msys || "$1" != 0600 ]]; then
+            "$real_chmod" "$@"
+        fi
+        ;;
+    df)
+        echo 'Avail'
+        if [[ "$scenario" == disk-full ]]; then echo 0; else echo 1048576; fi
+        ;;
+    curl)
+        url="${!#}"
+        printf 'curl %s\n' "$url" >> "$events"
+        case "$url" in
+            */releases\?*)
+                if [[ "$scenario" == switch-channel ]]; then
+                    printf '%s\n' '[{"tag_name":"agent-v1.0.0+abcdef12","draft":false,"prerelease":true,"published_at":"2026-11-30T00:00:00Z"}]'
+                elif [[ "$url" == *'&page=2' ]]; then
+                    printf '%s\n' '[{"tag_name":"agent-v1.0.0","draft":false,"prerelease":false,"published_at":"2026-11-30"}]'
+                else
+                    printf '[%s' '{"tag_name":"agent-v0.9.0","draft":false,"prerelease":false}'
+                    printf ',{"tag_name":"master-v9.9.9","draft":false,"prerelease":false,"unused":%s}' {1..99}
+                    printf ']\n'
+                fi
+                ;;
+            */pikalot-*-linux-amd64.tar.gz)
+                [[ "$scenario" != download-failure ]] || return 22
+                cp -- "$fixture/${url##*/}" "$3"
+                ;;
+            */SHA256SUMS)
+                if [[ "$scenario" == checksum-failure ]]; then
+                    printf '%064d  pikalot-%s-linux-amd64.tar.gz\n' 0 "$component" > "$3"
+                else
+                    cp -- "$fixture/SHA256SUMS" "$3"
+                fi
+                ;;
+            */nexttrace_linux_amd64) cp -- "$fixture/nexttrace" "$3" ;;
+            http://127.0.0.1:9012/api/v1/health)
+                if [[ "$scenario" == health-failure ]]; then printf '503'; else printf '200'; fi
+                ;;
+            *) return 99 ;;
+        esac
+        ;;
+    runuser)
+        [[ "$1 $2 $3" == '-u pikalot --' && ( "$5" == migrate || "$5" == panel-port ) ]]
+        printf 'runuser %s\n' "$*" >> "$events"
+        shift 3
+        exec "$@"
+        ;;
+    systemctl)
+        service="${!#}"
+        printf 'systemctl %s\n' "$*" >> "$events"
+        case "$1" in
+            cat) [[ "$service" == "pikalot-$component.service" ]] ;;
+            stop)
+                echo stopped > "$fixture/state"
+                if [[ "$scenario" == interrupted ]]; then kill -TERM "$BASHPID"; fi
+                ;;
+            start)
+                if [[ "$("$fixture/opt/$component/$service" --version)" == *1.0.0* ]]; then
+                    echo old > "$fixture/state"
+                else
+                    echo new > "$fixture/state"
+                fi
+                ;;
+            is-active) [[ "$(cat "$fixture/state")" != stopped ]] ;;
+            show)
+                [[ "$(cat "$fixture/state")" == new ]]
+                case "$2" in
+                    --property=ActiveState) echo active ;;
+                    --property=InvocationID) echo fake-invocation ;;
+                    --property=ActiveState,MainPID,NRestarts)
+                        count="$(cat "$fixture/agent-checks")"
+                        echo "$((count + 1))" > "$fixture/agent-checks"
+                        if [[ "$scenario" == agent-restarted-failure && "$count" == 1 ]]; then
+                            printf 'MainPID=123\nNRestarts=3\nActiveState=active\n'
+                        elif [[ "$scenario" == agent-restarted-success || "$scenario" == agent-restarted-failure ]]; then
+                            printf 'MainPID=123\nNRestarts=2\nActiveState=active\n'
+                        elif [[ "$scenario" == agent-failure && "$count" == 1 ]]; then
+                            printf 'MainPID=234\nNRestarts=1\nActiveState=active\n'
+                        else
+                            printf 'MainPID=123\nNRestarts=0\nActiveState=active\n'
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        ;;
+    esac
+}
+
+uname() { fake_command uname "$@"; }
+id() { fake_command id "$@"; }
+flock() { fake_command flock "$@"; }
+install() { fake_command install "$@"; }
+chown() { fake_command chown "$@"; }
+chmod() { fake_command chmod "$@"; }
+df() { fake_command df "$@"; }
+curl() { fake_command curl "$@"; }
+runuser() { fake_command runuser "$@"; }
+systemctl() { fake_command systemctl "$@"; }
+timeout() { shift; "$@"; }
+export -f fake_command uname id flock install chown chmod df curl runuser systemctl timeout
+
+# 推进 Bash 的观察计时，无需实际等待 30 秒。
+sleep() { SECONDS=$((SECONDS + $1)); }
+export -f sleep
+
+script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+cat > "$test_dir/releases.json" <<'EOF'
+[
+ {"tag_name":"agent-v2.0.0","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"},
+ {"tag_name":"agent-v3.0.0+abcdef1","draft":false,"prerelease":true,"published_at":"2026-01-01T00:00:00Z"},
+ {"tag_name":"agent-v3.0.0+abcdef12","draft":false,"prerelease":true,"published_at":"2026-01-02T00:00:00Z"},
+ {"tag_name":"agent-v2.9.0+abcdef13","draft":false,"prerelease":true,"published_at":"2026-01-03T00:00:00Z"},
+ {"tag_name":"agent-v9.0.0+abcdef14","draft":true,"prerelease":true,"published_at":"2026-01-04T00:00:00Z"},
+ {"tag_name":"master-v9.0.0","draft":false,"prerelease":false,"published_at":"2026-01-05T00:00:00Z"}
+]
+EOF
+cat > "$test_dir/versions.txt" <<'EOF'
+same-base-stable stable 2.0.0+abcdef1 - 2.0.0
+lower-stable stable 3.0.0+abcdef1 - -
+higher-dev dev 2.0.0 - 3.0.0+abcdef12
+same-base-dev dev 3.0.0 - -
+newer-publication dev 3.0.0+abcdef1 - 3.0.0+abcdef12
+latest-dev dev 3.0.0+abcdef12 - -
+latest-stable stable 2.0.0 - -
+explicit-downgrade stable 3.0.0 1.0.0+abcdef15 1.0.0+abcdef15
+install-dev dev - - 3.0.0+abcdef12
+EOF
+
+test_channel_versions() (
+    # shellcheck disable=SC1091
+    source "$script_dir/pikalot.sh"
+    # curl 由加载的版本解析函数调用。
+    # shellcheck disable=SC2329
+    curl() { cat "$test_dir/releases.json"; }
+    local name channel current requested expected actual upgrade
+    while read -r name channel current requested expected; do
+        upgrade=1
+        if [[ "$current" == - ]]; then current=""; upgrade=0; fi
+        if [[ "$requested" == - ]]; then requested=""; fi
+        if [[ "$expected" == - ]]; then expected=""; fi
+        actual="$(resolve_target_version agent "$requested" "$channel" "$upgrade" "$current")"
+        if [[ "$actual" != "$expected" ]]; then
+            printf 'FAIL Bash %s（预期 %s，实际 %s）\n' "$name" "$expected" "$actual" >&2
+            return 1
+        fi
+        printf 'PASS Bash %s\n' "$name"
+    done < "$test_dir/versions.txt"
+)
+test_channel_versions
+
+if command -v pwsh >/dev/null; then
+    cat > "$test_dir/test-channel.ps1" <<'EOF'
+param([string]$ScriptDir)
+$ErrorActionPreference = 'Stop'
+if (-not $env:ProgramFiles) { $env:ProgramFiles = $PSScriptRoot }
+if (-not $env:ProgramData) { $env:ProgramData = $PSScriptRoot }
+. (Join-Path $ScriptDir 'pikalot.ps1')
+$fixtureReleases = Get-Content -Raw (Join-Path $PSScriptRoot 'releases.json') | ConvertFrom-Json
+function Invoke-RestMethod { $fixtureReleases }
+foreach ($line in Get-Content (Join-Path $PSScriptRoot 'versions.txt')) {
+    $name, $channel, $current, $requested, $expected = $line.Split(' ')
+    if ($current -eq '-') { $current = '' }
+    if ($requested -eq '-') { $requested = '' }
+    if ($expected -eq '-') { $expected = '' }
+    $actual = Resolve-TargetAgentVersion -RequestedVersion $requested -Channel $channel -CurrentVersion $current
+    if ([string]$actual -cne $expected) {
+        throw "FAIL PowerShell $name (expected '$expected', got '$actual')"
+    }
+    Write-Output "PASS PowerShell $name"
+}
+
+$configPath = Join-Path $PSScriptRoot 'agent.toml'
+$exePath = Join-Path $PSScriptRoot 'pikalot-agent.exe'
+New-Item -ItemType File -Path $exePath | Out-Null
+Write-Utf8NoBomFile -Path $configPath -Content 'channel = "stable"'
+function Get-PikalotPaths { @{ ExePath = $exePath; ConfigFile = $configPath } }
+function Get-AgentServiceObject { @{} }
+function Set-RestrictedAcl { param([string]$Path) }
+function Get-AgentBinaryVersion { '3.0.0' }
+function Invoke-DownloadAndVerifyAgent { throw 'Unexpected download in a no-update case' }
+$options = @{ Channel = 'dev'; ChannelExplicit = $true; Version = '' }
+if ((Invoke-AgentUpgrade -Options $options) -ne 0 -or (Get-Content -Raw $configPath) -notmatch 'channel = "dev"') {
+    throw 'FAIL PowerShell switch-channel'
+}
+Write-Output 'PASS PowerShell switch-channel'
+function Get-AgentBinaryVersion { 'invalid' }
+function Invoke-RestMethod { throw 'Unexpected release lookup with an invalid installed version' }
+if ((Invoke-AgentUpgrade -Options $options) -ne 1) {
+    throw 'FAIL PowerShell invalid-version'
+}
+Write-Output 'PASS PowerShell invalid-version'
+EOF
+    pwsh -NoProfile -File "$test_dir/test-channel.ps1" "$script_dir"
+fi
+
+run_case() {
+    export scenario="$1" component="$2"
+    local expected="$3" requested_version="${4:-2.0.0}"
+    export fixture="$test_dir/$scenario" events="$test_dir/$scenario/events"
+    local data_dir="$fixture/data dir" db="$fixture/data dir/pikalot.db" history="$fixture/history/pikalot.db"
+    local binary="$fixture/opt/$component/pikalot-$component"
+    mkdir -p "$fixture/opt/$component" "$fixture/etc" "$data_dir/backup" "$fixture/history"
+    : > "$events"
+    printf 'old\n' > "$fixture/state"
+    printf '0\n' > "$fixture/agent-checks"
+    printf 'previous backup\n' > "$data_dir/backup/marker"
+    printf 'old nexttrace\n' > "$fixture/opt/$component/nexttrace"
+    printf 'new nexttrace\n' > "$fixture/nexttrace"
+    printf 'channel = "stable"\n' > "$fixture/etc/$component.toml"
+    if [[ "$component" == master ]]; then
+        printf 'data_dir = "%s"\nhistory_db_path = "%s"\n' "$data_dir" "$history" >> "$fixture/etc/master.toml"
+    fi
+    cp -- "$fixture/etc/$component.toml" "$fixture/original-config"
+
+    cat > "$binary" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$scenario" == invalid-version && "$1" == --version ]]; then
+    printf 'invalid\n'
+    exit 0
+fi
+case "${0##*/}" in
+    pikalot-master) printf '主控版本: 1.0.0\n' ;;
+    pikalot-agent) printf 'pikalot-agent 1.0.0\n' ;;
+esac
+EOF
+    chmod +x "$binary"
+    chmod 0755 "$fixture/opt/$component/nexttrace"
+    local database
+    for database in "$db" "$history"; do
+        printf 'original DB\n' > "$database"
+        printf 'original WAL\n' > "$database-wal"
+        if [[ "$database" == "$db" ]]; then printf 'original SHM\n' > "$database-shm"; fi
+    done
+    cat > "$fixture/pikalot-$component" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+    --version)
+        case "${0##*/}" in
+            pikalot-master) printf '主控版本: 2.0.0\n' ;;
+            pikalot-agent) printf 'pikalot-agent 2.0.0\n' ;;
+        esac
+        ;;
+    migrate)
+        db="$fixture/data dir/pikalot.db"
+        history="$fixture/history/pikalot.db"
+        printf 'migrate %s\n' "$*" >> "$events"
+        if [[ "$2" == --check ]]; then
+            [[ "$*" == "migrate --check --config $fixture/etc/master.toml" ]]
+            if [[ "$scenario" != no-migration ]]; then printf '%s\n%s\n' "$db" "$history"; fi
+        else
+            [[ "$*" == "migrate --config $fixture/etc/master.toml" ]]
+            for database in "$db" "$history"; do
+                printf 'migrated DB\n' > "$database"
+                printf 'migrated WAL\n' > "$database-wal"
+                printf 'migrated SHM\n' > "$database-shm"
+            done
+            [[ "$scenario" != migration-failure ]]
+        fi
+        ;;
+    panel-port)
+        [[ "$#" == 3 && "$2" == --config && "$3" == "$fixture/etc/master.toml" ]]
+        printf 'panel-port %s\n' "$*" >> "$events"
+        if [[ "$scenario" != no-migration ]] &&
+            [[ "$(cat "$fixture/data dir/pikalot.db")" != 'migrated DB' ]]; then
+            printf 'panel-port 在迁移完成前调用\n' >&2
+            exit 2
+        fi
+        if [[ "$scenario" == panel-port-failure ]]; then
+            printf '模拟 panel-port 读取错误\n' >&2
+            exit 1
+        fi
+        printf '9012\n'
+        ;;
+esac
+EOF
+    local asset="pikalot-$component-linux-amd64.tar.gz"
+    tar -czf "$fixture/$asset" -C "$fixture" "pikalot-$component"
+    (cd "$fixture" && sha256sum "$asset") > "$fixture/SHA256SUMS"
+
+    # 测试副本只替换固定安装路径和虚构 nexttrace 的预期摘要。
+    local nexttrace_sha
+    nexttrace_sha="$(sha256sum "$fixture/nexttrace")"
+    sed -e "s|^readonly OPT_BASE_DIR=.*|readonly OPT_BASE_DIR=\"$fixture/opt\"|" \
+        -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$fixture/etc\"|" \
+        -e 's|^readonly REPO_URL=.*|readonly REPO_URL="https://example.com"|' \
+        -e 's|^readonly REPO_API_URL=.*|readonly REPO_API_URL="https://example.com/api"|' \
+        -e 's|^readonly NEXTTRACE_URL_BASE=.*|readonly NEXTTRACE_URL_BASE="https://example.com/nexttrace"|' \
+        -e "s|^readonly NEXTTRACE_SHA256_AMD64=.*|readonly NEXTTRACE_SHA256_AMD64=\"${nexttrace_sha%% *}\"|" \
+        "$(dirname "$0")/pikalot.sh" > "$fixture/pikalot.sh"
+
+    local status=0
+    local -a options=(--version "$requested_version" --channel dev)
+    case "$scenario" in
+        latest) options=() ;;
+        switch-channel|invalid-version) options=(--channel dev) ;;
+    esac
+    bash "$fixture/pikalot.sh" upgrade "$component" "${options[@]+"${options[@]}"}" > "$fixture/output" 2>&1 || status=$?
+    if [[ "$status" != "$expected" ]]; then
+        cat "$fixture/output" >&2
+        printf 'FAIL %s（预期退出码 %s，实际 %s）\n' "$scenario" "$expected" "$status" >&2
+        exit 1
+    fi
+
+    case "$scenario" in
+        success|no-migration|agent-success|agent-restarted-success|same-version)
+            [[ "$(cat "$fixture/state")" == new && "$("$binary" --version)" == *2.0.0* ]]
+            [[ "$(cat "$fixture/etc/$component.toml")" == 'channel = "dev"'* ]]
+            if [[ "$component" == master ]]; then
+                cmp "$fixture/nexttrace" "$fixture/opt/master/nexttrace"
+                if [[ "$scenario" == success ]]; then
+                    [[ "$(cat "$db")" == 'migrated DB' && "$(cat "$history")" == 'migrated DB' ]]
+                fi
+            fi
+            ;;
+        switch-channel)
+            [[ "$(cat "$fixture/state")" == old ]]
+            grep -Fxq 'channel = "dev"' "$fixture/etc/$component.toml"
+            grep -q '已是最新版本' "$fixture/output"
+            ;;
+        invalid-version)
+            [[ "$(cat "$fixture/state")" == old ]]
+            grep -q '无法读取已安装版本' "$fixture/output"
+            cmp "$fixture/etc/$component.toml" "$fixture/original-config"
+            ;;
+        *)
+            [[ "$(cat "$fixture/state")" == old && "$("$binary" --version)" == *1.0.0* ]]
+            cmp "$fixture/etc/$component.toml" "$fixture/original-config"
+            [[ "$(cat "$fixture/opt/$component/nexttrace")" == 'old nexttrace' ]]
+            ;;
+    esac
+    case "$scenario" in
+        success|migration-failure|health-failure|panel-port-failure)
+            [[ ! -e "$data_dir/backup/marker" ]]
+            grep -qx 'previous_version=1.0.0' "$data_dir/backup/versions"
+            grep -qx 'target_version=2.0.0' "$data_dir/backup/versions"
+            [[ "$(cat "$data_dir/backup/1/pikalot.db")" == 'original DB' ]]
+            [[ "$(cat "$data_dir/backup/2/pikalot.db-wal")" == 'original WAL' ]]
+            ;;
+        *) [[ -f "$data_dir/backup/marker" ]] ;;
+    esac
+    case "$scenario" in
+        download-failure|checksum-failure|latest|locked|switch-channel|invalid-version)
+            ! grep -Eq '^systemctl (stop|start)' "$events" || return 1
+            ;;
+    esac
+    if [[ "$component" == master && "$scenario" != success ]]; then
+        for database in "$db" "$history"; do
+            [[ "$(cat "$database")" == 'original DB' && "$(cat "$database-wal")" == 'original WAL' ]]
+        done
+        [[ "$(cat "$db-shm")" == 'original SHM' && ! -e "$history-shm" ]]
+    fi
+    if [[ "$scenario" == migration-failure || "$scenario" == health-failure || "$scenario" == panel-port-failure ]]; then
+        grep -Fxq "chown pikalot:pikalot -- $db" "$events"
+        grep -Fxq "chown pikalot:pikalot -- $db-wal" "$events"
+        grep -Fxq "chown pikalot:pikalot -- $db-shm" "$events"
+        grep -Fxq "chmod 0600 -- $db" "$events"
+        grep -Fxq "chmod 0600 -- $db-wal" "$events"
+        grep -Fxq "chmod 0600 -- $db-shm" "$events"
+        if [[ "$OSTYPE" == linux* ]]; then
+            [[ "$(stat -c '%a' "$db" "$db-wal" "$db-shm")" == $'600\n600\n600' ]]
+        fi
+        grep -q 'journalctl -u pikalot-master -n 50' "$fixture/output"
+    fi
+    if [[ "$scenario" == no-migration ]]; then
+        ! grep -q '^migrate migrate --config' "$events" || return 1
+    fi
+    if [[ "$scenario" == disk-full ]]; then
+        grep -q '数据库备份空间不足' "$fixture/output"
+    fi
+    if [[ "$scenario" == latest ]]; then
+        grep -Fxq 'curl https://example.com/api/releases?per_page=100&page=2' "$events"
+    fi
+    if [[ "$scenario" == health-failure ]]; then
+        grep -q '主控健康检查失败' "$fixture/output"
+    fi
+    if [[ "$scenario" == panel-port-failure ]]; then
+        grep -q '模拟 panel-port 读取错误' "$fixture/output"
+        grep -q '主控健康检查失败' "$fixture/output"
+    fi
+    case "$scenario" in
+        success|no-migration|health-failure|panel-port-failure)
+            awk '/^migrate / { migrate = NR } /^panel-port / { port = NR } END { exit !(migrate && port > migrate) }' "$events"
+            ;;
+    esac
+    if [[ "$scenario" == interrupted ]]; then
+        grep -q '升级中断' "$fixture/output"
+    fi
+    printf 'PASS %s（退出码 %s）\n' "$scenario" "$status"
+}
+
+run_case success master 0
+run_case download-failure master 1
+run_case checksum-failure master 4
+run_case migration-failure master 1
+run_case health-failure master 1
+run_case panel-port-failure master 1
+run_case disk-full master 1
+run_case no-migration master 0
+run_case interrupted master 1
+run_case same-version agent 0 1.0.0
+run_case latest agent 0
+run_case switch-channel agent 0
+run_case invalid-version agent 1
+run_case locked master 1
+run_case agent-success agent 0
+run_case agent-failure agent 1
+run_case agent-restarted-success agent 0
+run_case agent-restarted-failure agent 1

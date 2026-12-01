@@ -4,4 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+refinery = { version = "0.10", default-features = false, features = ["rusqlite"] }
+rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 pikalot-ext-api = { path = "../ext-api" }

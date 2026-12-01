@@ -3,12 +3,22 @@ import type { Locale } from '../i18n'
 import { isApiError, type HttpClient } from '../shared'
 import type { ToastVariant } from '../ui'
 import { formatApiError } from './errors'
+import {
+  activateTheme,
+  fetchAdminThemes,
+  type AdminThemeItem,
+} from './themes'
 
 export const MIGRATION_POLL_INTERVAL_MS = 3000
 export const MIN_PORT = 1
 export const MAX_PORT = 65535
+export const MIN_PACKET_SIZE = 40
+export const MAX_PACKET_SIZE = 1400
+export const DEFAULT_PACKET_SIZE = 1200
 export const MIN_DISPATCH_TIMEOUT_SECS = 10
 export const MAX_DISPATCH_TIMEOUT_SECS = 3600
+
+export type ProbeMode = 'large' | 'small'
 
 /** API61 读取系统设置（本批涉及字段） */
 export interface SystemSettingsResponse {
@@ -16,6 +26,8 @@ export interface SystemSettingsResponse {
   language: Locale
   custom_code: string
   dashboard_custom_code: string
+  default_packet_size: number
+  default_probe_mode: ProbeMode
   dispatch_timeout_secs: number
   web_real_ip_header: string
   web_use_direct_ip: boolean
@@ -23,7 +35,7 @@ export interface SystemSettingsResponse {
   agent_use_direct_ip: boolean
 }
 
-/** API62 修改系统设置（本批仅提交这 9 个字段） */
+/** API62 修改系统设置（本批提交字段） */
 export type UpdateSystemSettingsPayload = SystemSettingsResponse
 
 export type OldPortMode = 'coexist' | 'switch_now' | 'close_after_dispatch'
@@ -76,11 +88,14 @@ export interface SaveConnectionPayload {
 export interface SettingsFormState {
   site_name: string
   language: Locale
+  theme_id: string
   custom_code: string
   dashboard_custom_code: string
   agent_address: string
   panel_port: string
   agent_tls: boolean
+  default_packet_size: string
+  default_probe_mode: ProbeMode
   dispatch_timeout_secs: string
   web_real_ip_header: string
   web_use_direct_ip: boolean
@@ -130,6 +145,21 @@ export function parseHostPort(raw: string): ParsedHostPort | null {
   const port = parseStrictPort(match[2])
   if (!host || port === null) return null
   return { host, port }
+}
+
+/** 严格解析大包尺寸（40–1400 整数） */
+export function parsePacketSize(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const value = Number(trimmed)
+  if (
+    !Number.isSafeInteger(value) ||
+    value < MIN_PACKET_SIZE ||
+    value > MAX_PACKET_SIZE
+  ) {
+    return null
+  }
+  return value
 }
 
 /** 严格解析下发无响应超时（10–3600 整数） */
@@ -189,8 +219,13 @@ function normalizeLanguage(value: string): Locale {
   return value === 'en' ? 'en' : 'zh-CN'
 }
 
+function normalizeProbeMode(value: string): ProbeMode {
+  return value === 'small' ? 'small' : 'large'
+}
+
 function buildSystemSettingsPayload(
   form: SettingsFormState,
+  defaultPacketSize: number,
   dispatchTimeoutSecs: number,
 ): UpdateSystemSettingsPayload {
   return {
@@ -198,6 +233,8 @@ function buildSystemSettingsPayload(
     language: normalizeLanguage(form.language),
     custom_code: form.custom_code,
     dashboard_custom_code: form.dashboard_custom_code,
+    default_packet_size: defaultPacketSize,
+    default_probe_mode: normalizeProbeMode(form.default_probe_mode),
     dispatch_timeout_secs: dispatchTimeoutSecs,
     web_real_ip_header: form.web_real_ip_header,
     web_use_direct_ip: form.web_use_direct_ip,
@@ -215,6 +252,8 @@ function isSystemSettingsChanged(
     saved.language !== next.language ||
     saved.custom_code !== next.custom_code ||
     saved.dashboard_custom_code !== next.dashboard_custom_code ||
+    saved.default_packet_size !== next.default_packet_size ||
+    saved.default_probe_mode !== next.default_probe_mode ||
     saved.dispatch_timeout_secs !== next.dispatch_timeout_secs ||
     saved.web_real_ip_header !== next.web_real_ip_header ||
     saved.web_use_direct_ip !== next.web_use_direct_ip ||
@@ -242,15 +281,20 @@ export function createSettingsController(options: SettingsControllerOptions) {
 
   const savedSettings = ref<SystemSettingsResponse | null>(null)
   const savedConnection = ref<ConnectionSettingsResponse | null>(null)
+  const themes = ref<AdminThemeItem[]>([])
+  const savedThemeId = ref('')
 
   const form = reactive<SettingsFormState>({
     site_name: '',
     language: 'zh-CN',
+    theme_id: '',
     custom_code: '',
     dashboard_custom_code: '',
     agent_address: '',
     panel_port: '',
     agent_tls: false,
+    default_packet_size: String(DEFAULT_PACKET_SIZE),
+    default_probe_mode: 'large',
     dispatch_timeout_secs: '60',
     web_real_ip_header: '',
     web_use_direct_ip: true,
@@ -289,6 +333,14 @@ export function createSettingsController(options: SettingsControllerOptions) {
     return hasActiveMigration(migration) ? migration : null
   })
 
+  const selectedTheme = computed<AdminThemeItem | null>(() =>
+    themes.value.find((item) => item.id === form.theme_id) ?? null,
+  )
+
+  const themeChanged = computed(
+    () => Boolean(form.theme_id) && form.theme_id !== savedThemeId.value,
+  )
+
   function markAccessClosed(ports: number[], panelPort: number): boolean {
     if (closedAccess.value) return true
     if (typeof location === 'undefined') return false
@@ -306,12 +358,15 @@ export function createSettingsController(options: SettingsControllerOptions) {
   function applyLoadedData(
     settings: SystemSettingsResponse,
     connection: ConnectionSettingsResponse,
+    themeList: AdminThemeItem[],
   ): void {
     savedSettings.value = {
       site_name: settings.site_name,
       language: normalizeLanguage(settings.language),
       custom_code: settings.custom_code,
       dashboard_custom_code: settings.dashboard_custom_code,
+      default_packet_size: settings.default_packet_size,
+      default_probe_mode: normalizeProbeMode(settings.default_probe_mode),
       dispatch_timeout_secs: settings.dispatch_timeout_secs,
       web_real_ip_header: settings.web_real_ip_header,
       web_use_direct_ip: settings.web_use_direct_ip,
@@ -319,11 +374,17 @@ export function createSettingsController(options: SettingsControllerOptions) {
       agent_use_direct_ip: settings.agent_use_direct_ip,
     }
     savedConnection.value = connection
+    themes.value = themeList
+    const activeThemeId = themeList.find((item) => item.active)?.id ?? ''
+    savedThemeId.value = activeThemeId
 
     form.site_name = savedSettings.value.site_name
     form.language = savedSettings.value.language
+    form.theme_id = activeThemeId
     form.custom_code = savedSettings.value.custom_code
     form.dashboard_custom_code = savedSettings.value.dashboard_custom_code
+    form.default_packet_size = String(savedSettings.value.default_packet_size)
+    form.default_probe_mode = savedSettings.value.default_probe_mode
     form.dispatch_timeout_secs = String(savedSettings.value.dispatch_timeout_secs)
     form.web_real_ip_header = savedSettings.value.web_real_ip_header
     form.web_use_direct_ip = savedSettings.value.web_use_direct_ip
@@ -404,12 +465,13 @@ export function createSettingsController(options: SettingsControllerOptions) {
     const version = ++connectionVersion
 
     try {
-      const [settings, connection] = await Promise.all([
+      const [settings, connection, themeList] = await Promise.all([
         options.http.get<SystemSettingsResponse>('/api/v1/settings'),
         options.http.get<ConnectionSettingsResponse>('/api/v1/settings/connection'),
+        fetchAdminThemes(options.http),
       ])
       if (disposed || version !== connectionVersion) return false
-      applyLoadedData(settings, connection)
+      applyLoadedData(settings, connection, Array.isArray(themeList) ? themeList : [])
       syncPolling()
       return true
     } catch (error) {
@@ -424,6 +486,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
   function validateForm(): {
     panelPort: number
     agentAddress: string
+    defaultPacketSize: number
     dispatchTimeoutSecs: number
   } | null {
     const errors: Record<string, string> = {}
@@ -435,6 +498,11 @@ export function createSettingsController(options: SettingsControllerOptions) {
     const trimmedAddress = form.agent_address.trim()
     if (!parseHostPort(trimmedAddress)) {
       errors.agent_address = options.t('settings.validation.agentAddressFormat')
+    }
+
+    const defaultPacketSize = parsePacketSize(form.default_packet_size)
+    if (defaultPacketSize === null) {
+      errors.default_packet_size = options.t('settings.validation.defaultPacketSizeRange')
     }
 
     const dispatchTimeoutSecs = parseDispatchTimeout(form.dispatch_timeout_secs)
@@ -450,6 +518,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     return {
       panelPort: panelPort!,
       agentAddress: trimmedAddress,
+      defaultPacketSize: defaultPacketSize!,
       dispatchTimeoutSecs: dispatchTimeoutSecs!,
     }
   }
@@ -463,6 +532,8 @@ export function createSettingsController(options: SettingsControllerOptions) {
       language: normalizeLanguage(updated.language),
       custom_code: updated.custom_code,
       dashboard_custom_code: updated.dashboard_custom_code,
+      default_packet_size: updated.default_packet_size,
+      default_probe_mode: normalizeProbeMode(updated.default_probe_mode),
       dispatch_timeout_secs: updated.dispatch_timeout_secs,
       web_real_ip_header: updated.web_real_ip_header,
       web_use_direct_ip: updated.web_use_direct_ip,
@@ -470,6 +541,17 @@ export function createSettingsController(options: SettingsControllerOptions) {
       agent_use_direct_ip: updated.agent_use_direct_ip,
     }
     return true
+  }
+
+  async function saveSelectedThemePart(): Promise<void> {
+    if (!themeChanged.value) return
+    const nextThemeId = form.theme_id
+    await activateTheme(options.http, nextThemeId)
+    savedThemeId.value = nextThemeId
+    themes.value = themes.value.map((item) => ({
+      ...item,
+      active: item.id === nextThemeId,
+    }))
   }
 
   function applySavedConnection(
@@ -536,13 +618,28 @@ export function createSettingsController(options: SettingsControllerOptions) {
       return true
     }
 
-    const systemPayload = buildSystemSettingsPayload(form, validated.dispatchTimeoutSecs)
+    const systemPayload = buildSystemSettingsPayload(
+      form,
+      validated.defaultPacketSize,
+      validated.dispatchTimeoutSecs,
+    )
     const systemChanged = isSystemSettingsChanged(savedSettings.value, systemPayload)
 
     saving.value = true
     try {
-      if (systemChanged || !connectionChanged) {
+      if (systemChanged || (!connectionChanged && !themeChanged.value)) {
         await saveSystemSettingsPart(systemPayload)
+      }
+
+      if (themeChanged.value) {
+        try {
+          await saveSelectedThemePart()
+        } catch (error) {
+          fieldErrors.value = {
+            theme_id: formatApiError(error).message,
+          }
+          return false
+        }
       }
 
       if (connectionChanged) {
@@ -590,16 +687,26 @@ export function createSettingsController(options: SettingsControllerOptions) {
       return false
     }
 
+    const defaultPacketSize = parsePacketSize(form.default_packet_size)
     const dispatchTimeoutSecs = parseDispatchTimeout(form.dispatch_timeout_secs)
-    if (dispatchTimeoutSecs === null) {
+    if (defaultPacketSize === null || dispatchTimeoutSecs === null) {
       dialogOpen.value = false
-      fieldErrors.value = {
-        dispatch_timeout_secs: options.t('settings.validation.dispatchTimeoutRange'),
+      const errors: Record<string, string> = {}
+      if (defaultPacketSize === null) {
+        errors.default_packet_size = options.t('settings.validation.defaultPacketSizeRange')
       }
+      if (dispatchTimeoutSecs === null) {
+        errors.dispatch_timeout_secs = options.t('settings.validation.dispatchTimeoutRange')
+      }
+      fieldErrors.value = errors
       return false
     }
 
-    const systemPayload = buildSystemSettingsPayload(form, dispatchTimeoutSecs)
+    const systemPayload = buildSystemSettingsPayload(
+      form,
+      defaultPacketSize,
+      dispatchTimeoutSecs,
+    )
     const systemChanged = isSystemSettingsChanged(savedSettings.value, systemPayload)
 
     dialogSubmitting.value = true
@@ -613,6 +720,18 @@ export function createSettingsController(options: SettingsControllerOptions) {
           fieldErrors.value = formatted.fieldErrors
           if (Object.keys(formatted.fieldErrors).length === 0) {
             formError.value = formatted.message
+          }
+          return false
+        }
+      }
+
+      if (themeChanged.value) {
+        try {
+          await saveSelectedThemePart()
+        } catch (error) {
+          dialogOpen.value = false
+          fieldErrors.value = {
+            theme_id: formatApiError(error).message,
           }
           return false
         }
@@ -765,6 +884,10 @@ export function createSettingsController(options: SettingsControllerOptions) {
     fieldErrors,
     savedSettings,
     savedConnection,
+    themes,
+    savedThemeId,
+    selectedTheme,
+    themeChanged,
     form,
     showPortHint,
     activeMigration,

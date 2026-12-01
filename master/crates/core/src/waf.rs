@@ -1,8 +1,84 @@
 use crate::storage::{Database, Result};
 use rusqlite::params;
+use serde::Serialize;
+use std::net::IpAddr;
 
 const RECORDS_BY_IP: &str =
     "SELECT block_identifier, count, last_blocked_at FROM waf_records WHERE ip = ?1";
+const LIST_RECORDS: &str =
+    "SELECT ip, count, last_reason, block_identifier, last_blocked_at FROM waf_records
+     WHERE last_blocked_at >= ?1 ORDER BY last_blocked_at DESC LIMIT ?2 OFFSET ?3";
+const COUNT_RECORDS: &str = "SELECT count(*) FROM waf_records WHERE last_blocked_at >= ?1";
+const DELETE_BY_IP: &str = "DELETE FROM waf_records WHERE ip = ?1";
+
+#[derive(Serialize)]
+pub struct Record {
+    pub ip: String,
+    pub count: i64,
+    pub last_reason: String,
+    pub block_identifier: String,
+    pub last_blocked_at: i64,
+}
+
+#[derive(Serialize)]
+pub struct RecordPage {
+    pub total: i64,
+    pub items: Vec<Record>,
+}
+
+pub async fn list_records(database: &Database, limit: i64, offset: i64) -> Result<RecordPage> {
+    database
+        .read(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            // 时间下界覆盖全部记录，分页与总数均使用时间索引。
+            let total = transaction.query_row(COUNT_RECORDS, [i64::MIN], |row| row.get(0))?;
+            let items = {
+                let mut statement = transaction.prepare(LIST_RECORDS)?;
+                let rows = statement.query_map(params![i64::MIN, limit, offset], |row| {
+                    Ok(Record {
+                        ip: row.get(0)?,
+                        count: row.get(1)?,
+                        last_reason: row.get(2)?,
+                        block_identifier: row.get(3)?,
+                        last_blocked_at: row.get(4)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            transaction.commit()?;
+            Ok(RecordPage { total, items })
+        })
+        .await
+}
+
+pub async fn block_ips(database: &Database, ips: Vec<IpAddr>, now_ms: i64) -> Result<()> {
+    database
+        .write(move |transaction| {
+            let mut statement = transaction.prepare(
+                "INSERT INTO waf_records (ip, block_identifier, last_reason, last_blocked_at)
+                 VALUES (?1, 'manual', 'manual', ?2)
+                 ON CONFLICT (ip, block_identifier) DO UPDATE SET
+                    last_blocked_at = max(last_blocked_at, excluded.last_blocked_at)",
+            )?;
+            for ip in ips {
+                statement.execute(params![ip.to_string(), now_ms])?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+pub async fn unblock_ips(database: &Database, ips: Vec<IpAddr>) -> Result<()> {
+    database
+        .write(move |transaction| {
+            let mut statement = transaction.prepare(DELETE_BY_IP)?;
+            for ip in ips {
+                statement.execute([ip.to_string()])?;
+            }
+            Ok(())
+        })
+        .await
+}
 
 pub enum Failure {
     Login(Option<i64>),
@@ -182,5 +258,33 @@ mod tests {
             "{plan:?}"
         );
         assert!(plan.iter().all(|line| !line.contains("SCAN")), "{plan:?}");
+    }
+
+    #[tokio::test]
+    async fn page_and_total_use_timestamp_index_without_scan() {
+        let (_dir, db) = setup().await;
+        db.read(|connection| {
+            for (sql, bindings) in [
+                (LIST_RECORDS, vec![i64::MIN, 25, 0]),
+                (COUNT_RECORDS, vec![i64::MIN]),
+            ] {
+                let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let details = statement.query_map(rusqlite::params_from_iter(bindings), |row| {
+                    row.get::<_, String>(3)
+                })?;
+                let plan = details.collect::<rusqlite::Result<Vec<_>>>()?;
+                assert!(
+                    plan.iter().any(|line| {
+                        line.contains("SEARCH waf_records")
+                            && line.contains("idx_waf_records_last_blocked_at")
+                    }),
+                    "{plan:?}"
+                );
+                assert!(plan.iter().all(|line| !line.contains("SCAN")), "{plan:?}");
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

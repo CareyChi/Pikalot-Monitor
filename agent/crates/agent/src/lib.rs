@@ -1,13 +1,18 @@
+mod auto_update;
 mod collect;
 mod config;
 mod control;
+mod data_stream;
 mod downlink;
+mod file_management;
 mod lifecycle;
 #[cfg(any(windows, test))]
 mod log_rotate;
+mod probe;
 mod public_ip;
 mod queue;
 mod reporting;
+mod terminal;
 mod tls;
 #[cfg(windows)]
 mod windows_service;

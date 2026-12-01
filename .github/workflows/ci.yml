@@ -141,7 +141,7 @@ jobs:
           // 因此只有共享文件存在时两个组件都仍是“全部缺失”。
           const COMPONENTS = {
             master: {
-              tagRe: /^master-v\d+\.\d+\.\d+(\+[0-9a-f]{7})?$/,
+              tagRe: /^master-v\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i,
               own: ['master/Cargo.toml', 'web/package.json'],
               required: ['master/Cargo.toml', 'web/package.json', 'script/pikalot.sh', 'agent/protocol/VERSION'],
               // 改动路径映射（api.md §11.2）：master/、web/ 发主控；agent/protocol/ 与 script/ 两者都发
@@ -149,7 +149,7 @@ jobs:
                 || p.startsWith('agent/protocol/') || p.startsWith('script/'),
             },
             agent: {
-              tagRe: /^agent-v\d+\.\d+\.\d+(\+[0-9a-f]{7})?$/,
+              tagRe: /^agent-v\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i,
               own: ['agent/Cargo.toml', 'script/pikalot.ps1'],
               required: ['agent/Cargo.toml', 'script/pikalot.ps1', 'script/pikalot.sh', 'agent/protocol/VERSION'],
               // agent/ 发节点端；agent/protocol/ 与 script/ 两者都发
@@ -427,13 +427,33 @@ jobs:
           node - <<'JS'
           const fs = require('node:fs');
           const mode = process.env.MODE;
-          const sha7 = process.env.GITHUB_SHA.slice(0, 7);
+          const sha8 = process.env.GITHUB_SHA.slice(0, 8);
+          const releases = mode === 'dev'
+            ? fs.readFileSync(`${process.env.RUNNER_TEMP}/releases.b64`, 'utf8').split('\n').filter(Boolean)
+              .map((line) => JSON.parse(Buffer.from(line, 'base64').toString('utf8')))
+            : [];
+          const cmp = (a, b) => {
+            const x = a.split('.').map(Number);
+            const y = b.split('.').map(Number);
+            return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+          };
+          const nextPatch = (version) => {
+            const [major, minor, patch] = version.split('.').map(Number);
+            return `${major}.${minor}.${patch + 1}`;
+          };
           const lines = [];
           for (const [component, version] of [['master', process.env.MASTER_VERSION], ['agent', process.env.AGENT_VERSION]]) {
             if (!version) continue;
-            const [major, minor, patch] = version.split('.').map(Number);
-            // 正式版用组件版本；开发版为补丁号加一并附提交前 7 位（api.md §11.2）
-            const releaseVersion = mode === 'stable' ? version : `${major}.${minor}.${patch + 1}+${sha7}`;
+            let releaseVersion = version;
+            if (mode !== 'stable') {
+              const prefix = `${component}-v`;
+              const highest = releases.filter((r) => !r.draft && !r.prerelease && r.published_at && r.tag_name.startsWith(prefix))
+                .map((r) => r.tag_name.slice(prefix.length)).filter((v) => /^\d+\.\d+\.\d+$/.test(v))
+                .sort((a, b) => cmp(b, a))[0];
+              const next = nextPatch(highest ?? version);
+              const base = highest && cmp(version, next) > 0 ? version : next;
+              releaseVersion = `${base}+${sha8}`;
+            }
             lines.push(`${component}_release_version=${releaseVersion}`, `${component}_tag=${component}-v${releaseVersion}`);
           }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.map((l) => `${l}\n`).join(''));
@@ -568,6 +588,13 @@ jobs:
           set -euo pipefail
           shellcheck script/*.sh
           echo "shellcheck" >> "$RUNNER_TEMP/verified"
+
+      - name: 管理脚本升级测试
+        if: ${{ !cancelled() && steps.detect.outcome == 'success' && steps.detect.outputs.scripts == 'true' }}
+        run: |
+          set -euo pipefail
+          bash script/test-upgrade.sh
+          echo "管理脚本升级测试（script/test-upgrade.sh）" >> "$RUNNER_TEMP/verified"
 
       - name: 汇总已执行的验证
         id: verified
@@ -1226,13 +1253,13 @@ jobs:
           // 本次运行发布了节点端：直接使用本次发布的版本（同一份源码的协议版本，与本次主控一致）
           if (process.env.AGENT_RELEASED === 'true') {
             const version = process.env.AGENT_THIS_VERSION;
-            if (!/^\d+\.\d+\.\d+\+[0-9a-f]{7}$/.test(version)) fail(`本次节点端开发版版本无效：${version}`);
+            if (!/^\d+\.\d+\.\d+\+[0-9a-f]{8}$/.test(version)) fail(`本次节点端开发版版本无效：${version}`);
             fs.writeFileSync('master/agent-release', `${version}\n`);
             console.log(`主控开发版配套节点端：本次发布的 ${version}`);
             process.exit(0);
           }
           // 否则取协议版本一致的最新节点端开发版（按发布时间降序）
-          const re = /^agent-v(\d+\.\d+\.\d+\+[0-9a-f]{7})$/;
+          const re = /^agent-v(\d+\.\d+\.\d+\+[0-9a-f]+)$/i;
           const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .prerelease, .draft, .published_at] | @tsv', `repos/${repo}/releases`], { encoding: 'utf8' });
           const candidates = rows.split('\n').filter(Boolean).map((line) => {
             const [tag, prerelease, draft, publishedAt] = line.split('\t');
@@ -1489,8 +1516,8 @@ jobs:
           // 保留数量（api.md §11.3 第 6 步）：节点端开发版 5 个，主控开发版 1 个；正式版与草稿不计入、不删除
           const KEEP = { agent: 5, master: 1 };
           const DEV = {
-            agent: /^agent-v\d+\.\d+\.\d+\+[0-9a-f]{7}$/,
-            master: /^master-v\d+\.\d+\.\d+\+[0-9a-f]{7}$/,
+            agent: /^agent-v\d+\.\d+\.\d+\+[0-9a-f]+$/i,
+            master: /^master-v\d+\.\d+\.\d+\+[0-9a-f]+$/i,
           };
           const STABLE_MASTER = /^master-v\d+\.\d+\.\d+$/;
           const newestFirst = (a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0);
@@ -1506,7 +1533,7 @@ jobs:
             const hits = [...r.body.matchAll(/^- 配套节点端版本：`([^`\n]+)`$/gm)];
             if (hits.length !== 1) fail(`${r.tag_name} 的发布说明中“配套节点端版本”必须恰好出现一次，实际 ${hits.length} 次`);
             const version = hits[0][1];
-            if (!/^\d+\.\d+\.\d+(\+[0-9a-f]{7})?$/.test(version)) fail(`${r.tag_name} 的配套节点端版本格式无效：${version}`);
+            if (!/^\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i.test(version)) fail(`${r.tag_name} 的配套节点端版本格式无效：${version}`);
             return version;
           };
           const referenced = new Set(retainedMasters.map(companionOf));

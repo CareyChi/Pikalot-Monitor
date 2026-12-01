@@ -46,8 +46,10 @@ export function useServerEdit(options: UseServerEditOptions) {
 
   const refreshingGeo = ref(false)
   const geoError = ref('')
+  let geoRequestVersion = 0
 
   function initFromServer(server: AdminServer) {
+    geoRequestVersion += 1
     serverId.value = server.id
     name.value = server.name
     regionManual.value = server.region_manual ?? ''
@@ -90,20 +92,25 @@ export function useServerEdit(options: UseServerEditOptions) {
     refreshingGeo.value = true
     geoError.value = ''
     const targetId = serverId.value
+    const requestVersion = ++geoRequestVersion
 
     try {
       const result = await refreshServerGeo(options.http, targetId)
-      if (serverId.value === targetId) {
+      if (geoRequestVersion === requestVersion) {
         regionDetected.value = result.region_detected
         regionIp.value = result.region_ip
       }
       options.onGeoRefreshed?.(targetId, result)
       return true
     } catch (error) {
-      geoError.value = formatApiError(error).message
+      if (geoRequestVersion === requestVersion) {
+        geoError.value = formatApiError(error).message
+      }
       return false
     } finally {
-      refreshingGeo.value = false
+      if (geoRequestVersion === requestVersion) {
+        refreshingGeo.value = false
+      }
     }
   }
 

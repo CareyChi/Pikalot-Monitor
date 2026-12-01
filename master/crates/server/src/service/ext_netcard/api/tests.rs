@@ -1,0 +1,453 @@
+use super::super::{compute_summaries, Summaries};
+use super::*;
+use crate::service::{
+    account::AuthContext,
+    extensions::migration_groups,
+    http::{self, ClientIps, IpSource},
+};
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Request, StatusCode},
+};
+use pikalot_core::{
+    account::{login, CreatedSession},
+    storage::{initialize, Database, InitOptions},
+};
+use pikalot_ext_netcard::{GroupSummary, NodeSummary};
+use serde_json::{json, Value};
+use std::{io::Read, net::SocketAddr, time::Duration};
+use tower::ServiceExt;
+
+const SETTINGS: &str = "/api/v1/ext/netcard/settings";
+const AUTH: &str = "/api/v1/ext/netcard/summary";
+const PUBLIC: &str = "/data/v1/ext/netcard.json";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    service: NetcardService,
+    router: Router,
+    admin: CreatedSession,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        initialize(
+            &path,
+            &migration_groups(),
+            InitOptions {
+                panel_port: 8008,
+                agent_address: "example.com:8008",
+                agent_tls: false,
+                site_name: "测试",
+                admin_user: "admin",
+                password: Some("test-password"),
+            },
+        )
+        .unwrap();
+        let db = Arc::new(Database::open(path).unwrap());
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO users (id, username, password_hash, role, agent_secret)
+                     SELECT 2, 'member', password_hash, 'member', 'test-member-secret' FROM users WHERE id = 1;
+                 INSERT INTO nodes (id, uuid, owner_id, name, hidden_for_guest) VALUES
+                     (1, '00000000-0000-4000-8000-000000000001', 1, 'public', 0),
+                     (2, '00000000-0000-4000-8000-000000000002', 2, 'member-hidden', 1),
+                     (3, '00000000-0000-4000-8000-000000000003', 1, 'admin-hidden', 1),
+                     (4, '00000000-0000-4000-8000-000000000004', 1, 'public-to-delete', 0);
+                 INSERT INTO services (id, owner_id, name, target, created_at, updated_at)
+                     VALUES (1, 1, 'test-service', 'example.com', 0, 0);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let admin = login(&db, "admin", "test-password", "127.0.0.1", 1000)
+            .await
+            .unwrap();
+        assert!(login(&db, "member", "test-password", "127.0.0.1", 1000)
+            .await
+            .is_err());
+        let service = NetcardService {
+            database: db.clone(),
+            cache: Arc::default(),
+            public_cache: Arc::default(),
+            refresh: Arc::default(),
+        };
+        let ips = ClientIps::new(
+            vec![],
+            IpSource::new(true, String::new()).unwrap(),
+            IpSource::new(true, String::new()).unwrap(),
+        );
+        let router = http::finish(mount(http::routes()), ips)
+            .layer(Extension(AuthContext::with_clock(db, Arc::new(|| 1000))))
+            .layer(Extension(service.clone()));
+        Self {
+            _dir: dir,
+            service,
+            router,
+            admin,
+        }
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+}
+
+fn request(path: &str, session: Option<&CreatedSession>) -> axum::http::request::Builder {
+    let builder = Request::builder()
+        .uri(path)
+        .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()));
+    match session {
+        Some(session) => builder.header("cookie", format!("pikalot_session={}", session.token)),
+        None => builder,
+    }
+}
+
+async fn response_json(response: Response) -> Value {
+    let gzip =
+        response.headers().get(header::CONTENT_ENCODING) == Some(&HeaderValue::from_static("gzip"));
+    let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+    if gzip {
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_end(&mut decoded)
+            .unwrap();
+        serde_json::from_slice(&decoded).unwrap()
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn settings_require_admin_validate_paths_and_notify_after_save() {
+    let fixture = Fixture::new().await;
+    for (session, status) in [(None, StatusCode::UNAUTHORIZED)] {
+        assert_eq!(
+            fixture
+                .send(request(SETTINGS, session).body(Body::empty()).unwrap())
+                .await
+                .status(),
+            status
+        );
+    }
+    let read = request(SETTINGS, Some(&fixture.admin));
+    let defaults = response_json(fixture.send(read.body(Body::empty()).unwrap()).await).await;
+    assert_eq!(
+        defaults["data"],
+        json!({
+            "groups": [
+                {"key": "ct", "name": "电信", "service_ids": []},
+                {"key": "cu", "name": "联通", "service_ids": []},
+                {"key": "cm", "name": "移动", "service_ids": []}
+            ],
+            "window_start": "14:00",
+            "window_hours": 12,
+            "reference_service_id": null
+        })
+    );
+    let put = |body: &Value, csrf| {
+        let mut request = request(SETTINGS, Some(&fixture.admin))
+            .method("PUT")
+            .header("content-type", "application/json");
+        if csrf {
+            request = request.header("x-csrf-token", &fixture.admin.session.csrf_token);
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+    let mut valid = defaults["data"].clone();
+    valid["groups"][0]["service_ids"] = json!([1]);
+    valid["window_start"] = json!("23:59");
+    valid["window_hours"] = json!(24);
+    valid["reference_service_id"] = json!(1);
+    assert_eq!(
+        fixture.send(put(&valid, false)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    for (pointer, value, field) in [
+        ("/groups/1/key", json!("ct"), "groups.1.key"),
+        (
+            "/groups/0/service_ids",
+            json!([1, 2]),
+            "groups.0.service_ids.1",
+        ),
+        ("/reference_service_id", json!(2), "reference_service_id"),
+        ("/window_start", json!("24:00"), "window_start"),
+        ("/window_hours", json!(-1), "window_hours"),
+        ("/window_hours", json!(256), "window_hours"),
+        ("/window_hours", json!(1.5), "window_hours"),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let response = fixture.send(put(&invalid, true)).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response_json(response).await["error"]["fields"][field].is_string());
+    }
+    assert_eq!(fixture.service.settings().await.unwrap().window_hours, 12);
+    assert!(
+        tokio::time::timeout(Duration::ZERO, fixture.service.refresh.notified())
+            .await
+            .is_err()
+    );
+    let response = fixture.send(put(&valid, true)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["data"], valid);
+    assert_eq!(fixture.service.settings().await.unwrap().window_hours, 24);
+    tokio::time::timeout(Duration::ZERO, fixture.service.refresh.notified())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn summary_scopes_and_public_cache_follow_current_visibility_and_exposure() {
+    let fixture = Fixture::new().await;
+    let public = || request(PUBLIC, None);
+    assert_eq!(
+        fixture
+            .send(request(AUTH, None).body(Body::empty()).unwrap())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let empty = fixture.send(public().body(Body::empty()).unwrap()).await;
+    assert_eq!(empty.status(), StatusCode::OK);
+    assert_eq!(response_json(empty).await["nodes"], json!({}));
+
+    let mut summary = fixture
+        .service
+        .settings()
+        .await
+        .unwrap()
+        .empty_summary(1000);
+    for id in 1..=4 {
+        summary.nodes.insert(
+            id,
+            NodeSummary {
+                blocked: id == 3,
+                groups: BTreeMap::from([(
+                    "ct".into(),
+                    GroupSummary {
+                        latency_ms: Some(id as f64 * 11.11),
+                        loss: None,
+                    },
+                )]),
+            },
+        );
+    }
+    let summary = Arc::new(summary);
+    *fixture.service.cache.write().unwrap() = Some(Summaries {
+        public: summary.clone(),
+        authenticated: summary,
+    });
+
+    let response = fixture
+        .send(
+            public()
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=60"
+    );
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+    let etag = response.headers()[header::ETAG].clone();
+    let initial = response_json(response).await;
+    let mut keys: Vec<_> = initial
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "generated_at",
+            "groups",
+            "nodes",
+            "window_start",
+            "window_start_time"
+        ]
+    );
+    assert_eq!(node_ids(&initial), ["1", "4"]);
+    assert_eq!(initial["groups"][0], json!({"key": "ct", "name": "电信"}));
+    assert_eq!(
+        initial["nodes"]["1"],
+        json!({"blocked": false, "groups": {"ct": {"latency_ms": 11.11, "loss": null}}})
+    );
+
+    for (session, expected) in [(&fixture.admin, vec!["1", "2", "3", "4"])] {
+        let response = fixture
+            .send(request(AUTH, Some(session)).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let response = response_json(response).await;
+        assert_eq!(node_ids(&response["data"]), expected);
+        assert_eq!(
+            response["data"]["nodes"]["2"]["groups"]["ct"]["latency_ms"],
+            22.22
+        );
+    }
+    let response = fixture
+        .send(
+            request(PUBLIC, Some(&fixture.admin))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response_json(response).await, initial);
+    let conditional = || {
+        public()
+            .header(header::IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        fixture.send(conditional()).await.status(),
+        StatusCode::NOT_MODIFIED
+    );
+
+    fixture
+        .service
+        .database
+        .write(|tx| {
+            tx.execute("UPDATE nodes SET hidden_for_guest = 1 WHERE id = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let response = fixture.send(conditional()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let after_hide = response.headers()[header::ETAG].clone();
+    assert_eq!(node_ids(&response_json(response).await), ["4"]);
+    fixture
+        .service
+        .database
+        .write(|tx| {
+            tx.execute("DELETE FROM nodes WHERE id = 4", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let response = fixture
+        .send(
+            public()
+                .header(header::IF_NONE_MATCH, after_hide)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["nodes"], json!({}));
+
+    for sql in [
+        "UPDATE ext_netcard_module SET enabled = 0",
+        "UPDATE ext_netcard_module SET enabled = 1;
+         INSERT INTO themes (id, version, revision, manifest, builtin)
+           SELECT 'plain', version, revision, json_set(manifest, '$.id', 'plain', '$.optional', json('[]')), 0
+           FROM themes WHERE id = 'default';
+         UPDATE settings SET value = json_quote('plain') WHERE key = 'active_theme_id'",
+    ] {
+        fixture.service.database.write(move |tx| {
+            tx.execute_batch(sql)?;
+            Ok(())
+        }).await.unwrap();
+        let response = fixture.send(conditional()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let response = fixture.send(request(AUTH, Some(&fixture.admin)).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    }
+}
+
+#[tokio::test]
+async fn public_summary_excludes_hidden_services_and_reference() {
+    let fixture = Fixture::new().await;
+    let (summaries, visible_reference) = fixture
+        .service
+        .database
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO services
+                    (id, owner_id, name, target, hidden_for_guest, created_at, updated_at)
+                 VALUES (2, 1, 'hidden group target', 'example.com', 1, 0, 0),
+                        (3, 1, 'hidden reference', 'example.com', 1, 0, 0);
+                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
+                 VALUES (1, 1000, 1, 40), (1, 1000, 2, 10000),
+                        (2, 1000, 1, 0), (2, 1000, 2, 40), (2, 1000, 3, 20),
+                        (4, 1000, 1, 0), (4, 1000, 2, 0), (4, 1000, 3, 20);
+                 UPDATE nodes SET hidden_for_guest = 0 WHERE id = 2;",
+            )?;
+            let mut settings = load_settings(tx)?;
+            settings.groups[0].service_ids = vec![1, 2];
+            settings.groups[1].service_ids = vec![2];
+            settings.reference_service_id = Some(3);
+            settings.window_start = "08:00".into();
+            let hidden_reference = compute_summaries(tx, settings.clone(), 1000)?;
+            tx.execute("UPDATE services SET hidden_for_guest = 0 WHERE id = 3", [])?;
+            let visible_reference = compute_summaries(tx, settings, 1000)?;
+            Ok((hidden_reference, visible_reference))
+        })
+        .await
+        .unwrap();
+    *fixture.service.cache.write().unwrap() = Some(summaries);
+
+    let public = fixture
+        .send(request(PUBLIC, None).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(public.status(), StatusCode::OK);
+    let public = response_json(public).await;
+    assert_eq!(
+        public["nodes"]["1"]["groups"],
+        json!({"ct": {"latency_ms": 40.0, "loss": 0.0}})
+    );
+    assert_eq!(public["nodes"]["4"]["blocked"], false);
+
+    let auth = fixture
+        .send(
+            request(AUTH, Some(&fixture.admin))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(auth.status(), StatusCode::OK);
+    let auth = response_json(auth).await;
+    assert_eq!(
+        auth["data"]["nodes"]["1"]["groups"],
+        json!({"ct": {"latency_ms": 5020.0, "loss": 30.0},
+               "cu": {"latency_ms": 10000.0, "loss": 60.0}})
+    );
+    assert_eq!(auth["data"]["nodes"]["4"]["blocked"], true);
+    assert_eq!(auth["data"]["nodes"]["2"]["blocked"], false);
+
+    *fixture.service.cache.write().unwrap() = Some(visible_reference);
+    let public = fixture
+        .send(request(PUBLIC, None).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(public.status(), StatusCode::OK);
+    let public = response_json(public).await;
+    assert_eq!(public["nodes"]["4"]["blocked"], true);
+    assert_eq!(public["nodes"]["2"]["blocked"], true);
+}
+
+fn node_ids(payload: &Value) -> Vec<&str> {
+    payload["nodes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}

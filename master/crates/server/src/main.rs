@@ -3,13 +3,15 @@ pub mod service;
 use ipnet::IpNet;
 use pikalot_core::{
     settings::set_connection,
-    storage::{initialize, migrations, open_writable, InitOptions, MAIN_DB_FILENAME},
+    storage::{
+        initialize, migrations, open_read_only, open_writable, InitOptions, MAIN_DB_FILENAME,
+    },
 };
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -73,7 +75,10 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let command = args.first().ok_or("缺少子命令")?.as_str();
-    if !matches!(command, "serve" | "init" | "migrate" | "set-connection") {
+    if !matches!(
+        command,
+        "serve" | "init" | "migrate" | "set-connection" | "panel-port"
+    ) {
         return Err("未知子命令".into());
     }
     let mut values = BTreeMap::new();
@@ -156,15 +161,16 @@ fn run(args: &[String]) -> Result<(), String> {
                 admin_user: values.get("--admin-user").copied().unwrap_or("admin"),
                 password: password.as_deref().map(password_from_file),
             };
-            if let Some(generated) = initialize(&database, &[migrations::core()], options)
-                .map_err(|error| format!("初始化失败: {error}"))?
+            if let Some(generated) =
+                initialize(&database, &service::extensions::migration_groups(), options)
+                    .map_err(|error| format!("初始化失败: {error}"))?
             {
                 println!("管理员口令: {generated}");
             }
             Ok(())
         }
         "migrate" => {
-            let groups = [migrations::core()];
+            let groups = service::extensions::migration_groups();
             let migrate = || -> pikalot_core::storage::Result<()> {
                 if seen.contains("--check") {
                     if migrations::check(&database, &groups)? {
@@ -179,8 +185,28 @@ fn run(args: &[String]) -> Result<(), String> {
         "serve" => service::run(config, database).map_err(|error| error.to_string()),
         "set-connection" => set_connection(&database, port, agent_address, agent_tls)
             .map_err(|error| format!("修改连接设置失败: {error}")),
+        "panel-port" => {
+            print!("{}", panel_port_output(&database)?);
+            Ok(())
+        }
         _ => unreachable!(),
     }
+}
+
+fn panel_port_output(database: &Path) -> Result<String, String> {
+    let connection =
+        open_read_only(database).map_err(|error| format!("打开主数据库失败: {error}"))?;
+    let value = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            ["panel_port"],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|error| format!("读取面板端口失败: {error}"))?;
+    let port = serde_json::from_str::<std::num::NonZeroU16>(&value)
+        .map_err(|error| format!("面板端口值无效: {error}"))?
+        .get();
+    Ok(format!("{port}\n"))
 }
 
 fn password_from_file(contents: &str) -> &str {
@@ -201,6 +227,34 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pikalot_core::storage::open_writable;
+
+    fn panel_port_database(directory: &Path, value: Option<&str>) -> PathBuf {
+        let database = directory.join(MAIN_DB_FILENAME);
+        if let Some(value) = value {
+            let connection = open_writable(&database).unwrap();
+            connection
+                .execute_batch(&format!(
+                    "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                     INSERT INTO settings (key, value) VALUES ('panel_port', '{value}');"
+                ))
+                .unwrap();
+            connection
+                .pragma_update(None, "journal_mode", "DELETE")
+                .unwrap();
+        }
+        database
+    }
+
+    fn directory_entries(directory: &Path) -> Vec<String> {
+        let mut entries = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        entries.sort();
+        entries
+    }
+
     #[test]
     fn config_defaults_and_values() {
         let defaults = Config::parse("").unwrap();
@@ -233,6 +287,107 @@ mod tests {
     }
 
     #[test]
+    fn panel_port_output_prints_the_configured_port() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = panel_port_database(directory.path(), Some("8008"));
+
+        assert_eq!(panel_port_output(&database).unwrap(), "8008\n");
+    }
+
+    #[test]
+    fn panel_port_output_reports_missing_database_without_creating_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = panel_port_database(directory.path(), None);
+        let before = directory_entries(directory.path());
+
+        let error = panel_port_output(&database).unwrap_err();
+
+        assert!(error.starts_with("打开主数据库失败:"));
+        assert_eq!(directory_entries(directory.path()), before);
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn panel_port_output_reports_missing_setting_without_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join(MAIN_DB_FILENAME);
+        let connection = open_writable(&database).unwrap();
+        connection
+            .execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            .unwrap();
+        connection
+            .pragma_update(None, "journal_mode", "DELETE")
+            .unwrap();
+        drop(connection);
+        let before = fs::read(&database).unwrap();
+        let entries_before = directory_entries(directory.path());
+
+        let error = panel_port_output(&database).unwrap_err();
+
+        assert!(error.starts_with("读取面板端口失败:"));
+        assert_eq!(fs::read(&database).unwrap(), before);
+        assert_eq!(directory_entries(directory.path()), entries_before);
+    }
+
+    #[test]
+    fn panel_port_output_reports_invalid_value_without_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = panel_port_database(directory.path(), Some("0"));
+        let before = fs::read(&database).unwrap();
+        let entries_before = directory_entries(directory.path());
+
+        let error = panel_port_output(&database).unwrap_err();
+
+        assert!(error.starts_with("面板端口值无效:"));
+        assert_eq!(fs::read(&database).unwrap(), before);
+        assert_eq!(directory_entries(directory.path()), entries_before);
+    }
+
+    #[test]
+    fn migrate_checks_and_applies_all_groups_on_empty_and_core_only_databases() {
+        for core_only in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("master.toml");
+            let data_dir = toml::Value::String(dir.path().to_str().unwrap().into());
+            fs::write(&config, format!("data_dir = {data_dir}\n")).unwrap();
+            let path = dir.path().join(MAIN_DB_FILENAME);
+            if core_only {
+                migrations::apply(&mut open_writable(&path).unwrap(), &[migrations::core()])
+                    .unwrap();
+                assert!(!migrations::check(&path, &[migrations::core()]).unwrap());
+            }
+            let groups = service::extensions::migration_groups();
+            let args = vec![
+                "migrate".to_owned(),
+                "--config".to_owned(),
+                config.to_str().unwrap().to_owned(),
+            ];
+            let mut check = args.clone();
+            check.push("--check".into());
+            run(&check).unwrap();
+            assert!(migrations::check(&path, &groups).unwrap());
+            assert_eq!(path.exists(), core_only);
+
+            run(&args).unwrap();
+            run(&check).unwrap();
+            assert!(!migrations::check(&path, &groups).unwrap());
+            let connection = open_read_only(&path).unwrap();
+            for (table, expected) in [
+                ("schema_migrations_core", 3),
+                ("schema_migrations_traffic", 2),
+                ("schema_migrations_netcard", 1),
+            ] {
+                let version: i64 = connection
+                    .query_row(&format!("SELECT max(version) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(version, expected);
+            }
+        }
+    }
+
+    #[test]
     fn init_default_port_and_set_connection() {
         use pikalot_core::storage::open_read_only;
 
@@ -261,6 +416,7 @@ mod tests {
             ],
         )
         .unwrap();
+        assert!(!migrations::check(&db, &service::extensions::migration_groups()).unwrap());
         let connection = open_read_only(&db).unwrap();
         let setting = |key: &str| {
             connection

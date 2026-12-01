@@ -22,6 +22,7 @@ const displaySiteName = computed(() => {
 })
 
 const isAuthenticated = computed(() => host.mode.value === 'auth')
+const onlineCount = computed(() => host.online.value)
 
 const authEntry = computed(() =>
   isAuthenticated.value
@@ -72,9 +73,14 @@ function onSelectTheme(key: string): void {
   }
 }
 
+function onBrandClick(): void {
+  host.clearHomeFilters()
+}
+
 defineExpose({
   onSelectLocale,
   onSelectTheme,
+  onBrandClick,
 })
 </script>
 
@@ -84,6 +90,7 @@ defineExpose({
       <RouterLink
         to="/"
         class="pk-public-header__brand"
+        @click="onBrandClick"
       >
         <span
           class="pk-public-header__logo"
@@ -169,6 +176,18 @@ defineExpose({
             </PkButton>
           </template>
         </PkDropdownMenu>
+
+        <div
+          v-if="onlineCount !== null"
+          class="pk-public-header__online"
+        >
+          <span class="pk-public-header__online-count">{{ onlineCount }}</span>
+          <span class="pk-public-header__online-label">{{ t('public.header.online') }}</span>
+          <span
+            class="pk-public-header__online-dot"
+            aria-hidden="true"
+          />
+        </div>
       </div>
     </div>
   </header>
@@ -248,6 +267,39 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: var(--pk-space-2);
+  flex-shrink: 0;
+}
+
+.pk-public-header__online {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 var(--pk-space-3);
+  border: 1px solid var(--pk-border);
+  border-radius: var(--pk-radius-pill);
+  background-color: var(--pk-card);
+  font-size: var(--pk-text-sm);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pk-public-header__online-count {
+  color: var(--pk-foreground);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-public-header__online-label {
+  color: var(--pk-muted-foreground);
+  font-weight: 400;
+}
+
+.pk-public-header__online-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--pk-radius-pill);
+  background-color: var(--pk-online);
   flex-shrink: 0;
 }
 

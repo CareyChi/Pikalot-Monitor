@@ -4,23 +4,19 @@ import { createAppRouter, resolveSafeRedirect } from './router'
 
 function createMockSession(state: {
   isAuthenticated: boolean
-  isAdmin: boolean
   ensureInitialized?: () => Promise<null>
 }) {
   return {
     get isAuthenticated() {
       return state.isAuthenticated
     },
-    get isAdmin() {
-      return state.isAdmin
-    },
     ensureInitialized: state.ensureInitialized ?? vi.fn(async () => null),
   }
 }
 
 describe('router 路由表与权限守卫', () => {
-  test('游客可访问首页、节点详情与登录页，未知路径与非 P1 路径跳回首页', async () => {
-    const session = createMockSession({ isAuthenticated: false, isAdmin: false })
+  test('游客可访问首页、节点详情与登录页，未知路径跳回首页，后台服务页跳登录页', async () => {
+    const session = createMockSession({ isAuthenticated: false })
     const router = createAppRouter({
       history: createMemoryHistory(),
       getSession: () => session,
@@ -40,8 +36,13 @@ describe('router 路由表与权限守卫', () => {
     await router.push('/not-found-page')
     expect(router.currentRoute.value.path).toBe('/')
 
-    // P2 路由尚未注册，访问时按未知路径跳回首页
+    // 后台服务监控页需要登录，游客访问跳转登录页并携带 redirect
     await router.push('/admin/services')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.redirect).toBe('/admin/services')
+
+    // 未知后台路径仍由兜底路由跳回首页
+    await router.push('/admin/not-exist')
     expect(router.currentRoute.value.path).toBe('/')
   })
 
@@ -49,7 +50,6 @@ describe('router 路由表与权限守卫', () => {
     const ensureInitialized = vi.fn(async () => null)
     const session = createMockSession({
       isAuthenticated: false,
-      isAdmin: false,
       ensureInitialized,
     })
     const router = createAppRouter({
@@ -67,8 +67,8 @@ describe('router 路由表与权限守卫', () => {
     expect(router.currentRoute.value.query.redirect).toBe('/admin/settings')
   })
 
-  test('成员可访问服务器与个人信息页，访问系统设置页跳回 /admin/servers', async () => {
-    const session = createMockSession({ isAuthenticated: true, isAdmin: false })
+  test('管理员可访问服务器、个人信息与系统设置页', async () => {
+    const session = createMockSession({ isAuthenticated: true })
     const router = createAppRouter({
       history: createMemoryHistory(),
       getSession: () => session,
@@ -79,17 +79,6 @@ describe('router 路由表与权限守卫', () => {
 
     await router.push('/admin/profile')
     expect(router.currentRoute.value.name).toBe('admin-profile')
-
-    await router.push('/admin/settings')
-    expect(router.currentRoute.value.name).toBe('admin-servers')
-  })
-
-  test('管理员可访问系统设置页', async () => {
-    const session = createMockSession({ isAuthenticated: true, isAdmin: true })
-    const router = createAppRouter({
-      history: createMemoryHistory(),
-      getSession: () => session,
-    })
 
     await router.push('/admin/settings')
     expect(router.currentRoute.value.name).toBe('admin-settings')

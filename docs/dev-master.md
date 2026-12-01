@@ -45,13 +45,13 @@
 | 角色 | 权限 |
 | --- | --- |
 | 游客 | 公开节点的列表与实时指标、在线人数、1 天网络历史、公开的扩展数据（含流量与到期） |
-| 成员 | 管理自己名下的节点及相关资源（远程终端与文件管理除外）；查看这些节点的全部历史 |
-| 管理员 | 全部资源、系统设置、用户、在线用户与安全记录、主题与扩展；远程终端与文件管理 |
+| 管理员 | 管理全部资源、系统设置、在线会话与安全记录、主题与扩展。可使用远程终端和文件管理，查看 1 天、7 天和 30 天网络历史 |
 
-- 对游客隐藏的节点只对有权查看它的登录用户可见，其全部数据（含扩展数据）随之可见。
+- `init` 创建唯一管理员。系统没有成员登录、创建其他账号或转移节点归属的功能。
+- 对游客隐藏的节点和监测服务由管理员查看。
 - 节点端版本、系统版本号、面板版本只在登录后显示，不进入公开数据。
-- 节点、监测服务、通知、通知组、警报规则、计划任务、DDNS 配置、内网穿透与 API 令牌记录所属用户。成员只能查看和操作自己名下的资源，对他人的游客可见节点只有游客级数据；管理员可操作全部（API 令牌列表只列本人）。接口权限见 [api.md](api.md) §1.3。
-- 远程终端与文件管理仅管理员可用，包括节点归属于成员的情况；MCP 的 `server.exec` 与 `fs.*` 工具同样只接受管理员的令牌。成员仍可用计划任务在自己名下的节点执行命令。
+- 已有数据库的账号与 `role` 字段、资源 `owner_id` 关联及迁移记录保留，历史迁移文件不改写。历史成员凭据及会话不授予管理员权限；资源归属关联不限制唯一管理员的管理范围。
+- 主控地址、端口及 TLS 的连接设置迁移按 §5 执行。
 
 ## 3. 里程碑
 
@@ -76,22 +76,21 @@
 
 | 编号 | 任务名 | 具体实现方式与验收 | 里程碑 | 完成状态 |
 | --- | --- | --- | --- | --- |
-| M01 | 节点接入 | 每个用户一个连接密钥；校验密钥后按节点 UUID 识别节点，未登记的 UUID 自动登记到密钥所属用户；在线状态判定：最后活跃时间距当前不超过 30 秒；离线节点保留最后一次上报的动态值 | P1 | ✔ 完成 |
-| M02 | 实时状态 | 内存保存最新的全部动态指标，供快照生成。节点 `Metrics` 同时按 §12 换算核心流量增量并写入记录与基线；启用资源历史（P5）时每 30 秒写入 `node_metrics`（§8.2）。验收：（a）流量：首次只记基线；节点 `boot_time` 变化或累计回退时以本次累计值为增量；主控重启后从 `transfer_baselines` 继续；记录与基线同一事务。（b）资源历史（P5）：`history_db_path` 为空时 API22 返回 404，meta 的 `resource_history` 为假；启用后每 30 秒一条，7 天与 30 天查询返回全部记录；API22 查询经 `node_metrics` 主键，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1（资源历史 P5） | 进行中 |
-| M03 | 指标与历史存储 | §6、§8 与 [architecture.md](architecture.md) §5：记录的表结构、索引、清理与迁移；`init`、`migrate`、`migrate --check` 的实现（§7.1、§8.1，`init` 含首个管理员）；`serve` 启动时执行待执行迁移，迁移失败则启动失败（§8.1，入口见 M25，监听见 M22）。依赖 M25（骨架）。验收分两批。第一批只依赖 M25（配置加载与 CLI 解析），在 M25 完成后执行，只包括（1）（2）（3）（7）（8）中的 P1 内容。（1）以 `init --config <文件> --port <端口> --agent-address <主机:端口> --admin-password-file <文件>` 初始化空库：先执行 `V0001__p1_core.sql`，再写入出厂设置、连接设置与首个管理员；`--agent-address` 不符合 api.md §10.5 的对接地址格式时 `init` 失败；已有管理员时再次执行 `init` 失败。`init` 完成后 `migrate --check --config <文件>` 无输出。改动已应用的迁移文件后 `migrate --config <文件>` 以非 0 退出。在存在待执行迁移的主库上，`migrate --check --config <文件>` 逐行输出主库路径；执行 `migrate --config <文件>` 后再次检查无输出，`schema_migrations_core` 记录的版本与 §8.1 文件一致。（2）第一批应存在的表为 `V0001__p1_core.sql` 的 11 张表：`users`、`sessions`、`nodes`、`node_geo`、`settings`、`endpoint_migration`、`endpoint_migration_nodes`、`endpoint_old_ports`、`transfer_records`、`transfer_baselines`、`waf_records`。逐表比对 `PRAGMA table_info`、`foreign_key_list`、`index_list` 与 §8.2：列名、类型、可空、默认值、外键删除行为与索引一致；库中不存在其他业务表。（3）对下列 SQL 做 `EXPLAIN QUERY PLAN`，计划均为 `SEARCH` 且不出现 `SCAN`：`SELECT id FROM nodes WHERE owner_id = ?`；`SELECT node_id, ts FROM transfer_records WHERE node_id = ? AND ts >= ? AND ts < ?`；`SELECT token_hash FROM sessions WHERE user_id = ?`。（7）03:30 清理的 P1 部分（清理函数以注入的时钟运行）：`waf_records` 删除 `last_blocked_at` 超过 90 天的行，`sessions` 删除过期行，`transfer_records` 删除超过 30 天的行（周期流量规则部分随 P5 补验）；每批不超过 5000 行、每批一个事务。（8）直接删除 `nodes` 行后，同一事务内 `node_geo`、`transfer_baselines`、`transfer_records`、`endpoint_migration_nodes` 无该节点行（外键级联）。第二批随所属里程碑补验：（4）合成参考规模（25 节点 × 20 目标 × 30 天，约 2160 万行）写入并清理后，主库文件（含索引，`-wal` 合并后）≤ 2 GB，记录测量值（P2，依赖 `probe_records`）；（7）与（8）中 P2、P5 表的部分（`probe_records`、`node_metrics`、`alert_state`，以及监测服务删除后 `probe_records` 由后台清空、请求内只使用 `idx_probe_service`）；（9）资源历史库（P5）：启用后按 §8.1 执行 `node_metrics` 迁移，表结构与 §8.2 一致；（10）`serve` 迁移失败则启动失败（§8.1），迁移成功后才开始监听（监听随 M22）。（5）见 M07，（6）见 M02；API03、API21、API22、API54、令牌认证与会话认证的查询检查见 M07、M02、M17、M18、M04。其余条目随所属里程碑任务完成后补验。 | P1–P2（资源历史 P5） | 进行中 |
-| M04 | 账号与会话 | 登录、退出、改名改密、禁用密码登录（首次安装的管理员由 `init` 创建，见 M03）。验收：会话认证按 `sessions` 主键查询，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1 | ✔ 完成 |
+| M01 | 节点接入 | 新库只创建唯一管理员及其连接密钥；校验密钥后按节点 UUID 识别节点，未登记的 UUID 自动登记到唯一管理员。升级已有数据库时保留历史账号角色、连接密钥与节点 `owner_id` 关联，既有节点仍按关联账号密钥接入，但这些历史成员凭据不授予管理后台权限；在线状态判定：最后活跃时间距当前不超过 30 秒；离线节点保留最后一次上报的动态值 | P1 | ✔ 完成 |
+| M02 | 实时状态 | 内存保存最新的全部动态指标，供快照生成。节点 `Metrics` 同时按 §12 换算核心流量增量并写入记录与基线；启用资源历史（P5）时每 30 秒写入 `node_metrics`（§8.2）。验收：（a）流量：首次只记基线；节点 `boot_time` 变化或累计回退时以本次累计值为增量；主控重启后从 `transfer_baselines` 继续；记录与基线同一事务。（b）资源历史（P5）：`history_db_path` 为空时 API22 返回 404，meta 的 `resource_history` 为假；启用后每 30 秒一条，查询按 [architecture.md](architecture.md) §5 降采样；API22 查询经 `node_metrics` 主键，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1（资源历史 P5） | 进行中 |
+| M03 | 指标与历史存储 | §6、§8 与 [architecture.md](architecture.md) §5：记录的表结构、索引、清理与迁移；`init`、`migrate`、`migrate --check` 的实现（§7.1、§8.1，`init` 含首个管理员）；`serve` 启动时执行待执行迁移，迁移失败则启动失败（§8.1，入口见 M25，监听见 M22）。依赖 M25（骨架）。验收分两批。第一批只依赖 M25（配置加载与 CLI 解析），在 M25 完成后执行，只包括（1）（2）（3）（7）（8）中的 P1 内容。（1）以 `init --config <文件> --port <端口> --agent-address <主机:端口> --admin-password-file <文件>` 初始化空库：先执行 `V0001__p1_core.sql`，再写入出厂设置、连接设置与首个管理员；`--agent-address` 不符合 api.md §10.5 的对接地址格式时 `init` 失败；已有管理员时再次执行 `init` 失败。`init` 完成后 `migrate --check --config <文件>` 无输出。改动已应用的迁移文件后 `migrate --config <文件>` 以非 0 退出。在存在待执行迁移的主库上，`migrate --check --config <文件>` 逐行输出主库路径；执行 `migrate --config <文件>` 后再次检查无输出，`schema_migrations_core` 记录的版本与 §8.1 文件一致。（2）第一批应存在的表为 `V0001__p1_core.sql` 的 11 张表：`users`、`sessions`、`nodes`、`node_geo`、`settings`、`endpoint_migration`、`endpoint_migration_nodes`、`endpoint_old_ports`、`transfer_records`、`transfer_baselines`、`waf_records`。逐表比对 `PRAGMA table_info`、`foreign_key_list`、`index_list` 与 §8.2：列名、类型、可空、默认值、外键删除行为与索引一致；库中不存在其他业务表。（3）对下列 SQL 做 `EXPLAIN QUERY PLAN`，计划均为 `SEARCH` 且不出现 `SCAN`：`SELECT id FROM nodes WHERE owner_id = ?`；`SELECT node_id, ts FROM transfer_records WHERE node_id = ? AND ts >= ? AND ts < ?`；`SELECT token_hash FROM sessions WHERE user_id = ?`。（7）03:30 清理的 P1 部分（清理函数以注入的时钟运行）：`waf_records` 删除 `last_blocked_at` 超过 90 天的行，`sessions` 删除过期行，`transfer_records` 删除超过 30 天的行（周期流量规则部分随 P5 补验）；每批不超过 5000 行、每批一个事务。（8）直接删除 `nodes` 行后，同一事务内 `node_geo`、`transfer_baselines`、`transfer_records`、`endpoint_migration_nodes` 无该节点行（外键级联）。第二批随所属里程碑补验：（4）合成参考规模（25 节点 × 20 目标 × 30 天，约 2160 万行）写入并清理后，记录主库文件（含索引，`-wal` 合并后）的大小，大小不设上限（P2，依赖 `probe_records`）；（7）与（8）中 P2、P5 表的部分（`probe_records`、`node_metrics`、`alert_state`，以及监测服务删除后 `probe_records` 由后台清空、请求内只使用 `idx_probe_service`）；（9）资源历史库（P5）：启用后按 §8.1 执行 `node_metrics` 迁移，表结构与 §8.2 一致；（10）`serve` 迁移失败则启动失败（§8.1），迁移成功后才开始监听（监听随 M22）。（5）见 M07，（6）见 M02；API03、API21、API22、API54、令牌认证与会话认证的查询检查见 M07、M02、M17、M18、M04。其余条目随所属里程碑任务完成后补验。 | P1–P2（资源历史 P5） | 进行中 |
+| M04 | 管理员账号与会话 | 唯一管理员登录、退出、改名改密、禁用密码登录（首次安装的管理员由 `init` 创建，见 M03）。验收：历史成员凭据或会话不能建立管理员权限；会话认证按 `sessions` 主键查询，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1 | ✔ 完成 |
 | M05 | 节点管理接口 | 增删改、排序权重、对游客隐藏、公开与私有备注、批量删除；手动指定地区（可空，留空按 IP 判定，规则见 N04）；刷新节点的 IP 数据（[architecture.md](architecture.md) §4.5）。验收：指定后国旗、国家/地区标签、详情页地区与卡片网络延迟颜色档位同步变化；清空后恢复按 IP 判定；节点端上报与 IP 变化不覆盖手动值 | P1 | 进行中 |
-| M07 | 监测调度 | 名称、权重、目标、类型、间隔、TCPing 的大包或小包选择与单点大包尺寸（[dev-agent.md](dev-agent.md) §5）、覆盖范围（排除特定节点 / 仅特定节点）、对游客隐藏；主控按监测间隔为覆盖范围内的节点逐次下发单次任务（节点不自行定时），配置变化后更新调度。验收：修改系统默认大包尺寸后，跟随默认值的监测点在重新下发后生效，已单独填写尺寸的监测点不变；修改新增默认选项后，已有监测点不变；单点尺寸留空即跟随默认值，清空单点尺寸即恢复跟随；尺寸超出 40–1400 整数范围时拒绝保存；选择大包时“大包”右侧括号显示该点生效尺寸，新增与编辑弹窗一致；IPv6 与其他监测类型不受影响；覆盖范围内含不支持大包的节点时，选择大包的监测设置显示标注“该节点不支持大包，实际使用小包”；结果写入：每节点每服务每 N 次结果（N = `avg_ping_count`，默认 2）写一行，时间取最后一条的接收时间（§11）。验收：两次成功按均值；一次成功 d 与一次失败写 d/2；两次失败写 0。网络历史查询 API03、API21（1d/7d/30d）经 `probe_records` 主键，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P2 | 未开始 |
+| M07 | 监测调度 | 名称、权重、目标、类型、间隔、TCPing 的大包或小包选择与单点大包尺寸（[dev-agent.md](dev-agent.md) §5）、覆盖范围（排除特定节点 / 仅特定节点）、对游客隐藏；主控按监测间隔为覆盖范围内的节点逐次下发单次任务（节点不自行定时），配置变化后更新调度。验收：修改系统默认大包尺寸后，跟随默认值的监测点在重新下发后生效，已单独填写尺寸的监测点不变；修改新增默认选项后，已有监测点不变；单点尺寸留空即跟随默认值，清空单点尺寸即恢复跟随；尺寸超出 40–1400 整数范围时拒绝保存；选择大包时“大包”右侧括号显示该点生效尺寸，新增与编辑弹窗一致；IPv6 与其他监测类型不受影响；覆盖范围内含不支持大包的节点时，选择大包的监测设置显示标注“该节点不支持大包，实际使用小包”；结果写入：每节点每服务每 N 次结果（N = `avg_ping_count`，默认 2）写一行，时间取最后一条的接收时间（§11）。验收：两次成功按均值；一次成功 d 与一次失败写 d/2；两次失败写 0。网络历史查询 API03、API21（1d/7d/30d）经 `probe_records` 主键，`EXPLAIN QUERY PLAN` 不出现 `SCAN`。降采样按 [architecture.md](architecture.md) §5 验收：同一服务同一段内的多条记录取均值，时间戳为段起点，无记录的段不返回，三种范围各用其分段时长，查询前后库内记录不变 | P2 | 进行中 |
 | M09 | 通知方式与通知组 | Webhook：地址、GET/POST/PATCH/DELETE/PUT、JSON/Form、请求头、请求体、TLS 校验、单位格式化；保存时发送测试消息，可选不发送；通知组增删改 | P5 | 未开始 |
 | M10 | 告警规则 | 指标阈值（CPU、内存、交换、磁盘、网速、负载、连接数、进程数、温度）、离线、总流量与周期流量；覆盖范围；通知组；仅一次或总是；告警与恢复时触发任务；启用开关 | P5 | 未开始 |
 | M11 | 监测通知 | 通知组、失败通知、最大与最小延迟通知、状态变化触发告警任务与恢复任务、证书到期与变化通知（变化只在校验通过的探测之间比较，见 [dev-agent.md](dev-agent.md) §8） | P5 | 未开始 |
 | M12 | 计划任务 | Cron 与触发两种；覆盖范围含“告警节点”；通知组与成功通知；记录最后执行与结果；手动执行 | P5 | 未开始 |
 | M13 | IP 变更通知 | 启用开关、覆盖范围、特定节点、通知组、通知中是否显示完整 IP | P5 | 未开始 |
 | M14 | 动态域名 | 提供商 dummy、webhook、cloudflare、tencentcloud、he；域名、两项凭据、最大重试次数、Webhook 地址与请求参数、IPv4/IPv6 开关；自定义公共 DNS；节点级开关及其附加配置（启用后显示两项：DDNS 配置，英文逗号分隔的配置 ID 列表；覆盖 DDNS 域名，JSON 文本） | P5 | 未开始 |
-| M15 | 内网穿透 | 名称、节点、本地服务、绑定域名、启用；保留 Host 名单（面板全部公网入口域名，成员不能注册为内网穿透域名） | P5 | 未开始 |
-| M16 | 多用户 | 管理员与成员 | P5 | 未开始 |
+| M15 | 内网穿透 | 名称、节点、本地服务、绑定域名、启用；保留 Host 名单（面板全部公网入口域名，名单内的域名不能绑定为内网穿透域名） | P5 | 未开始 |
 | M17 | 访问防护 | 登录、节点认证、令牌失败计数与限速、封禁，手动解封与封禁。验收：封禁列表与判定（API54）按 `waf_records` 主键与 `last_blocked_at` 索引查询，`EXPLAIN QUERY PLAN` 不出现 `SCAN`（封禁与解封随 P3 补验） | P1（限速）；P3（封禁与解封） | 进行中 |
-| M18 | API 令牌 | 名称、权限范围、限定节点、有效天数；令牌以本人身份调用接口，权限不超过本人；明文只显示一次；可吊销。验收：令牌认证按 `api_tokens.token_hash` 索引查询，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P5 | 未开始 |
+| M18 | API 令牌 | 唯一管理员创建令牌，设置名称、权限范围、限定节点和有效天数；令牌以管理员身份调用接口，并受所选权限范围与节点限制；明文只显示一次；可吊销。验收：令牌认证按 `api_tokens.token_hash` 索引查询，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P5 | 未开始 |
 | M19 | MCP 接入 | 默认关闭；按令牌权限开放工具；审计日志 | P5 | 未开始 |
 | M20 | OAuth2 | 第三方账号绑定与登录；回调域名设置（用于生成回调地址的面板对外域名，面板访问域名与节点对接地址不同时填写；留空则按请求 Host） | P5 | 未开始 |
 | M22 | 端口与连接地址 | §5：安装值写入设置，后台修改面板服务端口、节点对接地址、节点是否使用 TLS；修改经节点检测后生效，流程见 §5，迁移状态持久化。`serve` 的监听（面板端口与仍在监听的旧端口，§5）由本任务实现；`set-connection --config <文件> …` 在本机直接修改面板端口、节点对接地址与 TLS（不经节点检测），供 `config master` 调用（S01）。验收：`set-connection` 修改后直接生效，不经节点检测；`serve` 启动后监听面板端口与全部仍在监听的旧端口；保存端口变更时按 §5 询问并存或切换，并列出其余仍在监听的旧端口供勾选；并存时新旧端口同时可连，全部节点完成后旧端口自动关闭，或点击按钮立即关闭，关闭后旧端口不可连接；零节点时并存立即完成；节点检测失败时保持原配置，并在后台区块列出原因；下发后超时（系统设置，默认 60 秒，可设 10–3600）仍无结果记为下发无响应，超时后到达的结果照常更新；迁移未完成时再次修改以新设置覆盖；节点重新上线后自动补发；后台列表显示节点当前对接地址与端口；主控重启后迁移状态保持 | P1 | 进行中 |
@@ -133,10 +132,10 @@
 
 ## 6. 监测数据口径
 
-- 节点逐次回报监测结果；主控对同一节点同一目标每 N 次结果取平均后存一条，返回历史时使用同样的记录粒度。N 为配置项 `avg_ping_count`。监测间隔 30 秒（现网），N 默认 2，每目标约每分钟一条。失败结果以延迟 0 计入平均：一次成功（延迟 d）与一次失败的一组记录延迟为 d/2，两次都失败记录 0；记录不保存成败，丢包由读取端按延迟推算。
-- 网络历史保留 30 天，超期自动删除；1 天、7 天与 30 天返回相同粒度的记录。
+- 节点逐次回报监测结果；主控对同一节点同一目标每 N 次结果取平均后存一条；N 为配置项 `avg_ping_count`。监测间隔 30 秒（现网），N 默认 2，每目标约每分钟一条。成功零毫秒样本、失败样本及查询降采样的处理见 [architecture.md](architecture.md) §5。
+- 网络历史保留 30 天，超期自动删除；库内记录不改写，降采样只在查询时进行。
 - 网络历史只提供延迟，没有丢包字段。界面上的丢包百分比是由延迟序列推算的值，延迟是测量值；算法见 [extensions.md](extensions.md)。
-- 参考规模 25 节点 × 20 目标，30 天约 2160 万行；数据库目标 ≤ 2 GB（M03 验收时测量）。按节点与时间建索引，过期数据定期删除并回收空间。
+- 参考规模 25 节点 × 20 目标，30 天约 2160 万行（M03 验收时测量并记录数据库大小）；数据库大小不设上限。按节点与时间建索引，过期数据定期删除并回收空间。
 - 流量持久化：由节点上报的网卡累计计数器换算增量，按 §12 的周期写入记录；节点或主控重启、计数回退时结果须正确。
 - 资源历史是可选能力（配置项 `history_db_path`），现网未启用。未启用时资源图的 1 天、7 天、30 天按钮禁用（含登录后）；网络页的 7 天与 30 天只受登录限制；实时图由浏览器从打开页面起累积。
 
@@ -216,10 +215,10 @@
 - JSON 列为 `TEXT` 并加 `CHECK (json_valid(列))`，可空列为 `IS NULL OR json_valid(列)`。
 - 索引：主键与唯一约束自动建立；所有 `owner_id`、外键列与下文注明的查询列建索引。行数少的配置表只列上述索引。
 - `created_at`、`updated_at`：[api.md](api.md) §6 的对象（`services`、`notifications`、`notification_groups`、`alert_rules`、`tasks`、`ddns_profiles`、`nat_rules`）都有。
-- 外键：`owner_id` → `users(id)` `ON DELETE RESTRICT`，用户名下有资源时删除被拒（API51 的 409）。会话、令牌、第三方绑定 → `users` `ON DELETE CASCADE`。节点与监测服务的子表（`node_geo`、`transfer_baselines`、`transfer_records`、`endpoint_migration_nodes`、`alert_state`、`service_certificates`）与 `notification_group_members` 随父行 `ON DELETE CASCADE`。
-- 不设 SQL 外键的引用：引用节点、服务、通知组、任务、DDNS 配置的 ID 列（JSON 或普通整数列），以及 `probe_records`、`node_metrics`（行数大）。应用层规则：写入时每个 ID 须存在且本人有权（否则 422）；网页只提交仍存在的 ID；删除被引用对象时检查引用，仍被引用则 409 `CONFLICT`。
+- 外键：`owner_id` → `users(id)` `ON DELETE RESTRICT`，保留历史资源归属关联；会话、令牌、第三方绑定 → `users` `ON DELETE CASCADE`。节点与监测服务的子表（`node_geo`、`transfer_baselines`、`transfer_records`、`endpoint_migration_nodes`、`alert_state`、`service_certificates`）与 `notification_group_members` 随父行 `ON DELETE CASCADE`。
+- 不设 SQL 外键的引用：引用节点、服务、通知组、任务、DDNS 配置的 ID 列（JSON 或普通整数列），以及 `probe_records`、`node_metrics`（行数大）。应用层规则：写入时每个 ID 须存在且管理员有权操作（否则 422）；网页只提交仍存在的 ID；删除被引用对象时检查引用，仍被引用则 409 `CONFLICT`。
 - 删除节点（API25、§9.1）：同一事务内删除 `nodes` 行（子表级联），并把 `nat_rules` 中 `server_id` 为该节点的规则置为 `enabled = 0`。JSON 列中的旧节点 ID 不改写：ID 不复用，读取时不匹配任何节点。随后后台分批删除 `probe_records` 与资源历史库中该节点的行（§8.3）；扩展表由删除事件清理（[extensions.md](extensions.md) §1）。
-- 删除其他对象：监测服务删除时 `probe_records` 后台分批删除，`ext_netcard_settings` 经事件移除引用；通知删除时其在 `notification_group_members` 中的行级联删除（API47）；DDNS 配置删除时，同一事务内从 `nodes.ddns_profile_ids` 移除该 ID，并删除 `nodes.ddns_domain_override` 中对应的键（API49）；用户删除时会话、令牌、第三方绑定级联删除。
+- 删除其他对象：监测服务删除时 `probe_records` 后台分批删除，`ext_netcard_settings` 经事件移除引用；通知删除时其在 `notification_group_members` 中的行级联删除（API47）；DDNS 配置删除时，同一事务内从 `nodes.ddns_profile_ids` 移除该 ID，并删除 `nodes.ddns_domain_override` 中对应的键（API49）；数据库直接删除用户记录时，会话、令牌、第三方绑定按外键级联删除。
 - 错误记录（`nodes.update_error`、`nodes.uninstall_error`）：NULL，或 JSON `{"code": "<错误码，取 api.md §1.5>", "detail": "<原文>"}`，`detail` 可省略。节点回报失败时：更新的 `download_failed`、`verify_failed`、`rolled_back` 与卸载的 `failed` 记 `UPSTREAM_FAILED`；`disabled` 记 `NODE_DISABLED`；未知 `status` 按失败记 `UPSTREAM_FAILED`；`detail` 为节点回报的错误原文，为空则省略。主控自行判定只记 `code`：`Uninstall` 实际下发后 10 秒无回应记 `NODE_TIMEOUT`；待卸载节点重连且 `Hello` 报告禁用记 `NODE_DISABLED`。发起新的实际下发时清空；收到成功结果（`succeeded`、`accepted`）时清空。网页显示规则见 [ui.md](ui.md) §4.2。
 
 #### `users`（P1）
@@ -279,7 +278,7 @@
 `id` 主键；`owner_id` INTEGER NOT NULL，外键 RESTRICT；`name` TEXT NOT NULL；`weight` INTEGER NOT NULL DEFAULT 0；`type` TEXT NOT NULL DEFAULT 'http'，取值 `http`、`icmp`、`tcp`；`target` TEXT NOT NULL；`interval_secs` INTEGER NOT NULL DEFAULT 30，≥ 1；`probe_mode` TEXT NULL，取值 `large`、`small`，仅 `tcp` 有值（新增时省略则取系统默认探测方式并存为具体值，API41）；`packet_size` INTEGER NULL，40–1400，NULL 跟随系统默认大包尺寸；`cover` TEXT NOT NULL DEFAULT 'exclude'，取值 `exclude`、`include`；`server_ids` TEXT NOT NULL DEFAULT '[]'（JSON 整数数组，覆盖范围的节点 ID）；`hidden_for_guest` INTEGER NOT NULL DEFAULT 0；`notification_group_id` INTEGER NULL（不设外键）；`notify_failure`、`notify_latency`、`enable_trigger_tasks` INTEGER NOT NULL DEFAULT 0；`max_latency_ms`、`min_latency_ms` INTEGER NOT NULL DEFAULT 0，≥ 0；`failure_task_ids`、`recover_task_ids` TEXT NOT NULL DEFAULT '[]'（JSON 整数数组，任务 ID）；`created_at`、`updated_at` INTEGER NOT NULL。
 
 - 约束：`probe_mode` 非空当且仅当 `type` 为 `tcp`。索引：`owner_id`。
-- 派生值不存储：`effective_packet_size`（`packet_size`，为空时取系统默认大包尺寸）与 `unsupported_server_ids`（`server_ids` 中 `nodes.supports_large_packet` 为假的节点）。
+- 派生值不存储：`effective_packet_size`（`packet_size`，为空时取系统默认大包尺寸）与 `unsupported_server_ids`（实际覆盖范围内 `nodes.supports_large_packet` 为假的节点，见 api.md §6.1）。
 
 #### `service_certificates`（P2）
 
@@ -373,7 +372,7 @@
 
 ### 8.3 查询与清理上界
 
-- 网络历史按主键的 (`node_id`, `ts` 范围) 读取。参考规模（25 节点 × 20 目标 × 30 天）约 2160 万行，数据库目标 ≤ 2 GB（含索引，M03 验收时测量）。
+- 网络历史按主键的 (`node_id`, `ts` 范围) 读取。参考规模（25 节点 × 20 目标 × 30 天）约 2160 万行（M03 验收时测量并记录含索引的数据库大小；大小不设上限）。
 - 请求路径的查询及所用索引：资源历史（API22）→ `node_metrics` 主键；网络历史（API03、API21）→ `probe_records` 主键；周期流量求和 → `transfer_records` 与 `ext_traffic_records` 主键 (`node_id`, `ts`)；令牌认证 → `api_tokens.token_hash`；会话 → `sessions` 主键；封禁列表与判定（API54、[api.md](api.md) §1.8）→ `waf_records` 主键（按 `ip` 前缀）与 `last_blocked_at`；节点列表 → `nodes.owner_id`。
 - 每天 03:30（主控本机时间）与启动时清理：网络监测记录与资源历史超过 30 天；审计记录（`mcp_audit`）与封禁记录（`waf_records`，按 `last_blocked_at`）超过 90 天；过期会话；核心流量记录只保留最近 30 天与各启用中周期流量规则当前周期内的记录（两者取更早的起点），更早的删除；扩展流量记录按 [extensions.md](extensions.md) §2.2 删除。
 - 删除按节点或服务分批进行，每批不超过 5000 行、一个事务。包括：监测记录、资源历史与核心流量记录的清理；删除节点后 `probe_records`、`node_metrics` 中该节点的行；删除监测服务后其 `probe_records` 行。这些删除在后台进行，不在请求内扫描。
@@ -382,7 +381,7 @@
 ## 9. 节点接入与状态
 
 - 路径与帧见 [api.md](api.md) §10；认证失败与封禁按 [api.md](api.md) §1.8。
-- 密钥有效且 UUID 未登记时自动登记，归属该密钥的用户，名称为随机生成的两个英文单词（连字符连接）。已登记 UUID 只接受其所属用户的密钥。
+- 新库只创建唯一管理员连接密钥，未登记 UUID 自动登记到唯一管理员；已有库保留角色字段、连接密钥与 `owner_id` 关联，已登记 UUID 仍按关联账号密钥校验。历史成员凭据只维持既有节点接入，不授予管理后台权限。节点名称为随机生成的两个英文单词（连字符连接）。
 - 同一 UUID 建立新控制连接时关闭旧连接。探测连接不算控制连接，按 [api.md](api.md) §10.1 只做认证。
 - 节点的新增就是首次连接登记。删除节点后其资料与历史无法恢复；节点端仍在运行时会以新节点（新 ID、新名称）重新登记。
 - 在线判定：最后活跃时间距当前不超过 30 秒，由主控写入快照。
@@ -399,7 +398,7 @@
 - 勾选提交后，在线节点并发下发 `Uninstall`（携带 `request_id`），最多等 10 秒 `UninstallResult`。`accepted` 后删除节点数据；`failed` 时保留节点并返回错误原文；`disabled` 时保留节点（`NODE_DISABLED`），将 `remote_uninstall_disabled` 置为开启并记录原因；10 秒无回应时保留节点（`NODE_TIMEOUT`）。超时后到达的结果同样按 [api.md](api.md) §10.2 处理：`request_id` 与该节点最近一次请求相符则处理（`accepted` 仍删除节点数据），不相符则忽略。
 - 禁用判断：主控记录的禁用状态以节点最近一次 `Hello` 上报与主控成功下发的配置（API28、API29，节点回报保存成功后）两者中较新者为准；下发成功即更新 `remote_uninstall_disabled` 与 `force_update_disabled`。禁用远程卸载的节点不下发，保留节点（`NODE_DISABLED`）。离线期间的本机改动在下次 `Hello` 后生效。
 - 离线节点返回 `NODE_OFFLINE`。界面弹窗列出离线节点名，用户二选一“上线后卸载”（`wait`）或“立即删除节点数据”（`delete_now`），另有“取消”；选择后只带这些节点的 ID 再次提交。`wait`：节点保留在列表中并标记“待卸载”，该状态持久化，主控重启后保持；节点若已在线则立即按在线流程卸载。`delete_now`：立即删除节点数据，不卸载，即使节点已在线；节点端以后上线会作为新节点重新登记。
-- 待卸载节点再次连上（UUID 匹配且使用该节点所属用户的密钥）：主控在 `Welcome` 之后，在删除互斥的串行段内确认节点仍存在且仍为待卸载，再下发 `Uninstall`，最多等 10 秒。不受协议升级“启动满 60 秒”的限制，不向其下发业务消息与 `UpdateAgent`。`Hello` 报告已禁用远程卸载时不下发，清除待卸载状态，在 `uninstall_error` 中记录 `NODE_DISABLED`，节点恢复正常。`accepted` 删除节点数据；`disabled` 清除待卸载状态并记录原因，节点恢复正常；`failed` 与超时保持待卸载并记录原因，下次连接再下发。其他用户的密钥按 `owner_mismatch` 拒绝，待卸载保持。节点接入处于封禁期时，待卸载保持到可以连接。想放弃等待时，对该节点再次删除：不勾选卸载，或选“立即删除节点数据”；若正在下发，则返回 `CONFLICT`。
+- 待卸载节点再次连上（UUID 匹配且使用其 `owner_id` 关联账号的节点连接密钥）：主控在 `Welcome` 之后，在删除互斥的串行段内确认节点仍存在且仍为待卸载，再下发 `Uninstall`，最多等 10 秒。不受协议升级“启动满 60 秒”的限制，不向其下发业务消息与 `UpdateAgent`。`Hello` 报告已禁用远程卸载时不下发，清除待卸载状态，在 `uninstall_error` 中记录 `NODE_DISABLED`，节点恢复正常。`accepted` 删除节点数据；`disabled` 清除待卸载状态并记录原因，节点恢复正常；`failed` 与超时保持待卸载并记录原因，下次连接再下发。与 `owner_id` 不匹配的账号密钥按 `owner_mismatch` 拒绝，待卸载保持。节点接入处于封禁期时，待卸载保持到可以连接。想放弃等待时，对该节点再次删除：不勾选卸载，或选“立即删除节点数据”；若正在下发，则返回 `CONFLICT`。
 - `accepted` 之后卸载进程若失败，节点端服务按正常状态连接；主控已删除数据时作为新节点登记。
 - `accepted` 丢失，或主控在删除数据前重启：节点保留在列表中（可能显示离线），主控不自动判断是否已卸载，由用户再次删除。
 - `uninstall_error` 只在下列情况写入（格式见 §8.2 错误记录）：实际发出 `Uninstall` 后超过 10 秒无回应（`NODE_TIMEOUT`）；节点回报 `failed`（`UPSTREAM_FAILED`）或 `disabled`（`NODE_DISABLED`），节点原文作 `detail`；待卸载节点重连且 `Hello` 报告已禁用远程卸载（`NODE_DISABLED`，不下发）。`NODE_OFFLINE`、`CONFLICT` 与其他下发前判定的错误不写入。发起新的实际下发或收到 `accepted` 时清除。卸载失败的在线节点不自动重试；待卸载节点在下次连接时再下发；其他情况由用户再次删除。
@@ -415,7 +414,7 @@
 
 ## 11. 监测调度与地区
 
-- 主控按每个监测服务的间隔向覆盖范围内的在线节点下发 `ProbeTask`；同一服务的下发在间隔内均匀错开。离线节点与版本不一致的节点不下发。
+- 主控按每个监测服务的间隔向覆盖范围内的在线节点下发 `ProbeTask`；同一服务的下发在间隔内均匀错开。离线节点与版本不一致的节点不下发。发送队列暂满时，同一个待发任务延后 1 秒重试，期间不生成监测结果；成功下发后按正常间隔安排下一次任务。
 - TCPing 的生效尺寸在下发时解析（[architecture.md](architecture.md) §4）。
 - 节点每回一条结果计入该节点该服务的缓冲，满 `avg_ping_count` 条写一条记录，时间取最后一条的接收时间。缓冲只在内存。
 - 地区查询按 [architecture.md](architecture.md) §4.5。地区名称与代码数据取自 `cldr-localenames-full`，构建时打入主控。
@@ -466,8 +465,8 @@
 ## 14. 内网穿透、终端与文件转发
 
 - 请求 `Host` 命中已启用的绑定域名时按内网穿透处理，不进入面板路由。系统设置“保留 Host”由管理员填写面板全部公网入口域名；名单内的域名，以及与当前请求 `Host`、节点对接地址、OAuth2 回调域名主机名相同的域名，任何用户都不能绑定（API50）。
-- 主控为每个转发会话发送 `OpenStream`，等待节点数据连接最多 30 秒。
-- 终端、文件与内网穿透只做字节转发，不落盘，不记录内容。会话所属用户的会话失效时关闭其连接。
+- 主控为每个转发会话发送 `OpenStream`，令牌 30 秒过期（api.md §10.4）。内网穿透等待节点数据连接最多 30 秒；终端与文件会话接口等待 10 秒（api.md §1.9），节点数据连接建立后浏览器须在 30 秒内连接。
+- 终端、文件与内网穿透只做字节转发，不落盘，不记录内容。管理员会话失效时关闭其连接。
 - 删除节点数据时关闭该节点的终端、文件与内网穿透会话及数据连接，引用该节点的内网穿透规则置为停用（§9.1）。
 
 ## 15. 主题包与扩展
@@ -510,7 +509,7 @@
 | 节点重连 | 固定间隔 | 1 秒起逐次翻倍，最长 30 秒（N05） | 用户确认 |
 | 节点协议升级 | 没有按协议版本下发更新 | 协议版本不一致时主控下发更新，基础通道格式固定（M23） | 用户要求的功能 |
 | 节点删除 | 删除节点只删面板记录 | 删除时可选同时卸载节点端；离线节点可选择上线后卸载或立即只删数据；节点本机可禁用远程卸载（M24、N17） | 用户要求的功能 |
-| 终端与文件权限 | 节点所属成员可用自己节点的终端与文件管理 | 仅管理员可用，MCP 的同类工具同样限管理员 | 用户确认 |
+| 终端与文件权限 | 节点按账号归属使用终端与文件管理 | 本项目仅管理员可用，MCP 的同类工具同样限管理员 | 用户确认 |
 | 现网已知缺陷 | 见 §18 | 修复 | 缺陷 |
 
 ## 18. 现网已知缺陷
@@ -527,7 +526,7 @@
 修复要求：
 
 - 主控内为**所有**节点计算扩展数据；公开文件只含游客可见节点。
-- 认证接口 `/api/v1/ext/netcard/summary` 与 `/api/v1/ext/traffic/summary` 返回当前用户有权查看的节点（含对游客隐藏的节点），响应为 `private, no-store`。
+- 认证接口 `/api/v1/ext/netcard/summary` 与 `/api/v1/ext/traffic/summary` 返回管理员可查看的全部节点（含对游客隐藏的节点），响应为 `private, no-store`。
 - 前端按登录状态选择数据源。
 - 游客在任何情况下都取不到隐藏节点的数据。
 
@@ -537,6 +536,6 @@
 
 - 各任务按 §4 表中的验收执行；扩展与分发任务按各自文档。
 - 公开私有隔离按 [data-delivery.md](data-delivery.md) §2.6 的清单做自动化泄露测试。
-- 每个接口覆盖权限边界：游客、成员访问他人资源、管理员、令牌权限不足。
+- 每个接口覆盖权限边界：游客、管理员访问资源、管理员令牌权限不足；历史成员凭据或会话不得获得管理员权限。
 - 迁移用升级前版本生成的数据库验证 `migrate --check` 与启动迁移。
-- P1、P3 验收时测量 [architecture.md](architecture.md) §7 的主控资源目标；D06 按参考规模压测。
+- P1、P3 验收时测量并记录 [architecture.md](architecture.md) §7 的主控资源指标；D06 按参考规模压测并记录结果。

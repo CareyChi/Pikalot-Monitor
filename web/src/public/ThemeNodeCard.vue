@@ -34,7 +34,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div
-    v-if="host.metaReady.value"
+    v-if="host.metaReady.value && host.themeStatus.value !== 'loading' && host.themeStatus.value !== 'error'"
     class="pk-node-card-host"
     role="button"
     tabindex="0"

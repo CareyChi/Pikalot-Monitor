@@ -1,4 +1,5 @@
 use super::*;
+use refinery::{Migration, Runner};
 use rusqlite::{params, ToSql};
 
 pub(super) const TEST_USER: &str = "INSERT INTO users (username, password_hash, role, agent_secret)
@@ -22,6 +23,15 @@ pub(super) fn migrated_database(path: &Path) -> Connection {
     connection
 }
 
+fn p1_group() -> migrations::MigrationGroup {
+    let p1 = Migration::unapplied(
+        "V0001__p1_core",
+        include_str!("../../migrations/V0001__p1_core.sql"),
+    )
+    .unwrap();
+    migrations::MigrationGroup::new(migrations::CORE_HISTORY_TABLE, Runner::new(&[p1]))
+}
+
 #[test]
 fn p1_schema_matches_documented_columns_keys_and_indexes() {
     let directory = tempfile::tempdir().unwrap();
@@ -32,8 +42,9 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
         &[],
     ), [
         "endpoint_migration", "endpoint_migration_nodes", "endpoint_old_ports",
-        "node_geo", "nodes", "schema_migrations_core", "sessions", "settings",
-        "transfer_baselines", "transfer_records", "users", "waf_records",
+        "node_geo", "nodes", "probe_records", "schema_migrations_core",
+        "service_certificates", "services", "sessions", "settings", "themes", "transfer_baselines",
+        "transfer_records", "users", "waf_records",
     ]);
 
     // 列定义摘要依次标出类型、NOT NULL、主键顺序和有声明的默认值。
@@ -58,6 +69,12 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
          "node_id:nodes:id:CASCADE", ""),
         ("waf_records", "ip:T!#1 block_identifier:T!#2 count:I!=0 last_reason:T! last_blocked_at:I!",
          "", "c:last_blocked_at pk:ip,block_identifier"),
+        ("services", "id:I#1 owner_id:I! name:T! weight:I!=0 type:T!='http' target:T! interval_secs:I!=30 probe_mode:T packet_size:I cover:T!='exclude' server_ids:T!='[]' hidden_for_guest:I!=0 notification_group_id:I notify_failure:I!=0 notify_latency:I!=0 enable_trigger_tasks:I!=0 max_latency_ms:I!=0 min_latency_ms:I!=0 failure_task_ids:T!='[]' recover_task_ids:T!='[]' created_at:I! updated_at:I!",
+         "owner_id:users:id:RESTRICT", "c:owner_id"),
+        ("service_certificates", "service_id:I#1 not_after:I! issuer:T! sha256:T! updated_at:I!",
+         "service_id:services:id:CASCADE", ""),
+        ("probe_records", "node_id:I!#1 ts:I!#2 service_id:I!#3 latency_ms:R!",
+         "", "c:service_id pk:node_id,ts,service_id"),
     ];
     for (table, columns, foreign_keys, indexes) in tables {
         let actual_columns = texts(
@@ -93,15 +110,130 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
             AND sql LIKE '%AUTOINCREMENT%' ORDER BY name",
             &[]
         ),
-        ["nodes", "users"]
+        ["nodes", "services", "users"]
     );
     assert_eq!(
         texts(
             &connection,
-            "SELECT name FROM pragma_table_list WHERE wr",
+            "SELECT name FROM pragma_table_list WHERE wr ORDER BY name",
             &[]
         ),
-        ["transfer_records"]
+        ["probe_records", "transfer_records"]
+    );
+}
+
+#[test]
+fn p2_migration_upgrades_p1_data_and_creates_monitor_tables() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MAIN_DB_FILENAME);
+    let mut connection = open_writable(&path).unwrap();
+    migrations::apply(&mut connection, &[p1_group()]).unwrap();
+    connection.execute(TEST_USER, []).unwrap();
+    connection.execute(TEST_NODE, []).unwrap();
+    connection
+        .execute(
+            "INSERT INTO settings (key, value) VALUES ('fixture', 'true')",
+            [],
+        )
+        .unwrap();
+
+    migrations::apply(&mut connection, &[migrations::core()]).unwrap();
+
+    let username: String = connection
+        .query_row("SELECT username FROM users WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(username, "fixture");
+    assert_eq!(
+        connection
+            .query_row("SELECT name FROM nodes WHERE id = 1", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "fixture"
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN
+             ('services', 'service_certificates', 'probe_records') ORDER BY name",
+            &[],
+        ),
+        ["probe_records", "service_certificates", "services"]
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT name FROM sqlite_schema WHERE type = 'index' AND name = 'idx_probe_service'",
+            &[],
+        ),
+        ["idx_probe_service"]
+    );
+    assert!(!migrations::check(&path, &[migrations::core()]).unwrap());
+}
+
+#[test]
+fn p2_constraints_and_service_deletion_match_documented_behavior() {
+    let directory = tempfile::tempdir().unwrap();
+    let connection = migrated_database(&directory.path().join(MAIN_DB_FILENAME));
+    connection.execute(TEST_USER, []).unwrap();
+
+    let base = "INSERT INTO services (owner_id, name, target, created_at, updated_at)
+                VALUES (1, 'fixture', 'example.com', 0, 0)";
+    connection.execute(base, []).unwrap();
+    connection
+        .execute(
+            "INSERT INTO services
+                (owner_id, name, type, target, interval_secs, probe_mode, packet_size, created_at, updated_at)
+             VALUES (1, 'tcp fixture', 'tcp', 'example.com:443', 1, 'large', 1400, 0, 0)",
+            [],
+        )
+        .unwrap();
+
+    for sql in [
+        "INSERT INTO services (owner_id, name, type, target, probe_mode, created_at, updated_at)
+         VALUES (1, 'invalid mode', 'http', 'example.com', 'small', 0, 0)",
+        "INSERT INTO services (owner_id, name, type, target, created_at, updated_at)
+         VALUES (1, 'missing mode', 'tcp', 'example.com:443', 0, 0)",
+        "INSERT INTO services (owner_id, name, target, interval_secs, created_at, updated_at)
+         VALUES (1, 'invalid interval', 'example.com', 0, 0, 0)",
+        "INSERT INTO services (owner_id, name, target, packet_size, created_at, updated_at)
+         VALUES (1, 'small packet', 'example.com', 39, 0, 0)",
+        "INSERT INTO services (owner_id, name, target, packet_size, created_at, updated_at)
+         VALUES (1, 'large packet', 'example.com', 1401, 0, 0)",
+    ] {
+        assert!(connection.execute(sql, []).is_err(), "{sql}");
+    }
+
+    connection
+        .execute(
+            "INSERT INTO service_certificates (service_id, not_after, issuer, sha256, updated_at)
+             VALUES (1, 0, 'fixture issuer', 'fixture fingerprint', 0)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
+             VALUES (1, 0, 1, 12.5)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute("DELETE FROM services WHERE id = 1", [])
+        .unwrap();
+    let certificate_count: i64 = connection
+        .query_row("SELECT count(*) FROM service_certificates", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(certificate_count, 0);
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM probe_records", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
     );
 }
 

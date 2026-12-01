@@ -10,8 +10,11 @@ function outputModules(): Plugin {
     enforce: 'post',
     generateBundle(_options, bundle) {
       const chunks = Object.values(bundle).filter((item) => item.type === 'chunk')
-      const vueModule = chunks.find((item) => item.name === 'vue')!
-      const sdkModule = chunks.find((item) => item.name === 'theme-sdk')!
+      const vueModule = chunks.find((item) => item.isEntry && item.name === 'vue')
+      const sdkModule = chunks.find((item) => item.isEntry && item.name === 'theme-sdk')
+      if (!vueModule || !sdkModule) {
+        throw new Error('缺少独立的 vue 或 theme-sdk 入口产物，无法生成 import map')
+      }
       const html = bundle['index.html']
       if (html?.type === 'asset') {
         html.source = String(html.source)

@@ -2,6 +2,8 @@
 
 用户明确要求优先；已有授权不重复确认。若根目录存在 `AGENTS.local.md`（仅本机、不入库），一并遵守。
 
+使用 Codex 时，对已授权且可执行的任务直接按用户指定的路径推进。禁止因假设性顾虑自行加码，包括重复确认、额外预检、改走替代流程、增加防御性代码或提前停工。出现实际阻塞、明确的权限要求或需要用户作出的产品决策时，只说明具体事项，并继续能独立完成的部分。
+
 ## 项目
 
 Pikalot Monitor 是自托管服务器监控面板：节点端上报，主控汇总，网页展示。
@@ -34,7 +36,7 @@ Pikalot Monitor 是自托管服务器监控面板：节点端上报，主控汇�
 | [dev-web.md](docs/dev-web.md) | 网页任务与实现规则 |
 | [api.md](docs/api.md) | 接口契约、节点协议、发版、部署上线、功能状态 |
 | [architecture.md](docs/architecture.md) | 技术栈、模块边界、协议、存储、安全 |
-| [data-delivery.md](docs/data-delivery.md) | 监控数据分发与流量预算 |
+| [data-delivery.md](docs/data-delivery.md) | 监控数据分发与流量测量 |
 | [extensions.md](docs/extensions.md) | 解耦约定、流量与到期、卡片网络信息 |
 | [themes.md](docs/themes.md) | 主题模块 |
 | [ui.md](docs/ui.md) | 界面与交互 |
@@ -70,7 +72,7 @@ Pikalot Monitor 是自托管服务器监控面板：节点端上报，主控汇�
 - 核心不依赖扩展模块（extensions.md §1）。扩展数据只在主题声明依赖时被请求和提供。
 - 默认主题只用公开的主题 SDK。
 - 浏览器监控数据不用 WebSocket 推送；公开数据一次生成、可缓存；私有字段不得进入 `/data/*`（data-delivery.md）。
-- 请求路径不做大表全扫描，历史查询按索引限定节点与时间范围。历史数据的记录粒度与保留期按 architecture.md §5，原版之外不增加聚合层、不降采样。
+- 请求路径不做大表全扫描，历史查询按索引限定节点与时间范围。历史数据的记录粒度、聚合、降采样与保留期按 architecture.md §5，做法与哪吒原版一致，不超出原版另加聚合层。
 
 ### 安全
 

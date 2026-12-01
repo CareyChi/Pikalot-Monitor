@@ -5,7 +5,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::{sleep, timeout};
 
-use crate::{AgentError, Session};
+use crate::{auto_update::RELEASE_API, AgentError, Session};
 
 pub const REPO_URL: &str = "https://github.com/CareyChi/Pikalot-Monitor";
 pub const AGENT_VERSION: &str = match option_env!("RELEASE_VERSION") {
@@ -167,11 +167,16 @@ pub(crate) fn read_update_result(path: &Path) -> Result<Option<UpdateResult>, Ag
     Ok(Some(record.to_proto()?))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LifecycleState {
     Idle,
-    Updating,
+    PreparingUpdate,
+    ApplyingUpdate(Box<dyn UpdateProcess>),
+    CheckingUpdate,
     Uninstalling,
+}
+
+pub(crate) trait UpdateProcess: Send {
+    fn has_exited(&mut self) -> Result<bool, AgentError>;
 }
 
 pub(crate) trait ProcessLauncher: Send + Sync {
@@ -181,8 +186,8 @@ pub(crate) trait ProcessLauncher: Send + Sync {
         new_bin: &Path,
         target_bin: &Path,
         result_file: &Path,
-        staging_dir: &Path,
-    ) -> Result<(), AgentError>;
+        staging_dir: &tempfile::TempDir,
+    ) -> Result<Box<dyn UpdateProcess>, AgentError>;
 
     fn spawn_uninstall_apply(&self) -> Result<(), AgentError>;
 }
@@ -196,8 +201,8 @@ impl ProcessLauncher for SystemLauncher {
         new_bin: &Path,
         target_bin: &Path,
         result_file: &Path,
-        staging_dir: &Path,
-    ) -> Result<(), AgentError> {
+        staging_dir: &tempfile::TempDir,
+    ) -> Result<Box<dyn UpdateProcess>, AgentError> {
         let args = [
             OsString::from("update-apply"),
             OsString::from("--version"),
@@ -209,23 +214,93 @@ impl ProcessLauncher for SystemLauncher {
             OsString::from("--result-file"),
             result_file.as_os_str().to_owned(),
             OsString::from("--staging-dir"),
-            staging_dir.as_os_str().to_owned(),
+            staging_dir.path().as_os_str().to_owned(),
         ];
-        spawn_detached("update", Some(staging_dir), &args)
+        Ok(Box::new(spawn_detached(
+            "update",
+            Some(staging_dir),
+            &args,
+        )?))
     }
 
     fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
         let args = [OsString::from("uninstall-apply")];
-        spawn_detached("uninstall", None, &args)
+        spawn_detached("uninstall", None, &args).map(|_| ())
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct UpdateUnit(String);
+
+#[cfg(target_os = "linux")]
+impl UpdateProcess for UpdateUnit {
+    fn has_exited(&mut self) -> Result<bool, AgentError> {
+        let output = Command::new("systemctl")
+            .args([
+                "show",
+                "--property=LoadState",
+                "--property=ActiveState",
+                "--",
+                &self.0,
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "systemctl show {} 失败（{}）：{}",
+                self.0,
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+            .into());
+        }
+        update_unit_has_exited(std::str::from_utf8(&output.stdout)?)
+            .ok_or_else(|| format!("无法识别更新单元 {} 的状态", self.0).into())
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn update_unit_has_exited(properties: &str) -> Option<bool> {
+    let mut load_state = None;
+    let mut active_state = None;
+    for line in properties.lines() {
+        match line.split_once('=') {
+            Some(("LoadState", value)) if load_state.is_none() => load_state = Some(value),
+            Some(("ActiveState", value)) if active_state.is_none() => active_state = Some(value),
+            _ => return None,
+        }
+    }
+    match (load_state?, active_state?) {
+        ("loaded", "inactive" | "failed") | ("not-found", "inactive") => Some(true),
+        (
+            "loaded",
+            "active" | "activating" | "deactivating" | "reloading" | "refreshing" | "maintenance",
+        ) => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+struct WindowsSupervisor(std::process::Child);
+
+#[cfg(windows)]
+impl UpdateProcess for WindowsSupervisor {
+    fn has_exited(&mut self) -> Result<bool, AgentError> {
+        let Some(status) = self.0.try_wait()? else {
+            return Ok(false);
+        };
+        if !status.success() {
+            tracing::warn!(%status, "Windows 更新监督进程异常退出");
+        }
+        Ok(true)
     }
 }
 
 #[cfg(target_os = "linux")]
 fn spawn_detached(
     kind: &str,
-    _staging_dir: Option<&Path>,
+    _staging_dir: Option<&tempfile::TempDir>,
     args: &[OsString],
-) -> Result<(), AgentError> {
+) -> Result<UpdateUnit, AgentError> {
     let exe = env::current_exe()?;
     let unit = format!("pikalot-agent-{kind}-{}", uuid::Uuid::new_v4().simple());
     let output = Command::new("systemd-run")
@@ -244,37 +319,210 @@ fn spawn_detached(
         };
         return Err(detail.into());
     }
-    Ok(())
+    Ok(UpdateUnit(format!("{unit}.service")))
 }
 
 #[cfg(windows)]
 fn spawn_detached(
     kind: &str,
-    staging_dir: Option<&Path>,
+    staging_dir: Option<&tempfile::TempDir>,
     args: &[OsString],
-) -> Result<(), AgentError> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-
-    let current_exe = env::current_exe()?;
-    let helper_exe = match staging_dir {
-        Some(dir) => dir.join(format!("pikalot-agent-{kind}.exe")),
-        None => env::temp_dir().join(format!(
-            "pikalot-agent-{kind}-{}.exe",
-            uuid::Uuid::new_v4().simple()
-        )),
+) -> Result<WindowsSupervisor, AgentError> {
+    let uninstall_dir = match staging_dir {
+        Some(_) => None,
+        None => Some(
+            tempfile::Builder::new()
+                .prefix("pikalot-uninstall-")
+                .tempdir()?,
+        ),
     };
+    let staging_dir = staging_dir
+        .or(uninstall_dir.as_ref())
+        .expect("应有暂存目录");
+    let mut supervisor = start_windows_supervisor(kind, staging_dir, args)?;
+    if let Err(error) = confirm_windows_supervisor(&mut supervisor) {
+        // 关闭提交管道后，监督进程会让尚未执行的辅助进程退出并回收目录。
+        let status = supervisor.wait()?;
+        return Err(format!("Windows 辅助进程启动握手失败（{status}）：{error}").into());
+    }
+    if let Some(uninstall_dir) = uninstall_dir {
+        // 卸载启动后的目录归监督进程所有。
+        let _ = uninstall_dir.keep();
+    }
+    Ok(WindowsSupervisor(supervisor))
+}
+
+#[cfg(windows)]
+const WINDOWS_SUPERVISOR_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$helper = [System.Diagnostics.Process]::new()
+$started = $false
+$confirmed = $false
+try {
+    try {
+        $helper.StartInfo.FileName = $env:PIKALOT_LIFECYCLE_EXE
+        $helper.StartInfo.Arguments = $env:PIKALOT_LIFECYCLE_ARGS
+        $helper.StartInfo.UseShellExecute = $false
+        $helper.StartInfo.CreateNoWindow = $true
+        $helper.StartInfo.RedirectStandardInput = $true
+        $helper.StartInfo.RedirectStandardOutput = $true
+        $helper.StartInfo.EnvironmentVariables['PIKALOT_LIFECYCLE_SUPERVISED'] = '1'
+        $started = $helper.Start()
+        if (!$started) {
+            throw 'Failed to start lifecycle helper'
+        }
+        $helper.BeginOutputReadLine()
+        [Console]::Out.WriteLine('started')
+        [Console]::Out.Flush()
+        $confirmed = $true
+        if ([Console]::In.ReadLine() -eq 'commit') {
+            $helper.StandardInput.WriteLine('commit')
+        }
+    } finally {
+        if ($started) {
+            try {
+                $helper.StandardInput.Close()
+            } finally {
+                $helper.WaitForExit()
+            }
+        }
+        $helper.Dispose()
+        $path = $env:PIKALOT_LIFECYCLE_STAGE
+        if ([System.IO.File]::GetAttributes($path) -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw 'Lifecycle staging directory became a reparse point'
+        }
+        [System.IO.Directory]::Delete($path, $true)
+    }
+} catch {
+    if ($confirmed) {
+        [Console]::Error.WriteLine($_.Exception.Message)
+    } else {
+        [Console]::Out.WriteLine($_.Exception.Message)
+    }
+    exit 1
+}
+"#;
+
+#[cfg(windows)]
+fn start_windows_supervisor(
+    kind: &str,
+    staging_dir: &tempfile::TempDir,
+    args: &[OsString],
+) -> Result<std::process::Child, AgentError> {
+    use std::os::windows::{ffi::OsStringExt, process::CommandExt};
+    use std::process::Stdio;
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    };
+
+    let path = staging_dir.path();
+    let canonical_path = fs::canonicalize(path)?;
+    let temp_dir = fs::canonicalize(env::temp_dir())?;
+    if !path.is_absolute()
+        || canonical_path.parent() != Some(temp_dir.as_path())
+        || canonical_path.file_name() != path.file_name()
+    {
+        return Err("Windows 辅助进程暂存目录不在系统临时目录下".into());
+    }
+
+    let mut system_dir = [0; 260];
+    let len = unsafe { GetSystemDirectoryW(system_dir.as_mut_ptr(), system_dir.len() as u32) };
+    if len == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if len as usize >= system_dir.len() {
+        return Err("Windows 系统目录超出路径长度上限".into());
+    }
+    let powershell = PathBuf::from(OsString::from_wide(&system_dir[..len as usize]))
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let current_exe = env::current_exe()?;
+    let helper_exe = path.join(format!("pikalot-agent-{kind}.exe"));
     fs::copy(&current_exe, &helper_exe)?;
-    Command::new(&helper_exe)
-        .args(args)
-        .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
-        .spawn()?;
+    Command::new(powershell)
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+        .raw_arg(format!("\"{WINDOWS_SUPERVISOR_SCRIPT}\""))
+        .env("PIKALOT_LIFECYCLE_EXE", &helper_exe)
+        .env("PIKALOT_LIFECYCLE_ARGS", windows_process_arguments(args))
+        .env("PIKALOT_LIFECYCLE_STAGE", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|error| format!("启动 Windows 清理监督进程失败：{error}").into())
+}
+
+#[cfg(windows)]
+fn windows_process_arguments(args: &[OsString]) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    const BACKSLASH: u16 = b'\\' as u16;
+    const QUOTE: u16 = b'"' as u16;
+    let mut command_line = Vec::new();
+    for arg in args {
+        if !command_line.is_empty() {
+            command_line.push(b' ' as u16);
+        }
+        command_line.push(QUOTE);
+        let mut backslashes = 0;
+        for unit in arg.encode_wide() {
+            if unit == BACKSLASH {
+                backslashes += 1;
+                continue;
+            }
+            // 引号和末尾反斜杠按 Windows 进程参数规则转义。
+            let escapes = if unit == QUOTE {
+                backslashes * 2 + 1
+            } else {
+                backslashes
+            };
+            command_line.extend(std::iter::repeat_n(BACKSLASH, escapes));
+            command_line.push(unit);
+            backslashes = 0;
+        }
+        command_line.extend(std::iter::repeat_n(BACKSLASH, backslashes * 2));
+        command_line.push(QUOTE);
+    }
+    OsString::from_wide(&command_line)
+}
+
+#[cfg(windows)]
+fn confirm_windows_supervisor(supervisor: &mut std::process::Child) -> Result<(), AgentError> {
+    use std::io::{BufRead, BufReader};
+
+    let mut input = supervisor.stdin.take().expect("监督进程应有提交管道");
+    let output = supervisor.stdout.take().expect("监督进程应有确认管道");
+    let mut confirmation = String::new();
+    BufReader::new(output).read_line(&mut confirmation)?;
+    if !matches!(confirmation.as_str(), "started\r\n" | "started\n") {
+        let detail = confirmation.trim();
+        return Err(if detail.is_empty() {
+            "未收到辅助进程启动确认"
+        } else {
+            detail
+        }
+        .to_owned()
+        .into());
+    }
+    input.write_all(b"commit\n")?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wait_for_windows_supervisor() -> Result<(), AgentError> {
+    if env::var_os("PIKALOT_LIFECYCLE_SUPERVISED").is_some() {
+        let mut command = String::new();
+        io::stdin().read_line(&mut command)?;
+        if !matches!(command.as_str(), "commit\r\n" | "commit\n") {
+            return Err("Windows 清理监督进程未授权执行".into());
+        }
+    }
     Ok(())
 }
 
 pub(crate) struct LifecycleManager {
+    release_api: String,
     download_base: String,
     current_version: String,
     target_bin: Option<PathBuf>,
@@ -286,6 +534,7 @@ pub(crate) struct LifecycleManager {
 impl Default for LifecycleManager {
     fn default() -> Self {
         Self {
+            release_api: RELEASE_API.into(),
             download_base: REPO_URL.into(),
             current_version: AGENT_VERSION.into(),
             target_bin: None,
@@ -306,6 +555,7 @@ impl LifecycleManager {
         launcher: Arc<dyn ProcessLauncher>,
     ) -> Self {
         Self {
+            release_api: download_base.clone(),
             download_base,
             current_version,
             target_bin: Some(target_bin),
@@ -313,6 +563,53 @@ impl LifecycleManager {
             launcher,
             state: Mutex::new(LifecycleState::Idle),
         }
+    }
+
+    pub(crate) fn release_api(&self) -> &str {
+        &self.release_api
+    }
+
+    pub(crate) fn download_base(&self) -> &str {
+        &self.download_base
+    }
+
+    pub(crate) fn current_version(&self) -> &str {
+        &self.current_version
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(
+            *self.refresh_update_state(self.state.lock().unwrap()),
+            LifecycleState::Idle
+        )
+    }
+
+    fn refresh_update_state<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, LifecycleState>,
+    ) -> MutexGuard<'a, LifecycleState> {
+        if !matches!(*state, LifecycleState::ApplyingUpdate(_)) {
+            return state;
+        }
+
+        // 查询期间继续占用更新状态，但不持锁执行系统命令。
+        let LifecycleState::ApplyingUpdate(mut process) =
+            std::mem::replace(&mut *state, LifecycleState::CheckingUpdate)
+        else {
+            unreachable!()
+        };
+        drop(state);
+        let exited = process.has_exited();
+        let mut state = self.state.lock().unwrap();
+        *state = match exited {
+            Ok(true) => LifecycleState::Idle,
+            Ok(false) => LifecycleState::ApplyingUpdate(process),
+            Err(error) => {
+                tracing::warn!(%error, "检查独立更新进程是否退出失败");
+                LifecycleState::ApplyingUpdate(process)
+            }
+        };
+        state
     }
 
     fn resolve_target_bin(&self) -> Result<PathBuf, AgentError> {
@@ -371,8 +668,8 @@ impl LifecycleManager {
         request: UpdateAgent,
     ) {
         {
-            let mut state = self.state.lock().unwrap();
-            if *state == LifecycleState::Uninstalling {
+            let state = self.state.lock().unwrap();
+            if matches!(*state, LifecycleState::Uninstalling) {
                 tracing::info!(version = %request.version, "卸载进行中，忽略更新指令");
                 return;
             }
@@ -402,27 +699,49 @@ impl LifecycleManager {
                 });
                 return;
             }
-            if *state == LifecycleState::Updating {
+            let mut state = self.refresh_update_state(state);
+            if !matches!(*state, LifecycleState::Idle) {
                 tracing::info!(version = %request.version, "已有更新任务进行中，忽略重复指令");
                 return;
             }
-            *state = LifecycleState::Updating;
+            *state = LifecycleState::PreparingUpdate;
         }
 
+        self.spawn_update(request.version, session, false);
+    }
+
+    pub(crate) fn handle_auto_update(self: &Arc<Self>, session: &Session, version: String) {
+        if session.node_config().disable_auto_update {
+            return;
+        }
+        {
+            let mut state = self.refresh_update_state(self.state.lock().unwrap());
+            if !matches!(*state, LifecycleState::Idle) {
+                return;
+            }
+            *state = LifecycleState::PreparingUpdate;
+        }
+        self.spawn_update(version, session.clone(), true);
+    }
+
+    fn spawn_update(self: &Arc<Self>, version: String, session: Session, automatic: bool) {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
-            let result = manager.execute_update(&request.version).await;
-            if let Err((status, error)) = result {
-                {
-                    let mut state = manager.state.lock().unwrap();
-                    if *state == LifecycleState::Updating {
-                        *state = LifecycleState::Idle;
-                    }
+            let (status, error) = match manager.execute_update(&version).await {
+                Ok(process) => {
+                    *manager.state.lock().unwrap() = LifecycleState::ApplyingUpdate(process);
+                    return;
                 }
-                tracing::warn!(version = %request.version, %error, "节点端更新失败");
+                Err(failure) => {
+                    *manager.state.lock().unwrap() = LifecycleState::Idle;
+                    failure
+                }
+            };
+            tracing::warn!(%version, %error, "节点端更新失败");
+            if !automatic || status == UpdateStatus::VerifyFailed {
                 let _ = session
                     .send(Payload::UpdateResult(UpdateResult {
-                        version: request.version,
+                        version,
                         status: status as i32,
                         error,
                     }))
@@ -431,7 +750,10 @@ impl LifecycleManager {
         });
     }
 
-    async fn execute_update(&self, version: &str) -> Result<(), (UpdateStatus, String)> {
+    async fn execute_update(
+        &self,
+        version: &str,
+    ) -> Result<Box<dyn UpdateProcess>, (UpdateStatus, String)> {
         let asset =
             asset_name().map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
         let target_bin = self
@@ -448,21 +770,22 @@ impl LifecycleManager {
                 PrepareError::Verify(msg) => (UpdateStatus::VerifyFailed, msg),
             })?;
 
-        let staging_path = prepared.staging_dir.keep();
-        if let Err(error) = self.launcher.spawn_update_apply(
+        match self.launcher.spawn_update_apply(
             version,
             &prepared.new_bin,
             &target_bin,
             &result_file,
-            &staging_path,
+            &prepared.staging_dir,
         ) {
-            let _ = fs::remove_dir_all(&staging_path);
-            return Err((
+            Ok(process) => {
+                let _ = prepared.staging_dir.keep();
+                Ok(process)
+            }
+            Err(error) => Err((
                 UpdateStatus::DownloadFailed,
                 format!("启动独立更新进程失败：{error}"),
-            ));
+            )),
         }
-        Ok(())
     }
 
     pub(crate) fn handle_uninstall(
@@ -485,14 +808,16 @@ impl LifecycleManager {
         }
 
         let response = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.refresh_update_state(self.state.lock().unwrap());
             match *state {
                 LifecycleState::Uninstalling => UninstallResult {
                     request_id: request.request_id,
                     status: UninstallStatus::Accepted as i32,
                     error: String::new(),
                 },
-                LifecycleState::Updating => UninstallResult {
+                LifecycleState::PreparingUpdate
+                | LifecycleState::ApplyingUpdate(_)
+                | LifecycleState::CheckingUpdate => UninstallResult {
                     request_id: request.request_id,
                     status: UninstallStatus::Failed as i32,
                     error: "正在更新".into(),
@@ -586,6 +911,8 @@ pub(crate) async fn download_and_prepare(
         .map_err(|error| PrepareError::Download(error.to_string()))?;
 
     let client = reqwest::Client::builder()
+        .user_agent("Pikalot-Agent")
+        .retry(reqwest::retry::never())
         .timeout(DOWNLOAD_TIMEOUT)
         .build()
         .map_err(|error| PrepareError::Download(format!("创建下载客户端失败：{error}")))?;
@@ -598,7 +925,7 @@ pub(crate) async fn download_and_prepare(
     let asset_path = staging_dir.path().join(asset_name);
 
     let (expected_hash, actual_hash) = timeout(DOWNLOAD_TIMEOUT, async {
-        let sums_text = download_text(&client, &sums_url, CHECKSUMS_LIMIT).await?;
+        let sums_text = download_text(&client, &sums_url, CHECKSUMS_NAME, CHECKSUMS_LIMIT).await?;
         let expected = parse_sha256sums(&sums_text, asset_name).ok_or_else(|| {
             PrepareError::Verify(format!("SHA256SUMS 中缺少资产 {asset_name} 的摘要"))
         })?;
@@ -626,16 +953,15 @@ pub(crate) async fn download_and_prepare(
     })
 }
 
-async fn download_text(
+pub(crate) async fn download_text(
     client: &reqwest::Client,
     url: &str,
+    resource: &str,
     limit: usize,
 ) -> Result<String, PrepareError> {
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| PrepareError::Download(format!("下载 {url} 失败：{error}")))?;
+    let mut response = client.get(url).send().await.map_err(|error| {
+        PrepareError::Download(format!("下载 {url} 失败：{}", error.without_url()))
+    })?;
     if !response.status().is_success() {
         return Err(PrepareError::Download(format!(
             "下载 {url} 返回状态 {}",
@@ -643,18 +969,16 @@ async fn download_text(
         )));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| PrepareError::Download(format!("读取 {url} 失败：{error}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        PrepareError::Download(format!("读取 {url} 失败：{}", error.without_url()))
+    })? {
         if bytes.len().saturating_add(chunk.len()) > limit {
-            return Err(PrepareError::Download("SHA256SUMS 超过大小上限".into()));
+            return Err(PrepareError::Download(format!("{resource} 超过大小上限")));
         }
         bytes.extend_from_slice(&chunk);
     }
     String::from_utf8(bytes)
-        .map_err(|error| PrepareError::Verify(format!("SHA256SUMS 非有效 UTF-8：{error}")))
+        .map_err(|error| PrepareError::Verify(format!("{resource} 非有效 UTF-8：{error}")))
 }
 
 async fn download_file_and_hash(
@@ -662,11 +986,9 @@ async fn download_file_and_hash(
     url: &str,
     dest: &Path,
 ) -> Result<String, PrepareError> {
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| PrepareError::Download(format!("下载 {url} 失败：{error}")))?;
+    let mut response = client.get(url).send().await.map_err(|error| {
+        PrepareError::Download(format!("下载 {url} 失败：{}", error.without_url()))
+    })?;
     if !response.status().is_success() {
         return Err(PrepareError::Download(format!(
             "下载 {url} 返回状态 {}",
@@ -676,11 +998,9 @@ async fn download_file_and_hash(
     let mut file = File::create(dest)
         .map_err(|error| PrepareError::Download(format!("创建下载文件失败：{error}")))?;
     let mut hasher = Sha256::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| PrepareError::Download(format!("读取 {url} 失败：{error}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        PrepareError::Download(format!("读取 {url} 失败：{}", error.without_url()))
+    })? {
         file.write_all(&chunk)
             .map_err(|error| PrepareError::Download(format!("写入下载文件失败：{error}")))?;
         hasher.update(&chunk);
@@ -881,6 +1201,9 @@ pub(crate) enum ApplyOutcome {
 }
 
 pub fn run_update_apply(args: impl IntoIterator<Item = OsString>) -> Result<(), AgentError> {
+    #[cfg(windows)]
+    wait_for_windows_supervisor()?;
+
     let mut version = None;
     let mut new_bin = None;
     let mut target_bin = None;
@@ -1073,13 +1396,17 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-fn cleanup_staging(staging_dir: Option<&Path>) {
-    if let Some(dir) = staging_dir {
+fn cleanup_staging(_staging_dir: Option<&Path>) {
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = _staging_dir {
         let _ = fs::remove_dir_all(dir);
     }
 }
 
 pub fn run_uninstall_apply(args: impl IntoIterator<Item = OsString>) -> Result<(), AgentError> {
+    #[cfg(windows)]
+    wait_for_windows_supervisor()?;
+
     if args.into_iter().next().is_some() {
         return Err("uninstall-apply 不接受额外参数".into());
     }
@@ -1175,4 +1502,4 @@ fn delete_windows_service() -> Result<(), AgentError> {
 
 #[cfg(test)]
 #[path = "lifecycle_tests.rs"]
-mod tests;
+pub(crate) mod tests;

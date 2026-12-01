@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use tokio::sync::Notify;
+use tokio::sync::{oneshot, Notify};
 use tokio_tungstenite::tungstenite::Bytes;
 
 const CAPACITY: usize = 8;
@@ -41,6 +41,7 @@ pub(crate) struct Frame {
     pub bytes: Bytes,
     pub metrics: bool,
     pub uninstall_accepted: bool,
+    pub sent: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -122,6 +123,7 @@ mod tests {
             bytes: vec![value].into(),
             metrics,
             uninstall_accepted: false,
+            sent: None,
         }
     }
 

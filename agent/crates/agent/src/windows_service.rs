@@ -1,7 +1,7 @@
 use std::{ffi::OsString, sync::Arc, time::Duration};
 
 use tokio::sync::watch;
-use tracing_subscriber::{filter::Targets, prelude::*};
+use tracing_subscriber::{filter::dynamic_filter_fn, prelude::*};
 use windows_service::{
     define_windows_service,
     service::{
@@ -86,11 +86,11 @@ fn run_service_body(
     let config = match Config::load(std::iter::empty()) {
         Ok(config) => config,
         Err(error) => {
-            let _ = init_service_logging(writer, false);
+            let _ = init_service_logging(writer, &Config::defaults());
             return Err(error);
         }
     };
-    let _ = init_service_logging(writer, config.debug);
+    let _ = init_service_logging(writer, &config);
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -107,18 +107,14 @@ fn run_service_body(
     Ok(())
 }
 
-fn init_service_logging(writer: RotatingWriter, debug: bool) -> Result<(), AgentError> {
-    let level = if debug {
-        tracing::Level::DEBUG
-    } else {
-        tracing::Level::INFO
-    };
+fn init_service_logging(writer: RotatingWriter, config: &Config) -> Result<(), AgentError> {
+    let filter = config.log_filter();
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_writer(writer)
-                .with_filter(Targets::new().with_target("pikalot_agent", level)),
+                .with_filter(dynamic_filter_fn(move |metadata, _| filter(metadata))),
         )
         .try_init()?;
     Ok(())

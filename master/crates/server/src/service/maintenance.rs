@@ -1,3 +1,4 @@
+use super::ext_traffic;
 use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone, Utc, Weekday};
 use pikalot_core::storage::Database;
 use std::{sync::Arc, time::Duration};
@@ -58,12 +59,8 @@ pub(super) async fn run(database: Arc<Database>, stop: CancellationToken) {
         let job_stop = stop.clone();
         let result = match next.1 {
             Job::Cleanup => {
-                database
-                    .cleanup_p1_until(
-                        || Utc::now().timestamp_millis(),
-                        move || job_stop.is_cancelled(),
-                    )
-                    .await
+                let now = Utc::now().timestamp_millis();
+                cleanup(&database, now, job_stop).await
             }
             Job::Vacuum => database.vacuum_until(move || job_stop.is_cancelled()).await,
         };
@@ -72,6 +69,22 @@ pub(super) async fn run(database: Arc<Database>, stop: CancellationToken) {
         }
         next = next_job(&next.0);
     }
+}
+
+async fn cleanup(
+    database: &Database,
+    now_ms: i64,
+    stop: CancellationToken,
+) -> pikalot_core::storage::Result<()> {
+    let cleanup_stop = stop.clone();
+    database
+        .cleanup_p1_until(|| now_ms, move || cleanup_stop.is_cancelled())
+        .await?;
+    let probe_stop = stop.clone();
+    database
+        .cleanup_probes_until(now_ms, move || probe_stop.is_cancelled())
+        .await?;
+    ext_traffic::cleanup(database, now_ms, &stop).await
 }
 
 #[cfg(test)]

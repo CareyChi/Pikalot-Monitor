@@ -93,7 +93,7 @@ mod tests {
     use pikalot_core::{
         account,
         node::{NodeMetrics, StoredHostInfo},
-        storage::{initialize, migrations, Database, InitOptions, MAIN_DB_FILENAME},
+        storage::{initialize, Database, InitOptions, MAIN_DB_FILENAME},
     };
     use serde_json::Value;
     use std::{
@@ -121,7 +121,7 @@ mod tests {
         let path = dir.path().join(MAIN_DB_FILENAME);
         initialize(
             &path,
-            &[migrations::core()],
+            &crate::service::extensions::migration_groups(),
             InitOptions {
                 panel_port: 8008,
                 agent_address: "agent-secret-endpoint.example.com:9443",
@@ -386,7 +386,10 @@ mod tests {
         assert_eq!(meta["poll_interval_secs"], 3);
         assert_eq!(meta["columns"], serde_json::json!(LIVE_COLUMNS));
         assert_eq!(meta["site"]["resource_history"], false);
-        assert_eq!(meta["extensions"], serde_json::json!([]));
+        assert_eq!(
+            meta["extensions"],
+            serde_json::json!(["traffic", "netcard"])
+        );
         assert_eq!(meta["theme"]["id"], "default");
         assert_eq!(meta["theme"]["assets_base"], Value::Null);
         assert_eq!(meta["nodes"][0]["name"], "public-one");
@@ -621,19 +624,62 @@ mod tests {
         assert_eq!(missing_body, invalid_body);
         assert_eq!(env.store.public_net_cache_len(), 0);
 
-        // 公开节点返回空序列并写入 1 条缓存。
+        let now = env.clock.load(Ordering::SeqCst);
+        let start = now - 86_400_000;
+        let first_bucket = start.div_euclid(30_000) * 30_000;
+        let next_bucket = first_bucket + 30_000;
+        env.db.write(move |tx| {
+            tx.execute_batch(
+                "INSERT INTO services (id, owner_id, name, target, hidden_for_guest, created_at, updated_at)
+                 VALUES (1, 1, '公开', 'https://private-target.example.com', 0, 0, 0),
+                        (2, 1, '隐藏服务', 'https://example.com', 1, 0, 0),
+                        (3, 1, '无数据', 'https://example.com', 0, 0, 0);",
+            )?;
+            tx.execute(
+                "INSERT INTO probe_records VALUES
+                    (1, ?1, 1, 1.009), (1, ?3 - 1, 1, 0), (1, ?3, 1, 12.345),
+                    (1, ?2 - 1, 1, 0),
+                    (1, ?1 - 1, 1, 99), (1, ?2, 1, 99), (1, ?2 + 1, 1, 99),
+                    (1, ?1, 2, 777), (1, ?1, 999, 888), (3, ?1, 3, 33)",
+                (start, now, next_bucket),
+            )?;
+            Ok(())
+        }).await.unwrap();
+
+        // 只返回允许的字段，并对游客和携带凭据的请求返回同一内容。
         let ok = get_resp(&env.app, "/data/v1/node/1/net-1d.json", &[]).await;
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(ok.headers()[header::CACHE_CONTROL], "public, max-age=60");
+        assert!(!ok.headers().contains_key(header::SET_COOKIE));
         let ok_body = to_bytes(ok.into_body(), 1024).await.unwrap();
+        let cookie = format!("{SESSION_COOKIE_NAME}={}", env.admin_token);
+        let credentialed = get_resp(
+            &env.app,
+            "/data/v1/node/1/net-1d.json",
+            &[
+                ("cookie", cookie.as_str()),
+                ("authorization", "Bearer invalid"),
+            ],
+        )
+        .await;
+        assert_eq!(credentialed.status(), StatusCode::OK);
+        assert!(!credentialed.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(
+            ok_body,
+            to_bytes(credentialed.into_body(), 1024).await.unwrap()
+        );
         let parsed: Value = serde_json::from_slice(&ok_body).unwrap();
         assert_eq!(
             parsed,
             serde_json::json!({
                 "v": 1,
                 "node_id": 1,
-                "services": [],
-                "series": []
+                "services": [{"id": 1, "name": "公开"}],
+                "series": [{
+                    "service_id": 1,
+                    "t": [first_bucket, next_bucket, now - 20_000],
+                    "d": [0.5, 12.35, 0.0]
+                }]
             })
         );
         assert_eq!(env.store.public_net_cache_len(), 1);

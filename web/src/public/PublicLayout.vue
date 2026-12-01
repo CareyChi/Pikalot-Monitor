@@ -4,6 +4,7 @@ import { RouterView, useRoute } from 'vue-router'
 import { useSessionStore } from '../shared'
 import { provideThemeContext } from '../theme-sdk/context'
 import PublicHeader from './components/PublicHeader.vue'
+import ThemeErrorPage from './components/ThemeErrorPage.vue'
 import {
   applyDocumentTitle,
   applyFavicon,
@@ -11,6 +12,7 @@ import {
   injectCustomCode,
 } from './siteMeta'
 import { usePublicTheme } from './theme'
+import { createPresenceReporter } from './presence'
 import { createPublicThemeHost, providePublicHost } from './themeHost'
 
 const session = useSessionStore()
@@ -19,6 +21,7 @@ const route = useRoute()
 usePublicTheme()
 
 const host = createPublicThemeHost({ session })
+const presence = createPresenceReporter()
 provideThemeContext(host.themeContext)
 providePublicHost(host)
 
@@ -65,6 +68,19 @@ watch(
 )
 
 watch(
+  () => host.themeStatus.value,
+  (status) => {
+    if (status !== 'ready' && status !== 'fallback') return
+    if (!host.metaReady.value) return
+    void nextTick(() => {
+      if (!unmounted) {
+        host.ensureExtensionsLoaded()
+      }
+    })
+  },
+)
+
+watch(
   () => route.fullPath,
   () => {
     if (!host.metaReady.value) return
@@ -78,6 +94,7 @@ watch(
 
 onMounted(() => {
   applyFavicon()
+  presence.start()
   void session
     .ensureInitialized()
     .catch(() => null)
@@ -90,14 +107,20 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true
+  presence.dispose()
   host.dispose()
 })
 </script>
 
 <template>
-  <div class="pk-theme pk-public-shell">
-    <PublicHeader />
-    <RouterView />
+  <div
+    :class="[{ 'pk-theme': host.themeStatus.value !== 'error' }, 'pk-public-shell']"
+  >
+    <ThemeErrorPage v-if="host.themeStatus.value === 'error'" />
+    <template v-else>
+      <PublicHeader />
+      <RouterView />
+    </template>
   </div>
 </template>
 

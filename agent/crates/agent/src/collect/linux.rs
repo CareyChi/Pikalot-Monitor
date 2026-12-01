@@ -155,10 +155,6 @@ pub(super) fn process_count() -> Option<u64> {
         .ok()
 }
 
-pub(super) fn supports_terminal() -> bool {
-    true
-}
-
 pub(super) fn virtualization() -> Option<String> {
     if let Ok(kind) = fs::read_to_string("/sys/hypervisor/type") {
         let kind = kind.trim();

@@ -9,7 +9,7 @@ use std::{
 
 use sysinfo::{DiskRefreshKind, Disks, System};
 use windows_sys::{
-    core::{s, w, BOOL, PCWSTR},
+    core::{w, BOOL, PCWSTR},
     Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemTimeOfDayInformation},
     Win32::{
         Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
@@ -20,7 +20,6 @@ use windows_sys::{
         Networking::WinSock::{AF_INET, AF_INET6},
         Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW},
         System::{
-            LibraryLoader::{GetModuleHandleW, GetProcAddress},
             ProcessStatus::{
                 K32EnumPageFilesW, K32GetPerformanceInfo, ENUM_PAGE_FILE_INFORMATION,
                 PERFORMANCE_INFORMATION,
@@ -177,14 +176,6 @@ pub(super) fn process_count() -> Option<u64> {
     let ok =
         unsafe { K32GetPerformanceInfo(&mut info, size_of::<PERFORMANCE_INFORMATION>() as u32) };
     (ok != 0).then_some(u64::from(info.ProcessCount))
-}
-
-pub(super) fn supports_terminal() -> bool {
-    // 动态查询，旧版 Windows 上不会因缺少 ConPTY 导出而无法加载。
-    unsafe {
-        let kernel = GetModuleHandleW(w!("kernel32.dll"));
-        !kernel.is_null() && GetProcAddress(kernel, s!("CreatePseudoConsole")).is_some()
-    }
 }
 
 fn wide_value(value: &[u16]) -> &[u16] {

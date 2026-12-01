@@ -950,7 +950,7 @@ parse_releases_json() {
             if (c == "}") {
                 brace--
                 if (bracket == 1 && brace == 0) {
-                    printf "%s\t%s\t%s\t%s\t%s\n", f["tag_name"], f["draft"], f["prerelease"], f["published_at"], f["created_at"]
+                    printf "%s\t%s\t%s\t%s\n", f["tag_name"], f["draft"], f["prerelease"], f["published_at"]
                     expect = ""
                 } else if (bracket == 1 && brace == 1 && expect == "nested") {
                     expect = "comma"
@@ -988,7 +988,7 @@ parse_releases_json() {
                         cur_key = val
                         expect = "colon"
                     } else if (expect == "val") {
-                        if (cur_key == "tag_name" || cur_key == "published_at" || cur_key == "created_at") {
+                        if (cur_key == "tag_name" || cur_key == "published_at") {
                             f[cur_key] = val
                         }
                         expect = "comma"
@@ -1018,7 +1018,7 @@ parse_releases_json() {
                         lit = lit ch
                         i++
                     }
-                    if (cur_key == "draft" || cur_key == "prerelease" || cur_key == "published_at" || cur_key == "created_at") {
+                    if (cur_key == "draft" || cur_key == "prerelease" || cur_key == "published_at") {
                         if (lit != "null") {
                             f[cur_key] = lit
                         }
@@ -1051,9 +1051,9 @@ select_release_version() {
     local best_ver=""
     local best_maj=0 best_min=0 best_pat=0
     local best_time=""
-    local tag draft prerelease published_at created_at
+    local tag draft prerelease published_at
 
-    while IFS=$'\t' read -r tag draft prerelease published_at created_at; do
+    while IFS=$'\t' read -r tag draft prerelease published_at; do
         if [[ -z "$tag" || "$draft" == "true" ]]; then
             continue
         fi
@@ -1076,15 +1076,16 @@ select_release_version() {
             if [[ "$prerelease" != "true" ]]; then
                 continue
             fi
-            if [[ "$tag" =~ ^${component}-v[0-9]+\.[0-9]+\.[0-9]+(\+[0-9a-fA-F]+)?$ ]]; then
-                local ts="${published_at:-$created_at}"
-                if [[ -z "$ts" ]]; then
-                    continue
-                fi
-                if [[ -z "$best_ver" || "$ts" > "$best_time" ]]; then
-                    best_time="$ts"
-                    best_ver="${tag#"$prefix"}"
-                fi
+            if [[ ! "$tag" =~ ^${component}-v([0-9]+)\.([0-9]+)\.([0-9]+)\+[0-9a-fA-F]+$ ]]; then
+                continue
+            fi
+            local dev_maj="${BASH_REMATCH[1]}" dev_min="${BASH_REMATCH[2]}" dev_pat="${BASH_REMATCH[3]}"
+            [[ -n "$published_at" ]] || continue
+            if [[ -z "$best_ver" ]] || compare_semver "$dev_maj" "$dev_min" "$dev_pat" "$best_maj" "$best_min" "$best_pat" ||
+                { [[ "$published_at" > "$best_time" ]] && ! compare_semver "$best_maj" "$best_min" "$best_pat" "$dev_maj" "$dev_min" "$dev_pat"; }; then
+                best_maj="$dev_maj" best_min="$dev_min" best_pat="$dev_pat"
+                best_time="$published_at"
+                best_ver="${tag#"$prefix"}"
             fi
         fi
     done < <(parse_releases_json)
@@ -1095,21 +1096,50 @@ select_release_version() {
     printf '%s' "$best_ver"
 }
 
+is_channel_update() {
+    local current="$1" target="$2"
+    local current_maj current_min current_pat target_maj target_min target_pat
+    IFS=. read -r current_maj current_min current_pat <<< "${current%%+*}"
+    IFS=. read -r target_maj target_min target_pat <<< "${target%%+*}"
+    if compare_semver "$target_maj" "$target_min" "$target_pat" "$current_maj" "$current_min" "$current_pat"; then
+        return 0
+    fi
+    [[ "$current" == *+* && "$target" != "$current" ]] &&
+        ! compare_semver "$current_maj" "$current_min" "$current_pat" "$target_maj" "$target_min" "$target_pat"
+}
+
 resolve_target_version() {
     local component="$1"
     local requested_version="$2"
     local channel="$3"
+    local upgrade="${4:-0}"
+    local current_version="${5:-}"
     if [[ -n "$requested_version" ]]; then
         printf '%s' "$requested_version"
         return 0
     fi
-    local json
-    if ! json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${REPO_API_URL}/releases?per_page=100")"; then
+    local json url="${REPO_API_URL}/releases?per_page=100"
+    if ! json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "$url")"; then
         die "$EXIT_FAIL" "获取 ${component} 发布列表失败"
     fi
+    local page_json="$json" page=1 count
+    while true; do
+        count="$(parse_releases_json <<< "$page_json" | awk 'END { print NR }')" ||
+            die "$EXIT_FAIL" "解析 ${component} 发布列表失败"
+        (( count >= 100 )) || break
+        page=$((page + 1))
+        if ! page_json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "$url&page=$page")"; then
+            die "$EXIT_FAIL" "获取 ${component} 发布列表第 ${page} 页失败"
+        fi
+        json+=$'\n'"$page_json"
+    done
     local ver
     if ! ver="$(select_release_version "$component" "$channel" <<< "$json")"; then
+        if (( upgrade )); then return 0; fi
         die "$EXIT_FAIL" "未在渠道 ${channel} 中找到可用的 ${component} 发布版本"
+    fi
+    if (( upgrade )) && ! is_channel_update "$current_version" "$ver"; then
+        return 0
     fi
     printf '%s' "$ver"
 }
@@ -2016,6 +2046,338 @@ cmd_install_agent() {
     fi
 }
 
+prepare_upgrade_channel() {
+    local config="$1" output="$2" channel="$3" owner="$4"
+    awk -v channel="$channel" '
+        function write_channel() { print "channel = \"" channel "\""; written = 1 }
+        !section && /^[[:space:]]*\[/ {
+            if (!written) write_channel()
+            section = 1
+        }
+        !section && /^[[:space:]]*channel[[:space:]]*=/ {
+            if (!written) write_channel()
+            next
+        }
+        { print }
+        END { if (!written) write_channel() }
+    ' "$config" > "$output" && set_owner_mode "$owner" 0600 "$output"
+}
+
+backup_upgrade_databases() {
+    local destination="$1" data_dir="$2" previous="$3" target="$4"
+    shift 4
+    local database suffix file size available total=0 index=0
+    for database in "$@"; do
+        for suffix in "" -wal -shm; do
+            file="${database}${suffix}"
+            if [[ -f "$file" ]]; then
+                size="$(stat -c '%s' -- "$file")" || return 1
+                total=$((total + size))
+            fi
+        done
+    done
+    available="$(df -B1 --output=avail -- "$data_dir" | awk 'NR == 2 {print $1}')" || return 1
+    if ! validate_uint "$available" || (( available < total )); then
+        err "数据库备份空间不足（需要 ${total} 字节，可用 ${available:-未知} 字节）"
+        return 1
+    fi
+
+    local owner="${MASTER_USER}:${MASTER_USER}"
+    install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$destination" || return 1
+    printf 'previous_version=%s\ntarget_version=%s\n' "$previous" "$target" > "$destination/versions" || return 1
+    for database in "$@"; do
+        index=$((index + 1))
+        printf 'database_%s=%s\n' "$index" "$database" >> "$destination/versions" || return 1
+        install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$destination/$index" || return 1
+        for suffix in "" -wal -shm; do
+            file="${database}${suffix}"
+            if [[ -f "$file" ]]; then
+                cp -- "$file" "$destination/$index/${file##*/}" &&
+                    set_owner_mode "$owner" 0600 "$destination/$index/${file##*/}" || return 1
+            fi
+        done
+    done
+    set_owner_mode "$owner" 0600 "$destination/versions"
+}
+
+restore_upgrade_databases() {
+    local source="$1"
+    shift
+    local database suffix file saved index=0
+    local owner="${MASTER_USER}:${MASTER_USER}"
+    for database in "$@"; do
+        index=$((index + 1))
+        rm -f -- "$database" "$database-wal" "$database-shm" || return 1
+        for suffix in "" -wal -shm; do
+            file="${database}${suffix}"
+            saved="$source/$index/${file##*/}"
+            if [[ -f "$saved" ]]; then
+                cp -- "$saved" "$file" && set_owner_mode "$owner" 0600 "$file" || return 1
+            fi
+        done
+    done
+}
+
+wait_for_master_upgrade_health() {
+    local service="$1" deadline="$2" binary="$3" config="$4"
+    local port="" state http_status remaining
+    while (( SECONDS < deadline )); do
+        remaining=$((deadline - SECONDS))
+        state="$(timeout "$remaining" systemctl show --property=ActiveState --value "$service")" || return 1
+        if [[ "$state" == active ]]; then
+            remaining=$((deadline - SECONDS))
+            (( remaining > 0 )) || return 1
+            if [[ -z "$port" ]]; then
+                port="$(cd / && timeout "$remaining" runuser -u "$MASTER_USER" -- \
+                    "$binary" panel-port --config "$config")" || return 1
+                if ! validate_port "$port"; then
+                    err "新版本程序返回的面板端口无效"
+                    return 1
+                fi
+            fi
+            remaining=$((deadline - SECONDS))
+            (( remaining > 0 )) || return 1
+            (( remaining <= 2 )) || remaining=2
+            if http_status="$(curl --silent --noproxy '*' --max-time "$remaining" -o /dev/null -w '%{http_code}' \
+                "http://127.0.0.1:$port/api/v1/health")" && [[ "$http_status" == 200 ]] &&
+                (( SECONDS < deadline )) && timeout "$((deadline - SECONDS))" systemctl is-active --quiet "$service"; then
+                return 0
+            fi
+        fi
+        (( SECONDS < deadline )) && sleep 1
+    done
+    return 1
+}
+
+agent_upgrade_service_state() {
+    local service="$1" properties
+    properties="$(systemctl show --property=ActiveState,MainPID,NRestarts "$service")" || return 1
+    [[ "$properties" =~ (^|$'\n')ActiveState=active($'\n'|$) ]] || return 1
+    [[ "$properties" =~ (^|$'\n')MainPID=[1-9][0-9]*($'\n'|$) ]] || return 1
+    [[ "$properties" =~ (^|$'\n')NRestarts=[0-9]+($'\n'|$) ]] || return 1
+    printf '%s' "$properties"
+}
+
+wait_for_agent_upgrade_health() {
+    local service="$1" initial current second
+    initial="$(agent_upgrade_service_state "$service")" || return 1
+    for (( second = 0; second < 30; second++ )); do
+        sleep 1 || return 1
+        current="$(agent_upgrade_service_state "$service")" || return 1
+        [[ "$current" == "$initial" ]] || return 1
+    done
+}
+
+finish_upgrade() {
+    local result="$1"
+    trap '' HUP INT TERM
+    local preserve_work=0
+    if [[ -n "$backup_work" && -d "$backup_work/previous" && -d "$backup_work/new" ]]; then
+        if ! mv -T -- "$backup_work/previous" "$backup_dir"; then
+            err "还原原备份目录失败，备份保留在 $backup_work"
+            preserve_work=1
+        fi
+    fi
+    if (( service_stopping )); then
+        local rolled_back=1
+        if [[ -d "$work_dir/old" ]]; then
+            if (( service_starting )) && ! systemctl stop "$service"; then
+                rolled_back=0
+            elif ! rm -rf -- "$bin_dir" || ! mv -T -- "$work_dir/old" "$bin_dir"; then
+                rolled_back=0
+            elif [[ -n "${databases[0]-}" ]] && ! restore_upgrade_databases "$backup_dir" "${databases[@]}"; then
+                rolled_back=0
+            fi
+        fi
+        if (( rolled_back == 0 )); then
+            err "回滚失败。程序工作目录：$work_dir；数据库备份目录：${backup_dir:--}"
+            err "日志：journalctl -u $service -n 50"
+            exit "$EXIT_FAIL"
+        fi
+        if systemctl start "$service"; then
+            err "已恢复并启动 $component v$current_version"
+        else
+            err "已恢复 $component v$current_version，启动旧版本失败"
+        fi
+        err "日志：journalctl -u $service -n 50"
+    fi
+    if (( preserve_work == 0 )); then
+        cleanup
+    fi
+    exit "$result"
+}
+
+cmd_upgrade() {
+    local component="$1" requested_version="$2" channel="$3" channel_explicit="$4"
+    check_linux_os
+    check_root
+    check_commands curl tar sha256sum systemctl flock install
+    if [[ "$component" == master ]]; then
+        check_commands runuser timeout df stat
+    fi
+    local arch service bin_dir bin_name config config_owner
+    arch="$(detect_arch)"
+    service="$(component_service_name "$component")"
+    bin_dir="$(component_bin_dir "$component")"
+    bin_name="pikalot-$component"
+    config="$AGENT_CONFIG"
+    config_owner=root:root
+    if [[ "$component" == master ]]; then
+        config="$MASTER_CONFIG"
+        config_owner="${MASTER_USER}:${MASTER_USER}"
+    fi
+    [[ -d "$OPT_BASE_DIR" ]] || die "$EXIT_FAIL" "$component 未安装"
+    # 锁定安装根目录，替换程序目录时锁仍然有效。
+    exec 9< "$OPT_BASE_DIR" || die "$EXIT_FAIL" "无法打开升级锁"
+    flock -n 9 || die "$EXIT_FAIL" "已有升级正在执行"
+    if [[ ! -x "$bin_dir/$bin_name" ]] || ! systemctl cat "$service.service" >/dev/null 2>&1; then
+        die "$EXIT_FAIL" "$component 未安装或安装不完整"
+    fi
+
+    local existing_channel="" target_version current_version version_output
+    [[ -f "$config" ]] || die "$EXIT_FAIL" "配置文件不存在：$config"
+    if existing_channel="$(read_toml_string_key "$config" channel)" &&
+        (( channel_explicit == 0 )) && [[ "$existing_channel" == stable || "$existing_channel" == dev ]]; then
+        channel="$existing_channel"
+    fi
+    version_output="$("$bin_dir/$bin_name" --version)" || die "$EXIT_FAIL" "无法读取已安装版本"
+    if [[ "$component" == master ]]; then
+        current_version="$(awk '/^主控版本: / { print $2; exit }' <<< "$version_output")"
+    else
+        version_output="${version_output%%$'\n'*}"
+        current_version="${version_output#pikalot-agent }"
+    fi
+    [[ "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9a-fA-F]+)?$ ]] || die "$EXIT_FAIL" "无法读取已安装版本"
+    target_version="$(resolve_target_version "$component" "$requested_version" "$channel" 1 "$current_version")" || exit "$?"
+
+    local staged_config="" config_work
+    if [[ "$existing_channel" != "$channel" ]]; then
+        config_work="$(mktemp -d "${config%/*}/.upgrade-$component.XXXXXX")" ||
+            die "$EXIT_FAIL" "创建临时配置目录失败"
+        TMP_DIRS+=("$config_work")
+        staged_config="$config_work/channel.toml"
+        prepare_upgrade_channel "$config" "$staged_config" "$channel" "$config_owner" ||
+            die "$EXIT_FAIL" "准备渠道配置失败"
+    fi
+    if [[ -z "$target_version" ]]; then
+        if [[ -n "$staged_config" ]]; then
+            mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
+        fi
+        printf '%s 已是最新版本（当前 v%s）。\n' "$component" "$current_version"
+        return "$EXIT_OK"
+    fi
+
+    local work_dir="" backup_work="" backup_dir=""
+    local service_stopping=0 service_starting=0
+    local -a databases=()
+    trap 'finish_upgrade "$?"' EXIT
+    trap 'die "$EXIT_FAIL" "升级中断"' HUP INT TERM
+    work_dir="$(mktemp -d "$OPT_BASE_DIR/.upgrade-$component.XXXXXX")" || die "$EXIT_FAIL" "创建升级目录失败"
+    TMP_DIRS+=("$work_dir")
+    chmod 0755 -- "$work_dir" || die "$EXIT_FAIL" "设置升级目录权限失败"
+    printf '正在下载 %s v%s（渠道：%s）…\n' "$component" "$target_version" "$channel"
+    local binary nexttrace
+    binary="$(download_and_extract_component "$component" "$target_version" "$arch" "$work_dir")" || exit "$?"
+    if ! install -d -o root -g root -m 0755 -- "$work_dir/new" ||
+        ! install -o root -g root -m 0755 -- "$binary" "$work_dir/new/$bin_name"; then
+        die "$EXIT_FAIL" "准备新程序失败"
+    fi
+    if [[ "$component" == master ]]; then
+        nexttrace="$(download_and_verify_nexttrace "$arch" "$work_dir")" || exit "$?"
+        install -o root -g root -m 0755 -- "$nexttrace" "$work_dir/new/nexttrace" ||
+            die "$EXIT_FAIL" "准备 nexttrace 失败"
+    fi
+
+    service_stopping=1
+    systemctl stop "$service" || die "$EXIT_FAIL" "停止 $service 失败"
+    if [[ "$component" == master ]]; then
+        local pending data_dir history_db database
+        pending="$(cd / && run_as_master_user "$work_dir/new/$bin_name" migrate --check --config "$config")" ||
+            die "$EXIT_FAIL" "检查数据库迁移失败"
+        if [[ -n "$pending" ]]; then
+            data_dir="$(read_toml_string_key "$config" data_dir)" || data_dir="$MASTER_DEFAULT_DATA_DIR"
+            history_db="$(read_toml_string_key "$config" history_db_path)" || history_db=""
+            [[ "$data_dir" == /* ]] || data_dir="/$data_dir"
+            if [[ -n "$history_db" && "$history_db" != /* ]]; then
+                history_db="/$history_db"
+            fi
+            while IFS= read -r database; do
+                [[ "$database" == /* ]] || database="/$database"
+                if [[ "$database" != "${data_dir%/}/pikalot.db" && "$database" != "$history_db" ]]; then
+                    die "$EXIT_FAIL" "迁移检查返回了未知数据库：$database"
+                fi
+                databases+=("$database")
+            done <<< "$pending"
+            backup_dir="${data_dir%/}/backup"
+            backup_work="$(mktemp -d "${data_dir%/}/.upgrade-backup.XXXXXX")" ||
+                die "$EXIT_FAIL" "创建临时备份目录失败"
+            TMP_DIRS+=("$backup_work")
+            backup_upgrade_databases "$backup_work/new" "$data_dir" "$current_version" "$target_version" "${databases[@]}" ||
+                die "$EXIT_FAIL" "备份数据库失败"
+            if [[ -d "$backup_dir" ]]; then
+                mv -T -- "$backup_dir" "$backup_work/previous" || die "$EXIT_FAIL" "保留上次备份失败"
+            fi
+            mv -T -- "$backup_work/new" "$backup_dir" || die "$EXIT_FAIL" "保存本次备份失败"
+        fi
+    fi
+
+    if ! mv -T -- "$bin_dir" "$work_dir/old" || ! mv -T -- "$work_dir/new" "$bin_dir"; then
+        die "$EXIT_FAIL" "替换 $component 程序失败"
+    fi
+    if [[ -n "${databases[0]-}" ]] && ! (cd / && run_as_master_user "$bin_dir/$bin_name" migrate --config "$config"); then
+        die "$EXIT_FAIL" "执行数据库迁移失败"
+    fi
+    service_starting=1
+    if [[ "$component" == master ]]; then
+        local deadline=$((SECONDS + 30))
+        timeout 30 systemctl start --no-block "$service" || die "$EXIT_FAIL" "启动新版本失败"
+        wait_for_master_upgrade_health "$service" "$deadline" "$bin_dir/$bin_name" "$config" ||
+            die "$EXIT_FAIL" "主控健康检查失败"
+    else
+        systemctl start "$service" || die "$EXIT_FAIL" "启动新版本失败"
+        wait_for_agent_upgrade_health "$service" || die "$EXIT_FAIL" "节点端在 30 秒观察期内退出"
+    fi
+
+    trap '' HUP INT TERM
+    if [[ -n "$staged_config" ]]; then
+        mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
+    fi
+    service_stopping=0
+    printf '%s 已从 v%s 升级到 v%s。\n' "$component" "$current_version" "$target_version"
+    exit "$EXIT_OK"
+}
+
+parse_and_run_upgrade() {
+    local component="$1" version="" channel=stable channel_explicit=0
+    shift
+    while (( $# > 0 )); do
+        case "$1" in
+            --version)
+                if (( $# < 2 )) || [[ ! "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9a-fA-F]+)?$ ]]; then
+                    die "$EXIT_ARG" "参数 --version 须为 X.Y.Z 或 X.Y.Z+提交哈希"
+                fi
+                version="$2"
+                shift 2
+                ;;
+            --channel)
+                if (( $# < 2 )) || [[ "$2" != stable && "$2" != dev ]]; then
+                    die "$EXIT_ARG" "参数 --channel 须为 stable 或 dev"
+                fi
+                channel="$2"
+                channel_explicit=1
+                shift 2
+                ;;
+            --yes|--non-interactive)
+                shift
+                ;;
+            *)
+                die "$EXIT_ARG" "未知参数: $1"
+                ;;
+        esac
+    done
+    cmd_upgrade "$component" "$version" "$channel" "$channel_explicit"
+}
+
 cmd_uninstall() {
     local component="$1"
     local purge="$2"
@@ -2546,7 +2908,7 @@ run_interactive_menu() {
 
         case "$choice" in
             1)  run_menu_action install_master_interactive || true ;;
-            2)  run_menu_action die "$EXIT_FAIL" "upgrade master 尚未实现" || true ;;
+            2)  run_menu_action parse_and_run_upgrade master || true ;;
             3)  run_menu_action uninstall_interactive master || true ;;
             4)  run_menu_action cmd_service_action start master || true ;;
             5)  run_menu_action cmd_service_action stop master || true ;;
@@ -2555,7 +2917,7 @@ run_interactive_menu() {
             8)  run_menu_action logs_interactive master || true ;;
             9)  run_menu_action config_master_interactive || true ;;
             10) run_menu_action install_agent_interactive || true ;;
-            11) run_menu_action die "$EXIT_FAIL" "upgrade agent 尚未实现" || true ;;
+            11) run_menu_action parse_and_run_upgrade agent || true ;;
             12) run_menu_action uninstall_interactive agent || true ;;
             13) run_menu_action cmd_service_action start agent || true ;;
             14) run_menu_action cmd_service_action stop agent || true ;;
@@ -2630,7 +2992,7 @@ main() {
             parse_and_run_uninstall "$component" "$@"
             ;;
         upgrade)
-            die "$EXIT_FAIL" "${cmd} ${component} 尚未实现"
+            parse_and_run_upgrade "$component" "$@"
             ;;
     esac
 }

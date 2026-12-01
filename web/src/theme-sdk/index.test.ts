@@ -1873,3 +1873,202 @@ describe('H01 验收打回修复：私有数据隔离、解析异常、扩展刷
     expect(signals[0]?.aborted).toBe(true)
   })
 })
+
+describe('节点历史 60 秒缓存与过期清理', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function flushFakeMicrotasks(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(0)
+  }
+
+  function makeHistoryPayload(nodeId: number, serviceName: string, delay: number) {
+    return {
+      v: 1,
+      node_id: nodeId,
+      services: [{ id: 1, name: serviceName }],
+      series: [{ service_id: 1, t: [1000], d: [delay] }],
+    }
+  }
+
+  test('进行中请求复用，且自请求成功起 60 秒内复用缓存、超过 60 秒后重新请求', async () => {
+    vi.useFakeTimers()
+    let callCount = 0
+    const resolvers: Array<(res: Response) => void> = []
+
+    const ctx = createThemeHostContext({
+      mode: 'guest',
+      autoFetch: false,
+      fetcher: (input) => {
+        expect(String(input)).toBe('/data/v1/node/1/net-1d.json')
+        callCount += 1
+        return new Promise<Response>((resolve) => {
+          resolvers.push(resolve)
+        })
+      },
+    })
+
+    // 进行中重复调用：只发一次请求
+    const ref1 = ctx.getNodeHistory(1, '1d')
+    const ref2 = ctx.getNodeHistory(1, '1d')
+    expect(callCount).toBe(1)
+    expect(ref1.value).toEqual({ status: 'loading', data: null })
+    expect(ref2.value).toEqual({ status: 'loading', data: null })
+
+    // 5 秒后首次请求成功（TTL 应从此刻起算 60 秒）
+    await vi.advanceTimersByTimeAsync(5_000)
+    resolvers[0](jsonResponse(makeHistoryPayload(1, '第一版', 12.5)))
+    await flushFakeMicrotasks()
+
+    expect(ref1.value.status).toBe('ready')
+    expect(ref1.value.data?.services[0].name).toBe('第一版')
+    expect(ref2.value.data?.services[0].name).toBe('第一版')
+
+    // 距离成功 59.999 秒内再次调用：直接复用缓存，不发请求
+    await vi.advanceTimersByTimeAsync(59_999)
+    const ref3 = ctx.getNodeHistory(1, '1d')
+    expect(callCount).toBe(1)
+    expect(ref3.value.status).toBe('ready')
+    expect(ref3.value.data?.services[0].name).toBe('第一版')
+
+    // 到达 60 秒到期：已显示的 ref 不被清空或变回 loading，且不自动刷新
+    await vi.advanceTimersByTimeAsync(1)
+    expect(callCount).toBe(1)
+    expect(ref1.value.status).toBe('ready')
+    expect(ref1.value.data?.services[0].name).toBe('第一版')
+
+    // 到期后再次调用：重新发起请求并获取新数据
+    const ref4 = ctx.getNodeHistory(1, '1d')
+    expect(callCount).toBe(2)
+    expect(ref4.value).toEqual({ status: 'loading', data: null })
+    // 旧 ref 在新请求期间仍保留已显示内容
+    expect(ref1.value.status).toBe('ready')
+    expect(ref1.value.data?.services[0].name).toBe('第一版')
+
+    resolvers[1](jsonResponse(makeHistoryPayload(1, '第二版', 25.0)))
+    await flushFakeMicrotasks()
+
+    expect(ref4.value.status).toBe('ready')
+    expect(ref4.value.data?.services[0].name).toBe('第二版')
+  })
+
+  test('失败结果不缓存：下一次调用立即重新请求', async () => {
+    vi.useFakeTimers()
+    let callCount = 0
+
+    const ctx = createThemeHostContext({
+      mode: 'guest',
+      autoFetch: false,
+      fetcher: async () => {
+        callCount += 1
+        if (callCount === 1) {
+          return jsonResponse({}, 500)
+        }
+        return jsonResponse(makeHistoryPayload(2, '恢复后', 18.2))
+      },
+    })
+
+    const ref1 = ctx.getNodeHistory(2, '1d')
+    await flushFakeMicrotasks()
+    expect(callCount).toBe(1)
+    expect(ref1.value).toEqual({ status: 'error', data: null })
+
+    // 立即再次调用（未过 60 秒）：重新请求并成功
+    const ref2 = ctx.getNodeHistory(2, '1d')
+    await flushFakeMicrotasks()
+    expect(callCount).toBe(2)
+    expect(ref2.value.status).toBe('ready')
+    expect(ref2.value.data?.services[0].name).toBe('恢复后')
+  })
+
+  test('过期后退出登录：仍被持有的历史 ref 不得保留登录态数据，且游客非 1d 返回 error', async () => {
+    vi.useFakeTimers()
+    const urls: string[] = []
+
+    const ctx = createThemeHostContext({
+      mode: 'auth',
+      autoFetch: false,
+      fetcher: async (input) => {
+        const url = String(input)
+        urls.push(url)
+        if (url === '/api/v1/nodes/3/net?range=1d') {
+          return jsonResponse({ data: makeHistoryPayload(3, '登录态 1d', 10.1) })
+        }
+        if (url === '/api/v1/nodes/3/net?range=7d') {
+          return jsonResponse({ data: makeHistoryPayload(3, '登录态 7d', 20.2) })
+        }
+        if (url === '/data/v1/node/3/net-1d.json') {
+          return jsonResponse(makeHistoryPayload(3, '公开 1d', 30.3))
+        }
+        return jsonResponse({}, 404)
+      },
+    })
+
+    const ref1d = ctx.getNodeHistory(3, '1d')
+    const ref7d = ctx.getNodeHistory(3, '7d')
+    await flushFakeMicrotasks()
+
+    expect(ref1d.value.status).toBe('ready')
+    expect(ref1d.value.data?.services[0].name).toBe('登录态 1d')
+    expect(ref7d.value.status).toBe('ready')
+    expect(ref7d.value.data?.services[0].name).toBe('登录态 7d')
+
+    // 超过 60 秒后缓存条目已过期释放，但组件仍持有 ref1d 与 ref7d
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(ref1d.value.status).toBe('ready')
+    expect(ref7d.value.status).toBe('ready')
+
+    // 退出登录：仍被持有的 ref 不得保留任何登录态数据
+    urls.length = 0
+    ctx.setMode('guest')
+    expect(ref7d.value).toEqual({ status: 'error', data: null })
+    expect(ref1d.value).toEqual({ status: 'loading', data: null })
+
+    await flushFakeMicrotasks()
+    expect(urls).toEqual(['/data/v1/node/3/net-1d.json'])
+    expect(ref1d.value.status).toBe('ready')
+    expect(ref1d.value.data?.services[0].name).toBe('公开 1d')
+    expect(ref7d.value).toEqual({ status: 'error', data: null })
+  })
+
+  test('过期后重新请求与模式切换时，较早的晚到响应不得覆盖较新结果', async () => {
+    vi.useFakeTimers()
+    const resolvers: Array<(res: Response) => void> = []
+
+    const ctx = createThemeHostContext({
+      mode: 'guest',
+      autoFetch: false,
+      fetcher: () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    })
+
+    // 首次请求成功并过 60 秒过期
+    const refFirst = ctx.getNodeHistory(4, '1d')
+    resolvers[0](jsonResponse(makeHistoryPayload(4, '初始数据', 5.0)))
+    await flushFakeMicrotasks()
+    expect(refFirst.value.data?.services[0].name).toBe('初始数据')
+
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    // 过期后重新请求 R2（挂起），随后切换模式触发 R3 并先返回
+    const refSecond = ctx.getNodeHistory(4, '1d')
+    expect(resolvers).toHaveLength(2)
+
+    ctx.setMode('auth')
+    expect(resolvers).toHaveLength(4) // refFirst 与 refSecond 均重取
+
+    resolvers[3](jsonResponse({ data: makeHistoryPayload(4, '较新结果', 9.9) }))
+    await flushFakeMicrotasks()
+    expect(refSecond.value.status).toBe('ready')
+    expect(refSecond.value.data?.services[0].name).toBe('较新结果')
+
+    // R2 晚到，不得覆盖较新结果
+    resolvers[1](jsonResponse(makeHistoryPayload(4, '迟到旧结果', 99.9)))
+    await flushFakeMicrotasks()
+    expect(refSecond.value.status).toBe('ready')
+    expect(refSecond.value.data?.services[0].name).toBe('较新结果')
+  })
+})

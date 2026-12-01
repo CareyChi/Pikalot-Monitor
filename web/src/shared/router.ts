@@ -10,7 +10,7 @@ import { publicRoutes } from '../public/routes'
 import type { SessionStore } from './session'
 
 export type RouteArea = 'public' | 'admin'
-export type RouteAccess = 'guest' | 'authenticated' | 'admin'
+export type RouteAccess = 'guest' | 'authenticated'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -21,7 +21,7 @@ declare module 'vue-router' {
 
 export interface CreateAppRouterOptions {
   history?: RouterHistory
-  getSession: () => Pick<SessionStore, 'ensureInitialized' | 'isAuthenticated' | 'isAdmin'>
+  getSession: () => Pick<SessionStore, 'ensureInitialized' | 'isAuthenticated'>
 }
 
 /** 校验登录回跳地址，只允许站内相对路径 */
@@ -61,10 +61,6 @@ export function createAppRouter(options: CreateAppRouterOptions): Router {
         name: 'login',
         query: { redirect: to.fullPath },
       }
-    }
-
-    if (access === 'admin' && !session.isAdmin) {
-      return { name: 'admin-servers' }
     }
 
     return true

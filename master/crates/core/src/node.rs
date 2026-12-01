@@ -701,6 +701,25 @@ pub async fn load_upgrade_targets(
         .await
 }
 
+/// 节点确认保存配置后，按主键更新主控使用的两个禁用项。
+pub async fn update_config_disable_flags(
+    database: &Database,
+    node_id: i64,
+    force_update_disabled: bool,
+    remote_uninstall_disabled: bool,
+) -> Result<()> {
+    database
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE nodes SET force_update_disabled = ?2, remote_uninstall_disabled = ?3
+                 WHERE id = ?1",
+                params![node_id, force_update_disabled, remote_uninstall_disabled],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
 /// 发起新的实际 `UpdateAgent` 下发时清空该节点的 `update_error`（按主键更新）。
 pub async fn clear_update_error(database: &Database, node_id: i64) -> Result<()> {
     database
@@ -991,6 +1010,52 @@ mod tests {
         assert!(parts.next().is_none());
         assert!(ADJECTIVES.contains(&first));
         assert!(NOUNS.contains(&second));
+    }
+
+    #[tokio::test]
+    async fn config_disable_flags_update_only_the_target_columns() {
+        let (_dir, db, _) = setup_db().await;
+        let previous_error = r#"{"code":"UPSTREAM_FAILED","detail":"原错误"}"#;
+        db.write(move |tx| {
+            tx.execute(
+                "INSERT INTO nodes (id, uuid, owner_id, name, force_update_disabled, update_error)
+                 VALUES (1, '550e8400-e29b-41d4-a716-446655440001', 1, '节点一', 1, ?1),
+                        (2, '550e8400-e29b-41d4-a716-446655440002', 1, '节点二', 1, NULL)",
+                [previous_error],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        update_config_disable_flags(&db, 1, false, true)
+            .await
+            .unwrap();
+        let rows = db
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT force_update_disabled, remote_uninstall_disabled, update_error
+                     FROM nodes WHERE id IN (1, 2) ORDER BY id",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, bool>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (false, true, Some(previous_error.into())),
+                (true, false, None)
+            ]
+        );
     }
 
     #[tokio::test]

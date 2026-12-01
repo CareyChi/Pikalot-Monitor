@@ -2,8 +2,9 @@ use crate::{
     node::StoredHostInfo,
     storage::{Database, Result},
 };
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use serde::Deserialize;
+use std::collections::{hash_map::Entry, HashMap};
 
 /// 公开站点设置（仅含 API02 允许公开的字段）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,26 +89,6 @@ pub struct AuthNodeRecord {
 pub struct AuthSnapshotSource {
     pub site: AuthSiteSettings,
     pub nodes: Vec<AuthNodeRecord>,
-}
-
-/// 认证用户的节点可见范围。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuthNodeScope {
-    /// 管理员：全部节点。
-    All,
-    /// 成员：游客可见节点加上本人名下节点。
-    GuestAndOwner(i64),
-}
-
-/// 认证用户对单个节点网络历史的访问权限。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeNetAccess {
-    /// 管理员或节点归属者：可读 `1d`/`7d`/`30d` 及隐藏监测服务。
-    OwnerOrAdmin,
-    /// 成员访问他人的游客可见节点：仅可读 `1d` 且不含隐藏监测服务。
-    GuestVisible,
-    /// 节点不存在或对该用户不可见。
-    NotFound,
 }
 
 #[derive(Deserialize)]
@@ -262,11 +243,8 @@ pub async fn is_public_node(database: &Database, node_id: i64) -> Result<bool> {
         .await
 }
 
-/// 读取认证接口所需的站点设置与指定角色范围内的节点资料。
-pub async fn load_auth_snapshot_source(
-    database: &Database,
-    scope: AuthNodeScope,
-) -> Result<AuthSnapshotSource> {
+/// 读取认证接口所需的站点设置与全部节点资料。
+pub async fn load_auth_snapshot_source(database: &Database) -> Result<AuthSnapshotSource> {
     database
         .read(move |connection| {
             let site = AuthSiteSettings {
@@ -276,62 +254,105 @@ pub async fn load_auth_snapshot_source(
                 dashboard_custom_code: read_setting_string(connection, "dashboard_custom_code")?,
                 theme_fallback_enabled: read_setting_bool(connection, "theme_fallback_enabled")?,
             };
-            let nodes = match scope {
-                AuthNodeScope::All => {
-                    let mut stmt = connection.prepare(
-                        "SELECT n.id, n.name, n.weight, n.region_manual, g.region, n.host_info, n.public_note, n.agent_version
-                         FROM nodes n
-                         LEFT JOIN node_geo g ON g.node_id = n.id
-                         ORDER BY n.weight DESC, n.id ASC",
-                    )?;
-                    let rows = stmt
-                        .query_map([], read_auth_node_row)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    rows
-                }
-                AuthNodeScope::GuestAndOwner(user_id) => {
-                    let mut stmt = connection.prepare(
-                        "SELECT n.id, n.name, n.weight, n.region_manual, g.region, n.host_info, n.public_note, n.agent_version
-                         FROM nodes n
-                         LEFT JOIN node_geo g ON g.node_id = n.id
-                         WHERE n.hidden_for_guest = 0 OR n.owner_id = ?1
-                         ORDER BY n.weight DESC, n.id ASC",
-                    )?;
-                    let rows = stmt
-                        .query_map([user_id], read_auth_node_row)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    rows
-                }
-            };
+            let mut stmt = connection.prepare(
+                "SELECT n.id, n.name, n.weight, n.region_manual, g.region, n.host_info, n.public_note, n.agent_version
+                 FROM nodes n
+                 LEFT JOIN node_geo g ON g.node_id = n.id
+                 ORDER BY n.weight DESC, n.id ASC",
+            )?;
+            let nodes = stmt
+                .query_map([], read_auth_node_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(AuthSnapshotSource { site, nodes })
         })
         .await
 }
 
-/// 按主键检查认证用户对节点网络历史的访问权限。
-pub async fn check_auth_node_access(
-    database: &Database,
-    node_id: i64,
-    user_id: i64,
-    is_admin: bool,
-) -> Result<NodeNetAccess> {
+/// 按主键检查认证接口请求的节点是否存在。
+pub async fn auth_node_exists(database: &Database, node_id: i64) -> Result<bool> {
     database
         .read(move |connection| {
-            let row: Option<(i64, bool)> = connection
-                .query_row(
-                    "SELECT owner_id, hidden_for_guest FROM nodes WHERE id = ?1",
-                    params![node_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            Ok(match row {
-                None => NodeNetAccess::NotFound,
-                Some((owner_id, _)) if is_admin || owner_id == user_id => {
-                    NodeNetAccess::OwnerOrAdmin
+            Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?1)",
+                [node_id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+}
+
+// 固定连接顺序，先按节点与时间读取主键范围，再查当前服务。
+const PROBE_HISTORY: &str = "SELECT p.service_id, p.ts, p.latency_ms, s.name, s.weight
+    FROM probe_records p CROSS JOIN services s ON s.id = p.service_id
+    WHERE p.node_id = ?1 AND p.ts >= ?2 AND p.ts < ?3
+      AND (?4 OR s.hidden_for_guest = 0)
+    ORDER BY p.ts, p.service_id";
+
+pub struct ProbeHistorySeries {
+    pub service_id: i64,
+    pub name: String,
+    pub timestamps: Vec<i64>,
+    pub delays: Vec<f64>,
+}
+
+/// 对 UTC 毫秒区间 [start_ms, end_ms) 内的记录分段取均值，按服务权重降序、ID 升序。
+pub async fn load_probe_history(
+    database: &Database,
+    node_id: i64,
+    start_ms: i64,
+    end_ms: i64,
+    bucket_ms: i64,
+    include_hidden_services: bool,
+) -> Result<Vec<ProbeHistorySeries>> {
+    database
+        .read(move |connection| {
+            let mut statement = connection.prepare(PROBE_HISTORY)?;
+            let mut rows =
+                statement.query(params![node_id, start_ms, end_ms, include_hidden_services])?;
+            let mut by_service = HashMap::new();
+            while let Some(row) = rows.next()? {
+                let service_id = row.get(0)?;
+                let (_, series, count) = match by_service.entry(service_id) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert((
+                        row.get::<_, i64>(4)?,
+                        ProbeHistorySeries {
+                            service_id,
+                            name: row.get(3)?,
+                            timestamps: Vec::new(),
+                            delays: Vec::new(),
+                        },
+                        0_u64,
+                    )),
+                };
+                let ts: i64 = row.get(1)?;
+                let bucket = ts.div_euclid(bucket_ms) * bucket_ms;
+                let delay: f64 = row.get(2)?;
+                if series.timestamps.last() == Some(&bucket) {
+                    *series.delays.last_mut().unwrap() += delay;
+                    *count += 1;
+                } else {
+                    if let Some(sum) = series.delays.last_mut() {
+                        *sum /= *count as f64;
+                    }
+                    series.timestamps.push(bucket);
+                    series.delays.push(delay);
+                    *count = 1;
                 }
-                Some((_, false)) => NodeNetAccess::GuestVisible,
-                Some((_, true)) => NodeNetAccess::NotFound,
-            })
+            }
+            let mut ordered: Vec<_> = by_service.into_values().collect();
+            ordered.sort_unstable_by(|(a_weight, a, _), (b_weight, b, _)| {
+                b_weight.cmp(a_weight).then(a.service_id.cmp(&b.service_id))
+            });
+            Ok(ordered
+                .into_iter()
+                .map(|(_, mut series, count)| {
+                    *series.delays.last_mut().unwrap() /= count as f64;
+                    series.timestamps.shrink_to_fit();
+                    series.delays.shrink_to_fit();
+                    series
+                })
+                .collect())
         })
         .await
 }
@@ -340,6 +361,85 @@ pub async fn check_auth_node_access(
 mod tests {
     use super::*;
     use crate::storage::{initialize, migrations, InitOptions, MAIN_DB_FILENAME};
+
+    #[tokio::test]
+    async fn probe_history_uses_node_and_time_bounds_on_primary_key() {
+        let (_dir, db) = setup_db().await;
+        db.read(|connection| {
+            let mut statement =
+                connection.prepare(&format!("EXPLAIN QUERY PLAN {PROBE_HISTORY}"))?;
+            for include_hidden in [false, true] {
+                let plan: Vec<String> = statement
+                    .query_map(params![1, 0, 1000, include_hidden], |row| row.get(3))?
+                    .collect::<rusqlite::Result<_>>()?;
+                assert!(
+                    plan.iter().any(|step| step
+                        .contains("SEARCH p USING PRIMARY KEY (node_id=? AND ts>? AND ts<?)")),
+                    "{plan:?}"
+                );
+                assert!(
+                    plan.iter()
+                        .any(|step| step.contains("SEARCH s USING INTEGER PRIMARY KEY")),
+                    "{plan:?}"
+                );
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|step| step.contains("SCAN") || step.contains("TEMP B-TREE")),
+                    "{plan:?}"
+                );
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_history_averages_visible_services_without_changing_records() {
+        let (_dir, db) = setup_db().await;
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO services (id, owner_id, name, target, created_at, updated_at)
+                 VALUES (1, 1, '甲', 'https://example.com', 0, 0),
+                        (2, 1, '乙', 'https://example.com', 0, 0);
+                 INSERT INTO probe_records VALUES
+                    (1, -3, 1, 100), (1, -2, 1, 0), (1, -1, 1, 1.009),
+                    (1, -1, 2, 7), (1, 0, 1, 15), (1, 60000, 1, 25), (1, 60001, 1, 100);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        type ProbeRecord = (i64, i64, i64, f64);
+        async fn records(db: &Database) -> Vec<ProbeRecord> {
+            db.read(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT node_id, ts, service_id, latency_ms
+                     FROM probe_records WHERE node_id = 1 ORDER BY ts, service_id",
+                )?;
+                let rows = statement.query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap()
+        }
+
+        let before = records(&db).await;
+        let result = load_probe_history(&db, 1, -2, 60_001, 30_000, false)
+            .await
+            .unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].service_id, 1);
+        assert_eq!(result[0].timestamps, [-30_000, 0, 60_000]);
+        assert_eq!(result[0].delays, [0.5045, 15.0, 25.0]);
+        assert_eq!(result[1].service_id, 2);
+        assert_eq!(result[1].timestamps, [-30_000]);
+        assert_eq!(result[1].delays, [7.0]);
+        assert_eq!(records(&db).await, before);
+    }
 
     async fn setup_db() -> (tempfile::TempDir, Database) {
         let dir = tempfile::tempdir().unwrap();
@@ -410,9 +510,7 @@ mod tests {
         assert!(!is_public_node(&db, 2).await.unwrap());
         assert!(!is_public_node(&db, 999).await.unwrap());
 
-        let admin = load_auth_snapshot_source(&db, AuthNodeScope::All)
-            .await
-            .unwrap();
+        let admin = load_auth_snapshot_source(&db).await.unwrap();
         assert_eq!(
             admin.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
             vec![2, 1, 3]
@@ -424,33 +522,8 @@ mod tests {
         assert_eq!(admin.nodes[1].agent_version.as_deref(), Some("1.2.3"));
         assert_eq!(admin.nodes[2].region.as_deref(), Some("US"));
 
-        let member = load_auth_snapshot_source(&db, AuthNodeScope::GuestAndOwner(2))
-            .await
-            .unwrap();
-        assert_eq!(
-            member.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
-            vec![1, 3]
-        );
-
-        assert_eq!(
-            check_auth_node_access(&db, 2, 1, true).await.unwrap(),
-            NodeNetAccess::OwnerOrAdmin
-        );
-        assert_eq!(
-            check_auth_node_access(&db, 2, 2, false).await.unwrap(),
-            NodeNetAccess::NotFound
-        );
-        assert_eq!(
-            check_auth_node_access(&db, 1, 2, false).await.unwrap(),
-            NodeNetAccess::GuestVisible
-        );
-        assert_eq!(
-            check_auth_node_access(&db, 3, 2, false).await.unwrap(),
-            NodeNetAccess::OwnerOrAdmin
-        );
-        assert_eq!(
-            check_auth_node_access(&db, 999, 1, true).await.unwrap(),
-            NodeNetAccess::NotFound
-        );
+        assert!(auth_node_exists(&db, 2).await.unwrap());
+        assert!(auth_node_exists(&db, 3).await.unwrap());
+        assert!(!auth_node_exists(&db, 999).await.unwrap());
     }
 }

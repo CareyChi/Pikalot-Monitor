@@ -98,6 +98,63 @@ export interface InstallCommandResponse {
   command: string
 }
 
+export const NODE_CONFIG_BOOLEAN_KEYS = [
+  'disable_auto_update',
+  'disable_command_execute',
+  'disable_force_update',
+  'disable_nat',
+  'disable_probe',
+  'disable_remote_uninstall',
+  'temperature',
+  'skip_connection_count',
+  'skip_process_count',
+  'debug',
+] as const
+
+export type NodeConfigBooleanKey = (typeof NODE_CONFIG_BOOLEAN_KEYS)[number]
+
+/** API27 / API28 节点配置 */
+export interface NodeConfig {
+  report_interval_secs: number
+  ip_report_period_secs: number
+  disk_allowlist: string[]
+  nic_allowlist: Record<string, boolean>
+  disable_auto_update: boolean
+  disable_command_execute: boolean
+  disable_force_update: boolean
+  disable_nat: boolean
+  disable_probe: boolean
+  disable_remote_uninstall: boolean
+  temperature: boolean
+  skip_connection_count: boolean
+  skip_process_count: boolean
+  debug: boolean
+}
+
+/** API29 批量修改节点配置请求体 */
+export interface BatchNodeConfigPayload {
+  ids: number[]
+  config: Partial<NodeConfig>
+}
+
+/** API30 强制升级请求体 */
+export interface ForceUpdateServersPayload {
+  ids: number[]
+}
+
+/** API29 / API30 逐节点结果项（docs/api.md §1.6） */
+export interface BatchNodeOperationResult {
+  id: number
+  ok: boolean
+  code?: string
+  detail?: string
+}
+
+/** API29 / API30 逐节点结果响应 */
+export interface BatchNodeOperationResponse {
+  results: BatchNodeOperationResult[]
+}
+
 /** API19 认证实时快照响应（解包 data 后） */
 export interface LiveSnapshotResponse {
   v: number
@@ -370,6 +427,83 @@ export function parseDdnsDomainOverride(
   return { ok: true, value: result }
 }
 
+/** 解析节点上报间隔（1–4 的整数） */
+export function parseReportIntervalSecs(
+  input: string,
+): { ok: true; value: number } | { ok: false } {
+  const trimmed = input.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false }
+  }
+  const num = Number(trimmed)
+  if (!Number.isSafeInteger(num) || num < 1 || num > 4) {
+    return { ok: false }
+  }
+  return { ok: true, value: num }
+}
+
+/** 解析节点 IP 上报周期（不小于 30 的整数） */
+export function parseIpReportPeriodSecs(
+  input: string,
+): { ok: true; value: number } | { ok: false } {
+  const trimmed = input.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false }
+  }
+  const num = Number(trimmed)
+  if (!Number.isSafeInteger(num) || num < 30) {
+    return { ok: false }
+  }
+  return { ok: true, value: num }
+}
+
+/** 解析磁盘分区白名单 JSON（挂载点字符串数组） */
+export function parseDiskAllowlist(
+  input: string,
+): { ok: true; value: string[] } | { ok: false } {
+  const trimmed = input.trim()
+  if (!trimmed) {
+    return { ok: false }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return { ok: false }
+  }
+  if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === 'string')) {
+    return { ok: false }
+  }
+  return { ok: true, value: parsed }
+}
+
+/** 解析网卡白名单 JSON（网卡名到布尔值的对象） */
+export function parseNicAllowlist(
+  input: string,
+): { ok: true; value: Record<string, boolean> } | { ok: false } {
+  const trimmed = input.trim()
+  if (!trimmed) {
+    return { ok: false }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return { ok: false }
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false }
+  }
+  const result: Record<string, boolean> = {}
+  for (const [key, val] of Object.entries(parsed)) {
+    if (typeof val !== 'boolean') {
+      return { ok: false }
+    }
+    result[key] = val
+  }
+  return { ok: true, value: result }
+}
+
 /** 复制文本到剪贴板（不写日志、不写入浏览器存储） */
 export async function copyTextToClipboard(
   text: string,
@@ -430,6 +564,36 @@ export async function fetchInstallCommand(
 ): Promise<string> {
   const res = await http.get<InstallCommandResponse>(`/api/v1/install-command?os=${os}`)
   return res.command
+}
+
+export async function fetchServerConfig(
+  http: Pick<HttpClient, 'get'>,
+  id: number,
+  signal?: AbortSignal,
+): Promise<NodeConfig> {
+  return http.get<NodeConfig>(`/api/v1/servers/${id}/config`, signal ? { signal } : undefined)
+}
+
+export async function updateServerConfig(
+  http: Pick<HttpClient, 'put'>,
+  id: number,
+  payload: NodeConfig,
+): Promise<void> {
+  await http.put<void>(`/api/v1/servers/${id}/config`, payload)
+}
+
+export async function batchUpdateServerConfig(
+  http: Pick<HttpClient, 'post'>,
+  payload: BatchNodeConfigPayload,
+): Promise<BatchNodeOperationResponse> {
+  return http.post<BatchNodeOperationResponse>('/api/v1/servers/batch-config', payload)
+}
+
+export async function batchForceUpdateServers(
+  http: Pick<HttpClient, 'post'>,
+  payload: ForceUpdateServersPayload,
+): Promise<BatchNodeOperationResponse> {
+  return http.post<BatchNodeOperationResponse>('/api/v1/servers/force-update', payload)
 }
 
 export async function fetchLiveSnapshot(

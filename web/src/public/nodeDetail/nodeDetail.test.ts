@@ -17,7 +17,12 @@ import { i18n, setLocale } from '../../i18n'
 import type { NodeView } from '../../theme-sdk'
 import type { SessionMode } from '../../theme-sdk/parse'
 import NodeDetailPage from '../pages/NodeDetailPage.vue'
-import { providePublicHost, type PublicThemeHost, type ResolvedThemeSlots } from '../themeHost'
+import {
+  providePublicHost,
+  type PublicThemeHost,
+  type PublicThemeStatus,
+  type ResolvedThemeSlots,
+} from '../themeHost'
 import {
   formatAxisRate,
   formatBinaryBytes,
@@ -112,6 +117,7 @@ function createMockHost(initial: {
   const metaReady = ref<boolean>(initial.metaReady ?? true)
   const siteName = ref<string | null>(initial.siteName === undefined ? 'Demo Monitor' : initial.siteName)
   const nodes = ref<NodeView[]>(initial.nodes ?? [])
+  const themeStatus = ref<PublicThemeStatus>('ready')
   const detailExtraSpy = vi.fn()
 
   const DetailExtraStub = defineComponent({
@@ -153,6 +159,7 @@ function createMockHost(initial: {
     site,
     nodes,
     slots,
+    themeStatus,
   } as unknown as PublicThemeHost
 
   return { host, mode, metaReady, siteName, nodes, detailExtraSpy }
@@ -396,7 +403,7 @@ describe('实时数据累积与身份/节点切换清空', () => {
 })
 
 describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', () => {
-  test('游客与登录视图展示对应字段，不展示公开备注/计费/套餐与页签，并在图表后挂载 DetailExtra', async () => {
+  test('游客与登录视图展示对应字段与详情/网络页签，不展示公开备注/计费/套餐，并在图表后挂载 DetailExtra', async () => {
     const guestNode = createFakeNode({
       id: 1,
       name: 'Example Alpha',
@@ -407,7 +414,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     })
     const mock = createMockHost({ mode: 'guest', metaReady: true, nodes: [guestNode] })
     const router = createTestRouter()
-    await router.push('/node/1?tab=network')
+    await router.push('/node/1')
     await router.isReady()
 
     const Root = defineComponent({
@@ -427,9 +434,8 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     expect(html).not.toContain('版本')
     expect(html).toContain('debian')
     expect(html).not.toContain('DemoTag')
-    expect(html).not.toContain('1天')
-    expect(html).not.toContain('7天')
-    expect(html).not.toContain('30天')
+    expect(html).toContain('详情')
+    expect(html).toContain('网络')
     expect(html).toContain('test-detail-extra-slot')
     expect(html).toContain('extra:1:Example Alpha')
     expect(mock.detailExtraSpy).toHaveBeenCalledWith(guestNode)

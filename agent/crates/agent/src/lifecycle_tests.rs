@@ -7,6 +7,67 @@ use std::{
     time::Duration,
 };
 
+#[cfg(windows)]
+#[test]
+fn windows_supervisor_test_helper() {
+    if let Some(stage) = std::env::var_os("PIKALOT_LIFECYCLE_STAGE") {
+        if super::wait_for_windows_supervisor().is_ok() {
+            let marker = std::path::PathBuf::from(stage).with_extension("applied");
+            std::fs::write(marker, b"applied").unwrap();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_supervisor_cleans_after_commit_and_cancel() {
+    use std::io::{BufRead, BufReader};
+
+    for commit in [true, false] {
+        let stage = tempfile::Builder::new()
+            .prefix("pikalot-lifecycle-test-")
+            .tempdir()
+            .unwrap();
+        let marker = stage.path().with_extension("applied");
+        std::fs::create_dir(stage.path().join("extracted")).unwrap();
+        std::fs::write(stage.path().join("extracted/asset"), b"asset").unwrap();
+        let args = [
+            "--exact".into(),
+            "lifecycle::tests::windows_supervisor_test_helper".into(),
+        ];
+        let mut supervisor = super::start_windows_supervisor("test", &stage, &args).unwrap();
+        if commit {
+            super::confirm_windows_supervisor(&mut supervisor).unwrap();
+        } else {
+            let mut output = BufReader::new(supervisor.stdout.take().unwrap());
+            let mut confirmation = String::new();
+            output.read_line(&mut confirmation).unwrap();
+            assert_eq!(confirmation.trim_end(), "started");
+            assert!(stage.path().join("pikalot-agent-test.exe").is_file());
+            assert!(!marker.exists());
+            drop(supervisor.stdin.take());
+        }
+        assert!(supervisor.wait().unwrap().success());
+        let applied = marker.exists();
+        if applied {
+            std::fs::remove_file(marker).unwrap();
+        }
+        assert_eq!(applied, commit);
+        assert!(!stage.path().exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_supervisor_rejects_staging_outside_temp_root() {
+    let parent = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir_in(parent.path()).unwrap();
+    let error = super::start_windows_supervisor("test", &stage, &[]).unwrap_err();
+    assert!(error.to_string().contains("暂存目录不在系统临时目录下"));
+    assert!(stage.path().is_dir());
+    assert!(!stage.path().join("pikalot-agent-test.exe").exists());
+}
+
 use futures_util::{SinkExt, StreamExt};
 use pikalot_protocol::{
     envelope::Payload, Envelope, Uninstall, UninstallStatus, UpdateAgent, UpdateResult,
@@ -27,19 +88,31 @@ use crate::{control::run_with_shutdown, Agent, Config};
 const TEST_UUID: &str = "12345678-1234-4123-8123-123456789abc";
 
 #[allow(dead_code)]
-struct UpdateCall {
-    version: String,
+pub(crate) struct UpdateCall {
+    pub(crate) version: String,
     new_bin: PathBuf,
     target_bin: PathBuf,
     result_file: PathBuf,
-    staging_dir: PathBuf,
+    pub(crate) staging_dir: PathBuf,
 }
 
 #[derive(Default)]
-struct MockLauncher {
-    updates: Mutex<Vec<UpdateCall>>,
+pub(crate) struct MockLauncher {
+    pub(crate) updates: Mutex<Vec<UpdateCall>>,
+    finished_updates: Arc<AtomicUsize>,
     uninstall_count: AtomicUsize,
     fail_uninstall: bool,
+}
+
+struct MockUpdateProcess {
+    finished_updates: Arc<AtomicUsize>,
+    sequence: usize,
+}
+
+impl UpdateProcess for MockUpdateProcess {
+    fn has_exited(&mut self) -> Result<bool, AgentError> {
+        Ok(self.finished_updates.load(Ordering::SeqCst) >= self.sequence)
+    }
 }
 
 impl ProcessLauncher for MockLauncher {
@@ -49,16 +122,20 @@ impl ProcessLauncher for MockLauncher {
         new_bin: &Path,
         target_bin: &Path,
         result_file: &Path,
-        staging_dir: &Path,
-    ) -> Result<(), AgentError> {
-        self.updates.lock().unwrap().push(UpdateCall {
+        staging_dir: &tempfile::TempDir,
+    ) -> Result<Box<dyn UpdateProcess>, AgentError> {
+        let mut updates = self.updates.lock().unwrap();
+        updates.push(UpdateCall {
             version: version.to_owned(),
             new_bin: new_bin.to_path_buf(),
             target_bin: target_bin.to_path_buf(),
             result_file: result_file.to_path_buf(),
-            staging_dir: staging_dir.to_path_buf(),
+            staging_dir: staging_dir.path().to_path_buf(),
         });
-        Ok(())
+        Ok(Box::new(MockUpdateProcess {
+            finished_updates: self.finished_updates.clone(),
+            sequence: updates.len(),
+        }))
     }
 
     fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
@@ -120,12 +197,21 @@ impl ServiceControl for MockService {
 }
 
 async fn start_http_server(routes: HashMap<String, (u16, Vec<u8>)>) -> String {
+    observed_http_server(routes).await.0
+}
+
+pub(crate) async fn observed_http_server(
+    routes: HashMap<String, (u16, Vec<u8>)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let routes = Arc::new(routes);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = requests.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let routes = Arc::clone(&routes);
+            let requests = observed.clone();
             tokio::spawn(async move {
                 let mut req = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -145,6 +231,7 @@ async fn start_http_server(routes: HashMap<String, (u16, Vec<u8>)>) -> String {
                     .nth(1)
                     .unwrap_or("/")
                     .to_owned();
+                requests.lock().unwrap().push(path.clone());
                 let (status, body) = routes
                     .get(&path)
                     .cloned()
@@ -159,11 +246,11 @@ async fn start_http_server(routes: HashMap<String, (u16, Vec<u8>)>) -> String {
             });
         }
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), requests)
 }
 
 #[cfg(windows)]
-fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
     let cursor = io::Cursor::new(Vec::new());
     let mut writer = zip::ZipWriter::new(cursor);
     let options = zip::write::SimpleFileOptions::default();
@@ -173,7 +260,7 @@ fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(target_os = "linux")]
-fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
     let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut builder = tar::Builder::new(encoder);
     let mut header = tar::Header::new_gnu();
@@ -186,7 +273,7 @@ fn build_archive(binary_bytes: &[u8]) -> Vec<u8> {
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex_lower(&hasher.finalize())
@@ -542,6 +629,112 @@ async fn pending_update_result_reported_on_welcome_and_deleted() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn update_helper_exit_allows_another_update_and_uninstall() {
+    let asset = asset_name().unwrap();
+    let archive = build_archive(b"fixture-new-agent-binary");
+    let digest = sha256_hex(&archive);
+    let base = start_http_server(HashMap::from([
+        (
+            format!("/releases/download/agent-v2.0.0/{CHECKSUMS_NAME}"),
+            (200, format!("{digest}  {asset}\n").into_bytes()),
+        ),
+        (
+            format!("/releases/download/agent-v2.0.0/{asset}"),
+            (200, archive),
+        ),
+    ]))
+    .await;
+    let (listener, config, dir) = setup_ws(false, false).await;
+    let launcher = Arc::new(MockLauncher::default());
+    let lifecycle = Arc::new(LifecycleManager::for_test(
+        base,
+        "1.0.0".into(),
+        dir.path().join(BIN_NAME),
+        dir.path().join("update-result.toml"),
+        launcher.clone(),
+    ));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let agent = tokio::spawn(run_with_shutdown(
+        config,
+        Agent::with_lifecycle(lifecycle.clone()),
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(6), async {
+        let mut peer = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+            panic!("预期 Hello");
+        };
+        send_proto(
+            &mut peer,
+            Payload::Welcome(Welcome {
+                protocol_version: hello.protocol_version + 1,
+            }),
+        )
+        .await;
+
+        let request = UpdateAgent {
+            version: "2.0.0".into(),
+        };
+        send_proto(&mut peer, Payload::UpdateAgent(request.clone())).await;
+        while launcher.updates.lock().unwrap().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lifecycle.is_idle());
+        send_proto(&mut peer, Payload::UpdateAgent(request.clone())).await;
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 1 })).await;
+        let Payload::UninstallResult(blocked) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult");
+        };
+        assert_eq!(blocked.status, UninstallStatus::Failed as i32);
+        assert_eq!(launcher.updates.lock().unwrap().len(), 1);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 0);
+
+        launcher.finished_updates.store(1, Ordering::SeqCst);
+        send_proto(&mut peer, Payload::UpdateAgent(request)).await;
+        while launcher.updates.lock().unwrap().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        launcher.finished_updates.store(2, Ordering::SeqCst);
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 2 })).await;
+        let Payload::UninstallResult(accepted) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult");
+        };
+        assert_eq!(accepted.status, UninstallStatus::Accepted as i32);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 1);
+        for update in launcher.updates.lock().unwrap().iter() {
+            fs::remove_dir_all(&update.staging_dir).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let _ = shutdown_tx.send(true);
+    agent.await.unwrap();
+}
+
+#[test]
+fn update_unit_requires_explicit_finished_state() {
+    for (load, active, expected) in [
+        ("loaded", "inactive", Some(true)),
+        ("loaded", "failed", Some(true)),
+        ("not-found", "inactive", Some(true)),
+        ("loaded", "active", Some(false)),
+        ("loaded", "activating", Some(false)),
+        ("loaded", "deactivating", Some(false)),
+        ("not-found", "activating", None),
+        ("loaded", "unknown", None),
+    ] {
+        let properties = format!("LoadState={load}\nActiveState={active}\n");
+        assert_eq!(update_unit_has_exited(&properties), expected);
+    }
+    assert_eq!(update_unit_has_exited("ActiveState=inactive\n"), None);
 }
 
 #[tokio::test]

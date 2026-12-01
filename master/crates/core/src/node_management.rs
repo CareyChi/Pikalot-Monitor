@@ -160,12 +160,46 @@ pub async fn update(
     owner_id: Option<i64>,
     patch: NodePatch,
 ) -> Result<Option<ManagementNode>> {
+    update_with_completion(database, node_id, owner_id, patch, || {}).await
+}
+
+pub async fn update_with_completion(
+    database: &Database,
+    node_id: i64,
+    owner_id: Option<i64>,
+    patch: NodePatch,
+    after_commit: impl FnOnce() + Send + 'static,
+) -> Result<Option<ManagementNode>> {
     database
-        .write(move |tx| {
-            let profiles = patch.ddns_profile_ids.map(|ids| serde_json::to_string(&ids)).transpose()?;
-            let override_set = patch.ddns_domain_override.is_some();
-            let domains = patch.ddns_domain_override.flatten().map(|domains| serde_json::to_string(&domains)).transpose()?;
-            let updated = tx.execute(
+        .write_with_completion(move |tx| {
+            let result = update_in_tx(tx, node_id, owner_id, patch);
+            let updated = matches!(&result, Ok(Some(_)));
+            (result, move |committed| {
+                if committed && updated {
+                    after_commit();
+                }
+            })
+        })
+        .await
+}
+
+fn update_in_tx(
+    tx: &Transaction<'_>,
+    node_id: i64,
+    owner_id: Option<i64>,
+    patch: NodePatch,
+) -> Result<Option<ManagementNode>> {
+    let profiles = patch
+        .ddns_profile_ids
+        .map(|ids| serde_json::to_string(&ids))
+        .transpose()?;
+    let override_set = patch.ddns_domain_override.is_some();
+    let domains = patch
+        .ddns_domain_override
+        .flatten()
+        .map(|domains| serde_json::to_string(&domains))
+        .transpose()?;
+    let updated = tx.execute(
                 "UPDATE nodes SET name = COALESCE(?3, name), weight = COALESCE(?4, weight),
                  region_manual = CASE WHEN ?5 THEN ?6 ELSE region_manual END,
                  enable_ddns = COALESCE(?7, enable_ddns),
@@ -180,12 +214,14 @@ pub async fn update(
                     domains, patch.hidden_for_guest, patch.private_note, patch.public_note
                 ],
             )?;
-            if updated == 0 {
-                return Ok(None);
-            }
-            Ok(Some(tx.query_row(&format!("{SELECT} WHERE n.id = ?1"), [node_id], read_row)?))
-        })
-        .await
+    if updated == 0 {
+        return Ok(None);
+    }
+    Ok(Some(tx.query_row(
+        &format!("{SELECT} WHERE n.id = ?1"),
+        [node_id],
+        read_row,
+    )?))
 }
 
 pub async fn is_accessible(

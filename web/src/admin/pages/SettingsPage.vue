@@ -3,21 +3,23 @@ import { computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Locale } from '../../i18n'
 import {
+  PkBadge,
   PkButton,
   PkCheckbox,
   PkInput,
   PkSelect,
   PkSpinner,
-  PkTabs,
   PkTextarea,
   PkToast,
   type SelectOption,
-  type TabItem,
 } from '../../ui'
 import ConnectionMigrationSection from '../components/ConnectionMigrationSection.vue'
 import ConnectionSaveDialog from '../components/ConnectionSaveDialog.vue'
+import SettingsTabs from '../components/SettingsTabs.vue'
 import { useAdminHttp } from '../http'
-import { createSettingsController } from '../settings'
+import { createSettingsController, type ProbeMode } from '../settings'
+import { ThemeCardPreview } from '../theme-preview'
+import { toThemePreviewTarget, type AdminThemeItem } from '../themes'
 import { useToast } from '../useToast'
 
 const { t } = useI18n()
@@ -37,6 +39,9 @@ const {
   formError,
   fieldErrors,
   savedConnection,
+  themes,
+  selectedTheme,
+  themeChanged,
   form,
   showPortHint,
   activeMigration,
@@ -62,17 +67,50 @@ const {
   dispose,
 } = controller
 
-const tabItems = computed<TabItem[]>(() => [
-  { value: 'system', label: t('settings.tabs.system') },
-])
-
 const languageOptions = computed<SelectOption[]>(() => [
   { value: 'zh-CN', label: t('language.zh-CN') },
   { value: 'en', label: t('language.en') },
 ])
 
+const probeModeOptions = computed<SelectOption[]>(() => [
+  { value: 'large', label: t('settings.probeModes.large') },
+  { value: 'small', label: t('settings.probeModes.small') },
+])
+
+const themeMap = computed(() => {
+  const map = new Map<string, AdminThemeItem>()
+  for (const item of themes.value) {
+    map.set(item.id, item)
+  }
+  return map
+})
+
+const themeOptions = computed<SelectOption[]>(() =>
+  themes.value.map((item) => ({
+    value: item.id,
+    label: item.name,
+  })),
+)
+
+const selectedThemePreviewTarget = computed(() =>
+  themeChanged.value && selectedTheme.value ? toThemePreviewTarget(selectedTheme.value) : null,
+)
+
 function onLanguageChange(value: string): void {
   form.language = value === 'en' ? 'en' : ('zh-CN' as Locale)
+}
+
+function onThemeChange(value: string): void {
+  form.theme_id = value
+  if (fieldErrors.value.theme_id) {
+    const next = { ...fieldErrors.value }
+    delete next.theme_id
+    fieldErrors.value = next
+  }
+}
+
+function onProbeModeChange(value: string): void {
+  form.default_probe_mode = value === 'small' ? 'small' : ('large' as ProbeMode)
 }
 
 onMounted(() => {
@@ -86,12 +124,7 @@ onUnmounted(() => {
 
 <template>
   <div class="settings-page">
-    <PkTabs
-      model-value="system"
-      :items="tabItems"
-      full-width
-      :aria-label="t('settings.tabs.system')"
-    />
+    <SettingsTabs active="system" />
 
     <div
       v-if="closedAccess"
@@ -185,6 +218,82 @@ onUnmounted(() => {
           />
         </div>
 
+        <div
+          v-if="themeOptions.length > 0"
+          class="settings-form__field"
+        >
+          <label
+            class="settings-form__label"
+            for="settings-theme"
+          >
+            {{ t('settings.fields.theme') }}
+          </label>
+          <PkSelect
+            id="settings-theme"
+            class="settings-form__theme-select"
+            :model-value="form.theme_id"
+            :options="themeOptions"
+            :disabled="saving"
+            :error="fieldErrors.theme_id"
+            @update:model-value="onThemeChange"
+          >
+            <template #value="{ option }">
+              <div class="settings-theme-option">
+                <span class="settings-theme-option__name">{{ option.label }}</span>
+                <span
+                  v-if="themeMap.get(option.value)"
+                  class="settings-theme-option__meta"
+                >
+                  <span>
+                    {{
+                      t('settings.themes.authorLabel', {
+                        author: themeMap.get(option.value)!.author,
+                      })
+                    }}
+                  </span>
+                  <PkBadge
+                    v-if="themeMap.get(option.value)!.official"
+                    variant="blue"
+                  >
+                    {{ t('settings.themes.official') }}
+                  </PkBadge>
+                </span>
+              </div>
+            </template>
+
+            <template #option="{ option }">
+              <div class="settings-theme-option">
+                <span class="settings-theme-option__name">{{ option.label }}</span>
+                <span
+                  v-if="themeMap.get(option.value)"
+                  class="settings-theme-option__meta"
+                >
+                  <span>
+                    {{
+                      t('settings.themes.authorLabel', {
+                        author: themeMap.get(option.value)!.author,
+                      })
+                    }}
+                  </span>
+                  <PkBadge
+                    v-if="themeMap.get(option.value)!.official"
+                    variant="blue"
+                  >
+                    {{ t('settings.themes.official') }}
+                  </PkBadge>
+                </span>
+              </div>
+            </template>
+          </PkSelect>
+
+          <div
+            v-if="selectedThemePreviewTarget"
+            class="settings-form__theme-preview"
+          >
+            <ThemeCardPreview :theme="selectedThemePreviewTarget" />
+          </div>
+        </div>
+
         <div class="settings-form__field">
           <label
             class="settings-form__label"
@@ -275,6 +384,39 @@ onUnmounted(() => {
           >
             {{ fieldErrors.agent_tls }}
           </p>
+        </div>
+
+        <div class="settings-form__field">
+          <label
+            class="settings-form__label"
+            for="settings-default-packet-size"
+          >
+            {{ t('settings.fields.defaultPacketSize') }}
+          </label>
+          <PkInput
+            id="settings-default-packet-size"
+            v-model="form.default_packet_size"
+            type="number"
+            :disabled="saving"
+            :error="fieldErrors.default_packet_size"
+          />
+        </div>
+
+        <div class="settings-form__field">
+          <label
+            class="settings-form__label"
+            for="settings-default-probe-mode"
+          >
+            {{ t('settings.fields.defaultProbeMode') }}
+          </label>
+          <PkSelect
+            id="settings-default-probe-mode"
+            :model-value="form.default_probe_mode"
+            :options="probeModeOptions"
+            :disabled="saving"
+            :error="fieldErrors.default_probe_mode"
+            @update:model-value="onProbeModeChange"
+          />
         </div>
 
         <div class="settings-form__field">
@@ -449,6 +591,47 @@ onUnmounted(() => {
 
 .settings-form__code-input :deep(.pk-textarea) {
   min-height: 190px;
+}
+
+.settings-form__theme-select :deep(.pk-select) {
+  height: auto;
+  min-height: var(--pk-control-height);
+  padding-top: var(--pk-space-2);
+  padding-bottom: var(--pk-space-2);
+}
+
+.settings-form__theme-select :deep(.pk-select__value) {
+  white-space: normal;
+}
+
+.settings-theme-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-theme-option__name {
+  font-size: var(--pk-text-base);
+  line-height: 1.35;
+  color: var(--pk-foreground);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.settings-theme-option__meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pk-space-2);
+  font-size: var(--pk-text-xs);
+  line-height: 1.4;
+  color: var(--pk-muted-foreground);
+}
+
+.settings-form__theme-preview {
+  margin-top: var(--pk-space-2);
 }
 
 .settings-form__hint {

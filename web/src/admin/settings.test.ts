@@ -17,6 +17,7 @@ import {
   getLegacyOldPorts,
   parseDispatchTimeout,
   parseHostPort,
+  parsePacketSize,
   parseStrictPort,
   prefillAgentAddressForPortChange,
   type ConnectionDialogConfirmPayload,
@@ -24,6 +25,7 @@ import {
   type ConnectionSettingsResponse,
   type SystemSettingsResponse,
 } from './settings'
+import type { AdminThemeItem } from './themes'
 
 vi.mock('reka-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('reka-ui')>()
@@ -63,6 +65,8 @@ function makeSystemSettings(
     language: 'zh-CN',
     custom_code: '<style>.front{}</style>',
     dashboard_custom_code: '<style>.dash{}</style>',
+    default_packet_size: 1200,
+    default_probe_mode: 'large',
     dispatch_timeout_secs: 60,
     web_real_ip_header: 'X-Forwarded-For',
     web_use_direct_ip: true,
@@ -115,6 +119,43 @@ function makeConnectionSettings(
   }
 }
 
+function makeThemes(): AdminThemeItem[] {
+  return [
+    {
+      id: 'default',
+      name: 'Official Default',
+      version: '1.0.0',
+      author: 'Pikalot',
+      sdk_version: '1.0',
+      requires: [],
+      optional: ['traffic', 'netcard'],
+      settings_schema: [],
+      assets_base: null,
+      official: true,
+      builtin: true,
+      active: true,
+      missing_extensions: [],
+      load_error: null,
+    },
+    {
+      id: 'ocean',
+      name: 'Ocean Theme',
+      version: '2.0.0',
+      author: 'Community',
+      sdk_version: '1.0',
+      requires: [],
+      optional: [],
+      settings_schema: [],
+      assets_base: '/themes/ocean/v2/',
+      official: false,
+      builtin: false,
+      active: false,
+      missing_extensions: [],
+      load_error: null,
+    },
+  ]
+}
+
 function createMockHttp() {
   return {
     get: vi.fn(),
@@ -138,8 +179,11 @@ interface SettingsPageSetupState {
   dispose: () => void
   form: {
     site_name: string
+    theme_id: string
     panel_port: string
     agent_address: string
+    default_packet_size: string
+    default_probe_mode: 'large' | 'small'
     dispatch_timeout_secs: string
   }
 }
@@ -221,6 +265,14 @@ describe('纯函数校验与预填规则', () => {
     expect(parseDispatchTimeout('3600')).toBe(3600)
     expect(parseDispatchTimeout('9')).toBeNull()
     expect(parseDispatchTimeout('3601')).toBeNull()
+
+    expect(parsePacketSize('40')).toBe(40)
+    expect(parsePacketSize('1200')).toBe(1200)
+    expect(parsePacketSize('1400')).toBe(1400)
+    expect(parsePacketSize('39')).toBeNull()
+    expect(parsePacketSize('1401')).toBeNull()
+    expect(parsePacketSize('1200.5')).toBeNull()
+    expect(parsePacketSize('')).toBeNull()
   })
 
   it('按 dev-master.md §5 预填弹窗对接地址与筛选遗留旧端口', () => {
@@ -266,35 +318,97 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
     mockPageHttp.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
 
     const loadedHtml = await renderSettingsPageWithSetup(async (vm) => {
       await vm.load()
     })
     expect(loadedHtml).toContain('系统设置')
+    expect(loadedHtml).toContain('流量与到期')
+    expect(loadedHtml).toContain('卡片网络信息')
+    expect(loadedHtml).toContain('主题')
     expect(loadedHtml).toContain('站点名称')
     expect(loadedHtml).toContain('语言')
+    expect(loadedHtml).toContain('Official Default')
+    expect(loadedHtml).toContain('作者：Pikalot')
+    expect(loadedHtml).toContain('官方')
     expect(loadedHtml).toContain('自定义代码（样式和脚本）')
     expect(loadedHtml).toContain('仪表板的自定义代码')
     expect(loadedHtml).toContain('节点对接地址')
     expect(loadedHtml).toContain('面板服务端口')
     expect(loadedHtml).toContain('节点使用 TLS')
+    expect(loadedHtml).toContain('默认大包尺寸（字节）')
+    expect(loadedHtml).toContain('新增监测点的默认探测方式')
     expect(loadedHtml).toContain('下发无响应超时（秒）')
     expect(loadedHtml).toContain('前端真实 IP 请求头')
     expect(loadedHtml).toContain('节点真实 IP 请求头')
     expect(loadedHtml).toContain('使用直连 IP')
-    // 后续批次字段与分段标签不出现
-    expect(loadedHtml).not.toContain('流量与到期')
-    expect(loadedHtml).not.toContain('卡片网络信息')
+    // 未切换主题时不显示主题样例预览
+    expect(loadedHtml).not.toContain('pk-theme-preview')
+    // 后续批次字段不出现
     expect(loadedHtml).not.toContain('OAuth2')
     expect(loadedHtml).not.toContain('MCP')
     // 无迁移时不显示迁移区块
     expect(loadedHtml).not.toContain('连接设置迁移')
   })
 
+  it('系统设置页主题下拉：改选后显示列表卡片样例，确认前不调用 API65，确认时调用 API65 且 409 展示在主题字段', async () => {
+    mockPageHttp.get
+      .mockResolvedValueOnce(makeSystemSettings())
+      .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
+
+    const previewHtml = await renderSettingsPageWithSetup(async (vm) => {
+      await vm.load()
+      vm.form.theme_id = 'ocean'
+    })
+    expect(previewHtml).toContain('pk-theme-preview')
+    expect(mockPageHttp.post).not.toHaveBeenCalled()
+
+    const http = createMockHttp()
+    http.get
+      .mockResolvedValueOnce(makeSystemSettings())
+      .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
+    http.post.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'CONFLICT',
+        message: 'missing extension',
+        detail: 'netcard required',
+      }),
+    )
+
+    const ctrl = createSettingsController({
+      http,
+      t: (key) => i18n.global.t(key),
+    })
+    await ctrl.load()
+    ctrl.form.theme_id = 'ocean'
+    // 确认前不调用 API65
+    expect(http.post).not.toHaveBeenCalled()
+    expect(ctrl.themeChanged.value).toBe(true)
+
+    const failed = await ctrl.submitForm()
+    expect(failed).toBe(false)
+    expect(http.patch).not.toHaveBeenCalled()
+    expect(http.post).toHaveBeenCalledWith('/api/v1/themes/ocean/activate')
+    expect(ctrl.fieldErrors.value.theme_id).toContain('netcard required')
+    expect(ctrl.savedThemeId.value).toBe('default')
+
+    http.post.mockResolvedValueOnce(undefined)
+    const ok = await ctrl.submitForm()
+    expect(ok).toBe(true)
+    expect(ctrl.savedThemeId.value).toBe('ocean')
+    expect(ctrl.themeChanged.value).toBe(false)
+    ctrl.dispose()
+  })
+
   it('修改面板端口显示提示，客户端与服务端校验错误均显示在对应字段处', async () => {
     mockPageHttp.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
 
     const clientValidationHtml = await renderSettingsPageWithSetup(async (vm) => {
       await vm.load()
@@ -310,6 +424,7 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
     mockPageHttp.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
     mockPageHttp.patch.mockRejectedValueOnce(
       new ApiError({
         status: 422,
@@ -337,6 +452,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
     http.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
     const updatedSettings = makeSystemSettings({ site_name: 'New Panel' })
     http.patch.mockResolvedValueOnce(updatedSettings)
 
@@ -358,6 +474,8 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       language: 'zh-CN',
       custom_code: '<style>.front{}</style>',
       dashboard_custom_code: '<style>.dash{}</style>',
+      default_packet_size: 1200,
+      default_probe_mode: 'large',
       dispatch_timeout_secs: 60,
       web_real_ip_header: 'X-Forwarded-For',
       web_use_direct_ip: true,
@@ -369,11 +487,59 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
     ctrl.dispose()
   })
 
+  it('修改默认大包尺寸与默认探测方式时提交 PATCH /api/v1/settings，超范围拒绝保存', async () => {
+    const http = createMockHttp()
+    const onToast = vi.fn()
+    http.get
+      .mockResolvedValueOnce(makeSystemSettings())
+      .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
+    http.patch.mockResolvedValueOnce(
+      makeSystemSettings({
+        default_packet_size: 800,
+        default_probe_mode: 'small',
+      }),
+    )
+
+    const ctrl = createSettingsController({
+      http,
+      t: (key) => i18n.global.t(key),
+      onToast,
+    })
+    await ctrl.load()
+
+    ctrl.form.default_packet_size = '39'
+    expect(await ctrl.submitForm()).toBe(false)
+    expect(ctrl.fieldErrors.value.default_packet_size).toContain('40–1400')
+    expect(http.patch).not.toHaveBeenCalled()
+
+    ctrl.form.default_packet_size = '1401'
+    expect(await ctrl.submitForm()).toBe(false)
+    expect(ctrl.fieldErrors.value.default_packet_size).toContain('40–1400')
+    expect(http.patch).not.toHaveBeenCalled()
+
+    ctrl.form.default_packet_size = '800'
+    ctrl.form.default_probe_mode = 'small'
+    expect(await ctrl.submitForm()).toBe(true)
+    expect(http.patch).toHaveBeenCalledWith(
+      '/api/v1/settings',
+      expect.objectContaining({
+        default_packet_size: 800,
+        default_probe_mode: 'small',
+      }),
+    )
+    expect(ctrl.savedSettings.value?.default_packet_size).toBe(800)
+    expect(ctrl.savedSettings.value?.default_probe_mode).toBe('small')
+    expect(onToast).toHaveBeenCalledWith('保存成功', 'success')
+    ctrl.dispose()
+  })
+
   it('仅修改节点对接地址或 TLS 且面板端口未变时，不弹窗直接下发 PUT /api/v1/settings/connection', async () => {
     const http = createMockHttp()
     http.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings())
+      .mockResolvedValueOnce(makeThemes())
     const nextConn = makeConnectionSettings({
       agent_address: 'edge.example.com:8008',
       agent_tls: true,
@@ -493,6 +659,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
           }),
         }),
       )
+      .mockResolvedValueOnce(makeThemes())
 
     const ctrl = createSettingsController({
       http,
@@ -571,6 +738,7 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
       .mockResolvedValueOnce(makeConnectionSettings({
         migration: makeMigration({ old_ports: [], pending: [] }),
       }))
+      .mockResolvedValueOnce(makeThemes())
     const html = await renderSettingsPageWithSetup(async (vm) => {
       await vm.load()
       vm.dispose()
@@ -613,6 +781,7 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
     http.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings({ migration: initialMigration }))
+      .mockResolvedValueOnce(makeThemes())
 
     const ctrl = createSettingsController({
       http,
@@ -655,6 +824,7 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
     http.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(activeConn)
+      .mockResolvedValueOnce(makeThemes())
       .mockResolvedValueOnce(activeConn)
       .mockResolvedValueOnce(clearedConn)
 
@@ -663,24 +833,27 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
       t: (key) => i18n.global.t(key),
     })
     await ctrl.load()
-    expect(http.get).toHaveBeenCalledTimes(2)
+    expect(http.get).toHaveBeenCalledTimes(3)
 
     // 3 秒后触发第一次轮询
     await vi.advanceTimersByTimeAsync(3000)
-    expect(http.get).toHaveBeenCalledTimes(3)
+    expect(http.get).toHaveBeenCalledTimes(4)
     expect(http.get).toHaveBeenLastCalledWith('/api/v1/settings/connection', expect.any(Object))
     expect(ctrl.activeMigration.value).toEqual(activeConn.migration)
 
     // 再过 3 秒触发第二次轮询，返回 migration: null 后自动停止轮询
     await vi.advanceTimersByTimeAsync(3000)
-    expect(http.get).toHaveBeenCalledTimes(4)
+    expect(http.get).toHaveBeenCalledTimes(5)
     expect(ctrl.activeMigration.value).toBeNull()
 
     await vi.advanceTimersByTimeAsync(9000)
-    expect(http.get).toHaveBeenCalledTimes(4)
+    expect(http.get).toHaveBeenCalledTimes(5)
 
     // 验证离开页面 dispose 立即停止轮询
-    http.get.mockResolvedValueOnce(makeSystemSettings()).mockResolvedValueOnce(activeConn)
+    http.get
+      .mockResolvedValueOnce(makeSystemSettings())
+      .mockResolvedValueOnce(activeConn)
+      .mockResolvedValueOnce(makeThemes())
     await ctrl.load()
     const callsBeforeDispose = http.get.mock.calls.length
     ctrl.dispose()
@@ -758,6 +931,7 @@ describe('连接设置操作关闭当前访问端口', () => {
     http.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings({ migration }))
+      .mockResolvedValueOnce(makeThemes())
       .mockResolvedValue(updated)
     http.put.mockResolvedValue(updated)
     const onToast = vi.fn()
@@ -784,10 +958,10 @@ describe('连接设置操作关闭当前访问端口', () => {
     expect(url.port).toBe(String(pagePort))
 
     await vi.advanceTimersByTimeAsync(3000)
-    expect(http.get).toHaveBeenCalledTimes(closed || oldPorts === null ? 2 : 3)
+    expect(http.get).toHaveBeenCalledTimes(closed || oldPorts === null ? 3 : 4)
     if (closed) {
       expect(await ctrl.load()).toBe(false)
-      expect(http.get).toHaveBeenCalledTimes(2)
+      expect(http.get).toHaveBeenCalledTimes(3)
       expect(onToast).not.toHaveBeenCalled()
     } else {
       expect(onToast).toHaveBeenCalledWith('settings.saveSuccess', 'success')
@@ -809,7 +983,10 @@ describe('连接设置操作关闭当前访问端口', () => {
     })
     const connection = makeConnectionSettings({ panel_port: 9009, migration })
     const onToast = vi.fn()
-    http.get.mockResolvedValueOnce(makeSystemSettings()).mockResolvedValueOnce(connection)
+    http.get
+      .mockResolvedValueOnce(makeSystemSettings())
+      .mockResolvedValueOnce(connection)
+      .mockResolvedValueOnce(makeThemes())
     http.post.mockRejectedValueOnce(new Error('close failed')).mockResolvedValueOnce(undefined)
     const ctrl = createSettingsController({ http, t: (key) => key, onToast })
     await ctrl.load()
@@ -834,7 +1011,7 @@ describe('连接设置操作关闭当前访问端口', () => {
       url: pageUrl.replace('example.com', 'example.com:9009'),
     })
     await vi.advanceTimersByTimeAsync(9000)
-    expect(http.get).toHaveBeenCalledTimes(3)
+    expect(http.get).toHaveBeenCalledTimes(4)
     expect(onToast).not.toHaveBeenCalled()
     ctrl.dispose()
   })
@@ -848,6 +1025,7 @@ describe('连接设置操作关闭当前访问端口', () => {
     mockPageHttp.get
       .mockResolvedValueOnce(makeSystemSettings())
       .mockResolvedValueOnce(makeConnectionSettings({ panel_port: 9009, migration: makeMigration() }))
+      .mockResolvedValueOnce(makeThemes())
     mockPageHttp.post.mockResolvedValue(undefined)
     const html = await renderSettingsPageWithSetup(async (vm) => {
       await vm.load()
@@ -856,7 +1034,7 @@ describe('连接设置操作关闭当前访问端口', () => {
     expect(html).toContain('role="status"')
     expect(html).toContain(message)
     expect(html).toContain('href="https://example.com:9009/admin/settings"')
-    expect(mockPageHttp.get).toHaveBeenCalledTimes(2)
+    expect(mockPageHttp.get).toHaveBeenCalledTimes(3)
   })
 })
 

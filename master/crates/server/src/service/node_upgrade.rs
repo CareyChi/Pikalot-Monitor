@@ -403,14 +403,13 @@ fn parse_ids(value: Value) -> Result<Vec<i64>, ApiError> {
 }
 
 async fn force_update(
-    auth: AuthUser,
+    _auth: AuthUser,
     Extension(context): Extension<AuthContext>,
     Extension(upgrade): Extension<NodeUpgradeService>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let ids = parse_ids(value)?;
-    let owner_id = (!auth.is_admin()).then(|| auth.user().id);
-    let targets = node::load_upgrade_targets(context.database(), ids, owner_id)
+    let targets = node::load_upgrade_targets(context.database(), ids, None)
         .await
         .map_err(|error| {
             tracing::error!(%error, "查询强制升级节点列表失败");
@@ -420,7 +419,7 @@ async fn force_update(
 
     let Some(version) = upgrade.target_agent_version().map(str::to_owned) else {
         return Err(ApiError::new(
-            ErrorCode::Internal,
+            ErrorCode::NodeReleaseUnavailable,
             "当前构建缺少配套节点发布信息",
         ));
     };
@@ -516,7 +515,6 @@ mod tests {
         hub: AgentHub,
         router: Router,
         admin: CreatedSession,
-        member: CreatedSession,
         admin_secret: String,
         port_closing: CancellationToken,
         upgrade_stop: CancellationToken,
@@ -574,9 +572,9 @@ mod tests {
             let admin = account::login(&db, "admin", "adminpass", ip, now)
                 .await
                 .unwrap();
-            let member = account::login(&db, "member", "memberpass", ip, now)
+            assert!(account::login(&db, "member", "memberpass", ip, now)
                 .await
-                .unwrap();
+                .is_err());
 
             let config = AgentConfig {
                 master_protocol_version,
@@ -627,7 +625,6 @@ mod tests {
                 hub,
                 router,
                 admin,
-                member,
                 admin_secret,
                 port_closing,
                 upgrade_stop,
@@ -1048,14 +1045,19 @@ mod tests {
             .connect_agent(make_hello(&server.admin_secret, uuid_admin, 1, false))
             .await;
         let mut ok_agent = server
-            .connect_agent(make_hello(MEMBER_SECRET, uuid_member_ok, 1, false))
+            .connect_agent(make_hello(&server.admin_secret, uuid_member_ok, 1, false))
             .await;
         let mut disabled_agent = server
-            .connect_agent(make_hello(MEMBER_SECRET, uuid_member_disabled, 1, true))
+            .connect_agent(make_hello(
+                &server.admin_secret,
+                uuid_member_disabled,
+                1,
+                true,
+            ))
             .await;
         let mut uninstalling_agent = server
             .connect_agent(make_hello(
-                MEMBER_SECRET,
+                &server.admin_secret,
                 uuid_member_uninstalling,
                 1,
                 false,
@@ -1077,13 +1079,13 @@ mod tests {
                 )?;
                 tx.execute(
                     "INSERT INTO nodes (uuid, owner_id, name, protocol_version)
-                     VALUES ('550e8400-e29b-41d4-a716-446655440035', 2, 'offline', 1)",
+                     VALUES ('550e8400-e29b-41d4-a716-446655440035', 1, 'offline', 1)",
                     [],
                 )?;
                 let id_offline = tx.last_insert_rowid();
                 tx.execute(
                     "INSERT INTO nodes (uuid, owner_id, name, protocol_version, uninstall_pending)
-                     VALUES ('550e8400-e29b-41d4-a716-446655440036', 2, 'pending', 1, 1)",
+                     VALUES ('550e8400-e29b-41d4-a716-446655440036', 1, 'pending', 1, 1)",
                     [],
                 )?;
                 let id_pending = tx.last_insert_rowid();
@@ -1097,7 +1099,7 @@ mod tests {
         // 参数校验
         let (status, _) = server
             .request(
-                &server.member,
+                &server.admin,
                 "POST",
                 "/api/v1/servers/force-update",
                 json!([]),
@@ -1108,7 +1110,7 @@ mod tests {
         for invalid in [json!({}), json!({"ids": []}), json!({"ids": [0]})] {
             let (status, body) = server
                 .request(
-                    &server.member,
+                    &server.admin,
                     "POST",
                     "/api/v1/servers/force-update",
                     invalid,
@@ -1118,26 +1120,10 @@ mod tests {
             assert!(body["error"]["fields"]["ids"].is_string());
         }
 
-        // 成员批量请求包含管理员节点 -> 整体 404，且不向任何节点下发
+        // 管理员操作各种状态的节点
         let (status, body) = server
             .request(
-                &server.member,
-                "POST",
-                "/api/v1/servers/force-update",
-                json!({"ids": [id_ok, id_admin]}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body["error"]["code"], "NOT_FOUND");
-        assert!(ok_agent
-            .recv_payload(Duration::from_millis(50))
-            .await
-            .is_none());
-
-        // 成员操作自己名下各种状态的节点
-        let (status, body) = server
-            .request(
-                &server.member,
+                &server.admin,
                 "POST",
                 "/api/v1/servers/force-update",
                 json!({"ids": [id_ok, id_offline, id_disabled, id_pending, id_uninstalling, id_ok]}),
@@ -1219,7 +1205,7 @@ mod tests {
             .await
             .is_none());
 
-        // API30 返回 500 INTERNAL，不伪造成功，不下发指令
+        // API30 返回 503，不伪造成功，不下发指令
         let (status, body) = server
             .request(
                 &server.admin,
@@ -1228,8 +1214,8 @@ mod tests {
                 json!({"ids": [node_id]}),
             )
             .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body["error"]["code"], "INTERNAL");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "NODE_RELEASE_UNAVAILABLE");
         assert!(agent
             .recv_payload(Duration::from_millis(50))
             .await

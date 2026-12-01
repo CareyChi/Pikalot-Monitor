@@ -24,7 +24,7 @@
 | `options` | 仅 `enum`：可选值字符串数组，非空，互不相同 |
 | `fields` | 仅 `list`：子字段定义数组，每项与设置项定义的字段相同，子字段的 `type` 不得为 `list` |
 
-保存与导入时按结构校验：值的类型与 `type` 一致，枚举值在 `options` 中，列表每项按 `fields` 校验。缺少的键取 `default`，结构中已不存在的键忽略。业务规则（如默认主题的分界值范围与顺序）由该主题的设置页校验，宿主只做结构校验。
+保存与导入时按结构校验：值的类型与 `type` 一致，枚举值在 `options` 中，列表每项按 `fields` 校验。缺少的键取 `default`，结构中已不存在的键忽略。宿主对所有主题只做结构校验；内置默认主题另按下节“设置键与校验”做业务校验：设置页保存前校验，保存接口（API66）与导入时主控再次校验。
 
 ### 默认主题的设置项
 
@@ -35,6 +35,29 @@
 | 网络数据颜色与阈值 | 延迟档位与分级、丢包分级（见下节“默认主题的网络数据颜色与阈值”） |
 
 卡片区块与设计变量的默认值即现网样式；网络数据颜色与阈值的出厂值见下节。
+
+#### 设置键与校验
+
+默认主题清单的 `settingsSchema` 使用下表的键，默认值即出厂值。
+
+| 键 | 类型 | 子字段与取值 |
+| --- | --- | --- |
+| `cardBlocks` | `list` | `block`（`enum`：`metrics`、`network`、`traffic`）、`visible`（`boolean`）。列表顺序即显示顺序；默认依次为指标、网络信息、流量与到期，全部显示 |
+| `lightBackground`、`lightForeground`、`lightCard`、`lightMuted`、`lightMutedForeground`、`lightBorder`、`lightPrimary` | `color` | 亮色设计变量，对应 [ui.md](ui.md) §2.1 的同名变量，默认值为其十六进制换算 |
+| `darkBackground`、`darkForeground`、`darkCard`、`darkMuted`、`darkMutedForeground`、`darkBorder`、`darkPrimary` | `color` | 暗色设计变量，同上 |
+| `cardRadius` | `number` | 卡片圆角，像素，默认 16 |
+| `latencyTiers` | `list` | `id`（`text`）、`preset`（`enum`：`hk`、`asia`、`other`、`custom`）、`name`（`text`，仅 `custom` 填写，内置档位为空串）、`keywords`（`text`，多项以中英文逗号分隔）、`regions`（`text`，两位小写地区代码，分隔同上）、`restColor`（`color`，最后一级颜色）。列表顺序即匹配顺序 |
+| `latencyBounds` | `list` | `tier`（`text`，所属档位的 `id`）、`color`（`color`）、`op`（`enum`：`le` 为“≤”，`lt` 为“<”）、`value`（`number`，毫秒）。同一档位的各项按列表顺序组成分级 |
+| `lossBounds` | `list` | `color`、`op`、`value`（百分数），含义同上 |
+| `lossRestColor` | `color` | 丢包最后一级颜色 |
+
+业务校验：
+
+- `cardBlocks` 三个区块各出现一次。
+- `cardRadius` 在 0–32 之间。
+- `latencyTiers` 的 `id` 非空且互不相同；`preset` 为 `other` 的档位有且只有一个，位于末尾，`keywords` 与 `regions` 为空；其余档位的 `keywords` 与 `regions` 至少一项非空；`custom` 档位的 `name` 非空；`regions` 每项为两位小写字母。
+- `latencyBounds` 的 `tier` 指向存在的档位；分界值按下节“数值范围”校验，`lossBounds` 同。
+- 错误项在接口 `fields` 中以 `<键>` 或 `<键>.<序号>.<子字段>` 指出，序号从 0 起，为提交列表中的位置。
 
 默认主题的样式（不属于设置项，不随设置变化）：节点卡片列表的在线状态为名称区下方的圆角长条；首页地区标签行与搜索框采用 ui.md §3.2 的样式。细节见 ui.md §3.2、§3.3。这些样式属于默认主题，不是面板核心或基础主题（H02）的要求。
 

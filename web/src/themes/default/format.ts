@@ -60,7 +60,7 @@ export function formatSpeed(bytesPerSec: number | null | undefined): string {
   return `${text}${units[unitIndex]}`
 }
 
-/** 格式化字节数（1024 进制，B/KiB/MiB/GiB/TiB/PiB），缺值返回“—” */
+/** 格式化字节数（1024 进制，B/KiB/MiB/GiB/TiB/PiB，固定保留两位小数），缺值返回“—” */
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
     return MISSING_VALUE
@@ -72,14 +72,13 @@ export function formatBytes(bytes: number | null | undefined): string {
     value /= 1024
     unitIndex += 1
   }
-  let rounded = unitIndex === 0 ? Math.round(value) : Math.round(value * 100) / 100
+  let rounded = Math.round(value * 100) / 100
   while (rounded >= 1024 && unitIndex < units.length - 1) {
     value /= 1024
     unitIndex += 1
-    rounded = unitIndex === 0 ? Math.round(value) : Math.round(value * 100) / 100
+    rounded = Math.round(value * 100) / 100
   }
-  const text = unitIndex === 0 ? String(rounded) : Number(rounded.toFixed(2)).toString()
-  return `${text} ${units[unitIndex]}`
+  return `${rounded.toFixed(2)} ${units[unitIndex]}`
 }
 
 /** 格式化网络速率（1024 进制，带 /s），缺值返回“—” */
@@ -94,4 +93,44 @@ export function formatCount(count: number | null | undefined): string {
     return MISSING_VALUE
   }
   return String(Math.round(count))
+}
+
+/** 格式化十进制流量字节数（1000 进制，B/K/M/G/T；B 取整，其余两位小数省略尾零），缺值返回“—” */
+export function formatDecimalBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+    return MISSING_VALUE
+  }
+  const units = ['B', 'K', 'M', 'G', 'T'] as const
+  let value = bytes
+  let unitIndex = 0
+  while (value >= 1000 && unitIndex < units.length - 1) {
+    value /= 1000
+    unitIndex += 1
+  }
+  let rounded = unitIndex === 0 ? Math.round(value) : Math.round(value * 100) / 100
+  while (rounded >= 1000 && unitIndex < units.length - 1) {
+    value /= 1000
+    unitIndex += 1
+    rounded = unitIndex === 0 ? Math.round(value) : Math.round(value * 100) / 100
+  }
+  const text = unitIndex === 0 ? String(rounded) : Number(rounded.toFixed(2)).toString()
+  return `${text}${units[unitIndex]}`
+}
+
+/** 格式化延迟为整数毫秒，缺值返回“—” */
+export function formatLatency(latencyMs: number | null | undefined): string {
+  if (latencyMs === null || latencyMs === undefined || !Number.isFinite(latencyMs) || latencyMs < 0) {
+    return MISSING_VALUE
+  }
+  return `${Math.round(latencyMs)}ms`
+}
+
+/** 格式化丢包率（最多一位小数，.0 省略，带 %），缺值返回“—” */
+export function formatLoss(loss: number | null | undefined): string {
+  if (loss === null || loss === undefined || !Number.isFinite(loss) || loss < 0) {
+    return MISSING_VALUE
+  }
+  const rounded = Math.round(loss * 10) / 10
+  const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+  return `${text}%`
 }

@@ -444,7 +444,7 @@ impl NodeRemovalService {
         }
     }
 
-    async fn delete_only(&self, ids: Vec<i64>, owner_id: Option<i64>) -> Result<(), ApiError> {
+    async fn delete_only(&self, ids: Vec<i64>) -> Result<(), ApiError> {
         let mut sorted = ids;
         sorted.sort_unstable();
         sorted.dedup();
@@ -454,10 +454,8 @@ impl NodeRemovalService {
             guards.push(self.core.node_locks.lock(id).await);
         }
 
-        if internal(
-            node::load_uninstall_targets(&self.core.database, sorted.clone(), owner_id).await,
-        )?
-        .is_none()
+        if internal(node::load_uninstall_targets(&self.core.database, sorted.clone(), None).await)?
+            .is_none()
         {
             return Err(not_found());
         }
@@ -469,7 +467,7 @@ impl NodeRemovalService {
             return Err(ApiError::new(ErrorCode::Conflict, "节点正在卸载中"));
         }
 
-        if !internal(self.hub.delete_nodes(sorted, owner_id).await)? {
+        if !internal(self.hub.delete_nodes(sorted, None).await)? {
             return Err(not_found());
         }
         Ok(())
@@ -478,7 +476,6 @@ impl NodeRemovalService {
     async fn uninstall_one(
         &self,
         node_id: i64,
-        owner_id: Option<i64>,
         offline_action: Option<OfflineAction>,
     ) -> BatchDeleteItem {
         let wait_rx = {
@@ -496,16 +493,12 @@ impl NodeRemovalService {
                 }
             };
 
-            if owner_id.is_some_and(|owner| owner != target.owner_id) {
-                return BatchDeleteItem::failed(node_id, ErrorCode::NotFound, None);
-            }
-
             if target.remote_uninstall_disabled {
                 return BatchDeleteItem::failed(node_id, ErrorCode::NodeDisabled, None);
             }
 
             if offline_action == Some(OfflineAction::DeleteNow) {
-                return match self.hub.delete_nodes(vec![node_id], owner_id).await {
+                return match self.hub.delete_nodes(vec![node_id], None).await {
                     Ok(_) => BatchDeleteItem::deleted(node_id),
                     Err(error) => {
                         tracing::error!(node_id, %error, "立即删除节点数据失败");
@@ -842,22 +835,19 @@ fn parse_batch_delete(value: Value) -> Result<ParsedBatchDelete, ApiError> {
 }
 
 async fn batch_delete(
-    auth: AuthUser,
+    _auth: AuthUser,
     Extension(removal): Extension<NodeRemovalService>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let req = parse_batch_delete(value)?;
-    let owner_id = (!auth.is_admin()).then(|| auth.user().id);
 
     if !req.uninstall {
-        removal.delete_only(req.ids, owner_id).await?;
+        removal.delete_only(req.ids).await?;
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    if internal(
-        node::load_uninstall_targets(&removal.core.database, req.ids.clone(), owner_id).await,
-    )?
-    .is_none()
+    if internal(node::load_uninstall_targets(&removal.core.database, req.ids.clone(), None).await)?
+        .is_none()
     {
         return Err(not_found());
     }
@@ -870,9 +860,7 @@ async fn batch_delete(
             let task_guard = service.core.track_task();
             let handle = tokio::spawn(async move {
                 let _task_guard = task_guard;
-                service
-                    .uninstall_one(id, owner_id, req.offline_action)
-                    .await
+                service.uninstall_one(id, req.offline_action).await
             });
             (id, handle)
         })
@@ -930,7 +918,6 @@ mod tests {
         removal: NodeRemovalService,
         router: Router,
         admin: CreatedSession,
-        member: CreatedSession,
         admin_secret: String,
         port_closing: CancellationToken,
         upgrade_stop: CancellationToken,
@@ -992,9 +979,9 @@ mod tests {
             let admin = account::login(&db, "admin", "adminpass", ip, now)
                 .await
                 .unwrap();
-            let member = account::login(&db, "member", "memberpass", ip, now)
+            assert!(account::login(&db, "member", "memberpass", ip, now)
                 .await
-                .unwrap();
+                .is_err());
 
             let hub = AgentHub::with_config(
                 db.clone(),
@@ -1061,7 +1048,6 @@ mod tests {
                 removal,
                 router,
                 admin,
-                member,
                 admin_secret,
                 port_closing,
                 upgrade_stop,
@@ -1241,32 +1227,11 @@ mod tests {
     async fn delete_only_and_batch_permissions() {
         let server = TestServer::start(Duration::from_secs(2)).await;
         let uuid_admin = "550e8400-e29b-41d4-a716-446655440101";
-        let uuid_member = "550e8400-e29b-41d4-a716-446655440102";
 
         let mut agent_admin = server
             .connect_agent(make_hello(&server.admin_secret, uuid_admin, 2, false))
             .await;
-        let _agent_member = server
-            .connect_agent(make_hello(MEMBER_SECRET, uuid_member, 2, false))
-            .await;
         let id_admin = server.node_id_by_uuid(uuid_admin).await.unwrap();
-        let id_member = server.node_id_by_uuid(uuid_member).await.unwrap();
-
-        // 成员跨权批删（uninstall=false 与 uninstall=true 均整体 404，全部不执行）
-        for uninstall in [false, true] {
-            let (status, body) = server
-                .request(
-                    &server.member,
-                    "POST",
-                    "/api/v1/servers/batch-delete",
-                    json!({"ids": [id_member, id_admin], "uninstall": uninstall}),
-                )
-                .await;
-            assert_eq!(status, StatusCode::NOT_FOUND);
-            assert_eq!(body["error"]["code"], "NOT_FOUND");
-        }
-        assert!(server.node_id_by_uuid(uuid_member).await.is_some());
-        assert!(server.node_id_by_uuid(uuid_admin).await.is_some());
 
         // 不勾选卸载只删数据：不发 Uninstall，直接 204 并断开连接
         let (status, body) = server

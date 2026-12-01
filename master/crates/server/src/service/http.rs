@@ -1,6 +1,6 @@
 mod assets;
 
-use super::{account::AuthContext, rate_limit};
+use super::{account::AuthContext, rate_limit, theme};
 use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State},
@@ -39,6 +39,7 @@ pub enum ErrorCode {
     NodeOffline,
     NodeDisabled,
     NodeUnsupported,
+    NodeReleaseUnavailable,
     PayloadTooLarge,
     ValidationFailed,
     RateLimited,
@@ -61,6 +62,7 @@ impl ErrorCode {
             Self::ValidationFailed => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::UpstreamFailed => StatusCode::BAD_GATEWAY,
+            Self::NodeReleaseUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::NodeTimeout => StatusCode::GATEWAY_TIMEOUT,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -284,6 +286,7 @@ pub(super) fn routes() -> Router {
             "/api/v1/health",
             get(|| async { Json(serde_json::json!({"data": {"status": "ok"}})) }),
         )
+        .route("/themes/{id}/{revision}/{*path}", get(theme::asset))
         .fallback(fallback)
 }
 
@@ -313,7 +316,8 @@ async fn common(State(ips): State<ClientIps>, mut request: Request, next: Next) 
     let path = request.uri().path();
     let group = namespace(path);
     let limit = match path {
-        "/api/v1/themes/import" => 20_000_000,
+        // 文件本身上限为 20 MB，额外预留 multipart 包装。
+        "/api/v1/themes/import" => theme::PACKAGE_SIZE_LIMIT + 64 * 1024,
         "/mcp" => 8 * 1024 * 1024,
         _ => 1024 * 1024,
     };

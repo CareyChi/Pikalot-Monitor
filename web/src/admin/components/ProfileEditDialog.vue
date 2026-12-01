@@ -174,7 +174,7 @@ function handleSubmit(): void {
   margin: 0;
   padding: var(--pk-space-2) var(--pk-space-3);
   border-radius: var(--pk-radius-md);
-  background-color: var(--pk-danger-subtle);
+  background-color: color-mix(in srgb, var(--pk-danger) 16%, transparent);
   color: var(--pk-danger);
   font-size: var(--pk-text-sm);
 }
@@ -188,7 +188,7 @@ function handleSubmit(): void {
 .profile-edit-form__label {
   font-size: var(--pk-text-sm);
   font-weight: 500;
-  color: var(--pk-text-primary);
+  color: var(--pk-foreground);
 }
 
 .profile-edit-form__field-error {

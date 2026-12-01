@@ -6,5 +6,87 @@
   "sdkVersion": "1.0",
   "requires": [],
   "optional": ["traffic", "netcard"],
-  "settingsSchema": []
+  "settingsSchema": [
+    {
+      "key": "cardBlocks",
+      "label": "卡片区块",
+      "type": "list",
+      "default": [
+        { "block": "metrics", "visible": true },
+        { "block": "network", "visible": true },
+        { "block": "traffic", "visible": true }
+      ],
+      "fields": [
+        { "key": "block", "label": "区块", "type": "enum", "default": "metrics", "options": ["metrics", "network", "traffic"] },
+        { "key": "visible", "label": "显示", "type": "boolean", "default": true }
+      ]
+    },
+    { "key": "lightBackground", "label": "亮色背景", "type": "color", "default": "#fafafa" },
+    { "key": "lightForeground", "label": "亮色前景", "type": "color", "default": "#0c0a09" },
+    { "key": "lightCard", "label": "亮色卡片", "type": "color", "default": "#ffffff" },
+    { "key": "lightMuted", "label": "亮色弱化底", "type": "color", "default": "#f5f5f4" },
+    { "key": "lightMutedForeground", "label": "亮色弱化文字", "type": "color", "default": "#78716c" },
+    { "key": "lightBorder", "label": "亮色边框", "type": "color", "default": "#e7e5e4" },
+    { "key": "lightPrimary", "label": "亮色主色", "type": "color", "default": "#1c1917" },
+    { "key": "darkBackground", "label": "暗色背景", "type": "color", "default": "#171411" },
+    { "key": "darkForeground", "label": "暗色前景", "type": "color", "default": "#fafaf9" },
+    { "key": "darkCard", "label": "暗色卡片", "type": "color", "default": "#0c0a09" },
+    { "key": "darkMuted", "label": "暗色弱化底", "type": "color", "default": "#292524" },
+    { "key": "darkMutedForeground", "label": "暗色弱化文字", "type": "color", "default": "#a8a29e" },
+    { "key": "darkBorder", "label": "暗色边框", "type": "color", "default": "#292524" },
+    { "key": "darkPrimary", "label": "暗色主色", "type": "color", "default": "#fafaf9" },
+    { "key": "cardRadius", "label": "卡片圆角", "type": "number", "default": 16 },
+    {
+      "key": "latencyTiers",
+      "label": "延迟档位",
+      "type": "list",
+      "default": [
+        { "id": "hk", "preset": "hk", "name": "", "keywords": "香港,Hong Kong,HongKong", "regions": "hk", "restColor": "#ef4444" },
+        { "id": "asia", "preset": "asia", "name": "", "keywords": "日本,新加坡,东京,上海,西安,镇江,中国,台湾,韩国,澳门", "regions": "jp,sg,cn,tw,kr,mo,my,th,vn,in,id,ph", "restColor": "#ef4444" },
+        { "id": "other", "preset": "other", "name": "", "keywords": "", "regions": "", "restColor": "#ef4444" }
+      ],
+      "fields": [
+        { "key": "id", "label": "档位 ID", "type": "text", "default": "" },
+        { "key": "preset", "label": "预设", "type": "enum", "default": "hk", "options": ["hk", "asia", "other", "custom"] },
+        { "key": "name", "label": "自定义名称", "type": "text", "default": "" },
+        { "key": "keywords", "label": "名称关键词", "type": "text", "default": "" },
+        { "key": "regions", "label": "地区代码", "type": "text", "default": "" },
+        { "key": "restColor", "label": "最后一级颜色", "type": "color", "default": "#22c55e" }
+      ]
+    },
+    {
+      "key": "latencyBounds",
+      "label": "延迟分级",
+      "type": "list",
+      "default": [
+        { "tier": "hk", "color": "#22c55e", "op": "le", "value": 55 },
+        { "tier": "hk", "color": "#fb923c", "op": "le", "value": 90 },
+        { "tier": "asia", "color": "#22c55e", "op": "le", "value": 90 },
+        { "tier": "asia", "color": "#fb923c", "op": "le", "value": 130 },
+        { "tier": "other", "color": "#22c55e", "op": "le", "value": 175 },
+        { "tier": "other", "color": "#eab308", "op": "le", "value": 220 }
+      ],
+      "fields": [
+        { "key": "tier", "label": "所属档位", "type": "text", "default": "" },
+        { "key": "color", "label": "颜色", "type": "color", "default": "#22c55e" },
+        { "key": "op", "label": "比较符", "type": "enum", "default": "le", "options": ["le", "lt"] },
+        { "key": "value", "label": "分界值（毫秒）", "type": "number", "default": 0 }
+      ]
+    },
+    {
+      "key": "lossBounds",
+      "label": "丢包分级",
+      "type": "list",
+      "default": [
+        { "color": "#22c55e", "op": "le", "value": 6 },
+        { "color": "#fb923c", "op": "lt", "value": 14 }
+      ],
+      "fields": [
+        { "key": "color", "label": "颜色", "type": "color", "default": "#22c55e" },
+        { "key": "op", "label": "比较符", "type": "enum", "default": "le", "options": ["le", "lt"] },
+        { "key": "value", "label": "分界值（%）", "type": "number", "default": 0 }
+      ]
+    },
+    { "key": "lossRestColor", "label": "丢包最后一级颜色", "type": "color", "default": "#ef4444" }
+  ]
 }

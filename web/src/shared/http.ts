@@ -99,10 +99,20 @@ export interface RequestOptions {
   onUnauthorized?: UnauthorizedHandler | false
 }
 
+export interface BlobResponse {
+  blob: Blob
+  headers: Headers
+  status: number
+}
+
 export interface HttpClient {
   request<T = void>(path: string, options?: RequestOptions): Promise<T>
   get<T>(path: string, options?: Omit<RequestOptions, 'method' | 'body'>): Promise<T>
   getRaw<T>(path: string, options?: Omit<RequestOptions, 'method' | 'body' | 'raw'>): Promise<T>
+  getBlob(
+    path: string,
+    options?: Omit<RequestOptions, 'method' | 'body' | 'raw'>,
+  ): Promise<BlobResponse>
   post<T = void>(
     path: string,
     body?: unknown,
@@ -184,7 +194,33 @@ export function parseApiErrorResponse(status: number, statusText: string, rawTex
 export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpClient {
   const defaultTimeoutMs = clientOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
-  async function request<T = void>(path: string, options: RequestOptions = {}): Promise<T> {
+  function notifyUnauthorized(
+    apiError: ApiError,
+    path: string,
+    method: HttpMethod,
+    options: RequestOptions,
+  ): void {
+    if (apiError.status !== 401 || apiError.code === 'LOGIN_FAILED') return
+    const handler =
+      options.onUnauthorized === false
+        ? undefined
+        : (options.onUnauthorized ?? clientOptions.onUnauthorized)
+    if (!handler) return
+    try {
+      void Promise.resolve(handler(apiError, { path, method })).catch((error: unknown) => {
+        console.error(error)
+      })
+    } catch (error) {
+      console.error(error)
+    }
+  }
+
+  async function executeRequest<R>(
+    path: string,
+    options: RequestOptions,
+    defaultAccept: string | null,
+    readSuccess: (response: Response) => Promise<R>,
+  ): Promise<R> {
     assertRelativePath(path)
 
     const method: HttpMethod = options.method ?? 'GET'
@@ -192,8 +228,8 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
     const timeoutMs = options.timeoutMs ?? defaultTimeoutMs
     const headers = new Headers(options.headers)
 
-    if (!headers.has('Accept')) {
-      headers.set('Accept', 'application/json')
+    if (defaultAccept && !headers.has('Accept')) {
+      headers.set('Accept', defaultAccept)
     }
 
     if (!options.skipCsrf && !isCsrfExempt(method, path)) {
@@ -240,7 +276,8 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
     }
 
     let response: Response | undefined
-    let text: string
+    let errorText: string | undefined
+    let result: R | undefined
     try {
       response = await fetchFn(path, {
         method,
@@ -249,7 +286,11 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
         credentials: 'same-origin',
         signal: controller.signal,
       })
-      text = response.status === 204 ? '' : await response.text()
+      if (!response.ok) {
+        errorText = response.status === 204 ? '' : await response.text()
+      } else {
+        result = await readSuccess(response)
+      }
     } catch (error) {
       if (timedOut) {
         throw new ApiError({
@@ -278,24 +319,24 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
     }
 
     if (!response.ok) {
-      const apiError = parseApiErrorResponse(response.status, response.statusText, text)
-      if (apiError.status === 401 && apiError.code !== 'LOGIN_FAILED') {
-        const handler =
-          options.onUnauthorized === false
-            ? undefined
-            : (options.onUnauthorized ?? clientOptions.onUnauthorized)
-        if (handler) {
-          try {
-            void Promise.resolve(handler(apiError, { path, method })).catch((error: unknown) => {
-              console.error(error)
-            })
-          } catch (error) {
-            console.error(error)
-          }
-        }
-      }
+      const apiError = parseApiErrorResponse(response.status, response.statusText, errorText ?? '')
+      notifyUnauthorized(apiError, path, method, options)
       throw apiError
     }
+
+    return result as R
+  }
+
+  async function request<T = void>(path: string, options: RequestOptions = {}): Promise<T> {
+    const { status, text } = await executeRequest(
+      path,
+      options,
+      'application/json',
+      async (response) => ({
+        status: response.status,
+        text: response.status === 204 ? '' : await response.text(),
+      }),
+    )
 
     if (!text) {
       return undefined as T
@@ -306,7 +347,7 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
       parsed = JSON.parse(text)
     } catch (error) {
       throw new ApiError({
-        status: response.status,
+        status,
         code: 'INVALID_RESPONSE',
         message: 'Invalid JSON response',
         cause: error,
@@ -319,7 +360,7 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
 
     if (!parsed || typeof parsed !== 'object' || !('data' in parsed)) {
       throw new ApiError({
-        status: response.status,
+        status,
         code: 'INVALID_RESPONSE',
         message: 'Missing data envelope in API response',
       })
@@ -328,10 +369,22 @@ export function createHttpClient(clientOptions: HttpClientOptions = {}): HttpCli
     return (parsed as { data: T }).data
   }
 
+  function getBlob(
+    path: string,
+    options: Omit<RequestOptions, 'method' | 'body' | 'raw'> = {},
+  ): Promise<BlobResponse> {
+    return executeRequest(path, { ...options, method: 'GET' }, null, async (response) => ({
+      blob: await response.blob(),
+      headers: response.headers,
+      status: response.status,
+    }))
+  }
+
   return {
     request,
     get: (path, options) => request(path, { ...options, method: 'GET' }),
     getRaw: (path, options) => request(path, { ...options, method: 'GET', raw: true }),
+    getBlob,
     post: (path, body, options) => request(path, { ...options, method: 'POST', body }),
     put: (path, body, options) => request(path, { ...options, method: 'PUT', body }),
     patch: (path, body, options) => request(path, { ...options, method: 'PATCH', body }),

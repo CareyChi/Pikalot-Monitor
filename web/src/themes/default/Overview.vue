@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useLocale, type ListFilter, type Summary } from '../../theme-sdk'
+import { computed, ref } from 'vue'
+import { useLocale, useThemeSettings, type ListFilter, type Summary } from '../../theme-sdk'
 import { formatByteRate, formatBytes, formatCount } from './format'
 import { getThemeMessages } from './locales'
+import { buildThemeVarsStyle, useSyncThemeRootVars } from './settings'
 
 defineOptions({
   name: 'DefaultOverview',
@@ -12,7 +13,12 @@ const props = defineProps<{
   summary: Summary
 }>()
 
+const overviewEl = ref<HTMLElement | null>(null)
 const locale = useLocale()
+const themeSettings = useThemeSettings()
+const themeVarsStyle = computed(() => buildThemeVarsStyle(themeSettings.value))
+useSyncThemeRootVars(overviewEl, themeVarsStyle)
+
 const messages = computed(() => getThemeMessages(locale.value))
 
 const totalText = computed(() => formatCount(props.summary.total))
@@ -35,7 +41,12 @@ defineExpose({ toggleFilter })
 </script>
 
 <template>
-  <section class="pk-default-overview" :aria-label="messages.overviewLabel">
+  <section
+    ref="overviewEl"
+    class="pk-default-overview"
+    :style="themeVarsStyle"
+    :aria-label="messages.overviewLabel"
+  >
     <div class="pk-default-overview__card">
       <div class="pk-default-overview__title">{{ messages.overviewTotal }}</div>
       <div class="pk-default-overview__metric">

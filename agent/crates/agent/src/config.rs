@@ -7,8 +7,13 @@ use std::{
     io::{self, Write},
     net::Ipv6Addr,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
+use pikalot_protocol::NodeConfig;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,6 +24,8 @@ pub type AgentError = Box<dyn Error + Send + Sync>;
 pub struct Config {
     #[serde(skip)]
     path: PathBuf,
+    #[serde(skip)]
+    log_debug: Arc<AtomicBool>,
     pub server: String,
     pub tls: bool,
     pub insecure_tls: bool,
@@ -44,9 +51,10 @@ pub struct Config {
 }
 
 impl Config {
-    fn defaults() -> Self {
+    pub(crate) fn defaults() -> Self {
         Self {
             path: PathBuf::new(),
+            log_debug: Arc::default(),
             server: String::new(),
             tls: false,
             insecure_tls: false,
@@ -166,6 +174,7 @@ impl Config {
             }
             Some(_) => {}
         }
+        config.log_debug.store(config.debug, Ordering::Relaxed);
         Ok(config)
     }
 
@@ -177,17 +186,99 @@ impl Config {
         &self.secret
     }
 
-    pub(crate) fn switch_endpoint(&mut self, server: String, tls: bool) -> Result<(), AgentError> {
+    /// 返回随下发配置变化的日志过滤条件。
+    pub fn log_filter(&self) -> impl Fn(&tracing::Metadata<'_>) -> bool + Send + Sync + 'static {
+        log_filter(Arc::clone(&self.log_debug))
+    }
+
+    pub(crate) fn read_node_config(&self) -> Result<NodeConfig, AgentError> {
+        self.read_document()?;
+        Ok(self.node_config())
+    }
+
+    fn read_document(&self) -> Result<toml::Table, AgentError> {
         let source = fs::read_to_string(&self.path)?;
-        let mut document: toml::Table = toml::from_str(&source).map_err(redact_toml_error)?;
-        document.insert("server".into(), server.clone().into());
-        document.insert("tls".into(), tls.into());
-        write_config(&self.path, &toml::to_string(&document)?, true)?;
+        toml::from_str(&source).map_err(redact_toml_error)
+    }
+
+    // 两种下行写入均由控制连接串行调用，且每次从磁盘读取最新内容。
+    fn edit_document(
+        &mut self,
+        edit: impl FnOnce(&mut toml::Table) -> Result<(), AgentError>,
+    ) -> Result<(), AgentError> {
+        let mut document = self.read_document()?;
+        edit(&mut document)?;
+        write_config(&self.path, &toml::to_string(&document)?, true)
+    }
+
+    pub(crate) fn switch_endpoint(&mut self, server: String, tls: bool) -> Result<(), AgentError> {
+        self.edit_document(|document| {
+            document.insert("server".into(), server.clone().into());
+            document.insert("tls".into(), tls.into());
+            Ok(())
+        })?;
         self.server = server;
         self.tls = tls;
         Ok(())
     }
 }
+
+fn log_filter(debug: Arc<AtomicBool>) -> impl Fn(&tracing::Metadata<'_>) -> bool {
+    move |metadata| {
+        let target = metadata.target();
+        let level = if debug.load(Ordering::Relaxed) {
+            tracing::Level::DEBUG
+        } else {
+            tracing::Level::INFO
+        };
+        (target == "pikalot_agent" || target.starts_with("pikalot_agent::"))
+            && *metadata.level() <= level
+    }
+}
+
+macro_rules! node_config_fields {
+    ($($field:ident),+ $(,)?) => {
+        impl Config {
+            pub(crate) fn node_config(&self) -> NodeConfig {
+                NodeConfig {
+                    $($field: self.$field,)+
+                    disk_allowlist: self.disk_allowlist.clone(),
+                    nic_allowlist: self.nic_allowlist.clone().into_iter().collect(),
+                }
+            }
+
+            pub(crate) fn set_node_config(&mut self, config: NodeConfig) -> Result<(), AgentError> {
+                let nics: BTreeMap<_, _> = config.nic_allowlist.into_iter().collect();
+                self.edit_document(|document| {
+                    $(document.insert(stringify!($field).into(), toml::Value::try_from(&config.$field)?);)+
+                    document.insert("disk_allowlist".into(), toml::Value::try_from(&config.disk_allowlist)?);
+                    document.insert("nic_allowlist".into(), toml::Value::try_from(&nics)?);
+                    Ok(())
+                })?;
+                $(self.$field = config.$field;)+
+                self.disk_allowlist = config.disk_allowlist;
+                self.nic_allowlist = nics;
+                self.log_debug.store(self.debug, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+    };
+}
+
+node_config_fields!(
+    report_interval_secs,
+    ip_report_period_secs,
+    disable_auto_update,
+    disable_command_execute,
+    disable_force_update,
+    disable_nat,
+    disable_probe,
+    disable_remote_uninstall,
+    temperature,
+    skip_connection_count,
+    skip_process_count,
+    debug,
+);
 
 fn redact_toml_error(error: toml::de::Error) -> AgentError {
     // 解析错误可引用密钥所在行或非法字段值，只报告位置。

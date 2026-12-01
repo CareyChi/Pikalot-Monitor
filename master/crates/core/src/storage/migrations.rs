@@ -79,6 +79,15 @@ pub fn apply(connection: &mut Connection, groups: &[MigrationGroup]) -> Result<(
     for group in groups {
         group.validate_files()?;
         group.runner.run(connection)?;
+        if group.table == CORE_HISTORY_TABLE
+            && group
+                .runner
+                .get_migrations()
+                .iter()
+                .any(|migration| migration.version() == 3)
+        {
+            crate::theme::register_builtin(connection)?;
+        }
     }
     Ok(())
 }
@@ -101,6 +110,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(MAIN_DB_FILENAME);
         let groups = [core()];
+        let embedded = groups[0]
+            .runner
+            .get_migrations()
+            .iter()
+            .map(|migration| (migration.version(), migration.name()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            embedded,
+            [(1, "p1_core"), (2, "p2_monitor"), (3, "p3_theme")]
+        );
         assert!(check(&path, &groups).unwrap());
         assert!(!path.exists());
 
@@ -116,18 +135,67 @@ mod tests {
         assert_eq!(tables, 0);
         apply(&mut connection, &groups).unwrap();
         assert!(!check(&path, &groups).unwrap());
-        let (version, name): (i32, String) = connection
-            .query_row(
-                "SELECT version, name FROM schema_migrations_core",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+        let applied = connection
+            .prepare("SELECT version, name FROM schema_migrations_core ORDER BY version")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!((version, name.as_str()), (1, "p1_core"));
+        assert_eq!(
+            applied,
+            [
+                (1, "p1_core".to_owned()),
+                (2, "p2_monitor".to_owned()),
+                (3, "p3_theme".to_owned()),
+            ]
+        );
 
         let altered_sql = group(CORE_HISTORY_TABLE, &[("V0001__p1_core", "SELECT 1;")]);
         assert!(check(&path, std::slice::from_ref(&altered_sql)).is_err());
         assert!(apply(&mut connection, &[altered_sql]).is_err());
+    }
+
+    #[test]
+    fn p3_upgrades_v2_and_registers_the_embedded_default_theme() {
+        use crate::theme::{self, ThemeManifest};
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut connection = open_writable(&directory.path().join(MAIN_DB_FILENAME)).unwrap();
+        let mut previous = core();
+        previous = MigrationGroup::new(
+            CORE_HISTORY_TABLE,
+            Runner::new(&previous.runner.get_migrations()[..2]),
+        );
+        apply(&mut connection, &[previous]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('active_theme_id', '\"default\"')",
+                [],
+            )
+            .unwrap();
+        apply(&mut connection, &[core()]).unwrap();
+        let id = theme::active_theme_id(&connection).unwrap();
+        let record = theme::read_theme(&connection, &id).unwrap().unwrap();
+        assert!(record.builtin);
+        assert_eq!(record.manifest, theme::builtin_theme().manifest);
+        let manifest: ThemeManifest = serde_json::from_str(&record.manifest).unwrap();
+        assert_eq!(
+            theme::settings_with_defaults(&manifest.settings_schema, None)["cardRadius"],
+            16
+        );
+
+        let settings = json!({"cardRadius": 12}).as_object().unwrap().clone();
+        assert!(theme::write_theme_settings(&connection, &id, Some(&settings)).unwrap());
+        apply(&mut connection, &[core()]).unwrap();
+        assert_eq!(
+            theme::read_theme(&connection, &id)
+                .unwrap()
+                .unwrap()
+                .settings,
+            Some(settings)
+        );
     }
 
     #[test]

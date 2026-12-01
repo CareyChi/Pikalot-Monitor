@@ -1,7 +1,7 @@
 use std::{ffi::OsString, process::ExitCode};
 
 use pikalot_agent::{run, run_uninstall_apply, run_update_apply, version_line, Agent, Config};
-use tracing_subscriber::{filter::Targets, prelude::*};
+use tracing_subscriber::{filter::dynamic_filter_fn, prelude::*};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -48,16 +48,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let level = if config.debug {
-        tracing::Level::DEBUG
-    } else {
-        tracing::Level::INFO
-    };
+    let filter = config.log_filter();
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
                 .with_writer(std::io::stderr)
-                .with_filter(Targets::new().with_target("pikalot_agent", level)),
+                .with_filter(dynamic_filter_fn(move |metadata, _| filter(metadata))),
         )
         .init();
 

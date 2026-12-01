@@ -272,4 +272,33 @@ describe('http 客户端', () => {
     ).rejects.toMatchObject({ status: 401, code: 'LOGIN_FAILED' })
     expect(onUnauthorized).toHaveBeenCalledTimes(1)
   })
+
+  test('getBlob 返回二进制响应、支持超时，且 401 触发 onUnauthorized', async () => {
+    const onUnauthorized = vi.fn()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(new Blob(['zip-data']), {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="demo.zip"' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'UNAUTHENTICATED', message: 'unauthenticated' } }, 401),
+      )
+
+    const client = createHttpClient({ fetchImpl: fetchMock, onUnauthorized })
+
+    const res = await client.getBlob('/api/v1/themes/demo/export?include_settings=false', {
+      timeoutMs: 120_000,
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="demo.zip"')
+    expect(await res.blob.text()).toBe('zip-data')
+
+    await expect(
+      client.getBlob('/api/v1/themes/demo/export?include_settings=true'),
+    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' })
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+  })
 })

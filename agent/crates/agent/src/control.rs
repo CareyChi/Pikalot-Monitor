@@ -1,25 +1,19 @@
-use std::{
-    fmt, future,
-    pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{fmt, future, pin::Pin, sync::Arc, time::Duration};
 
 use futures_util::{
     stream::{SplitSink, SplitStream},
     SinkExt, StreamExt,
 };
 use pikalot_protocol::{
-    envelope::Payload, EndpointResult, Envelope, Hello, Reject, RejectReason, SwitchEndpoint,
+    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
+    Hello, NodeConfig, Reject, RejectReason, StreamErrorCode, StreamKind, SwitchEndpoint,
     UninstallStatus,
 };
 use prost::{encoding, Message as _};
 use tokio::{
     net::TcpStream,
-    sync::{watch, Notify},
+    sync::{oneshot, watch, Notify},
+    task::JoinSet,
     time::{interval_at, sleep, timeout, timeout_at, Instant, Interval, MissedTickBehavior},
 };
 use tokio_tungstenite::{
@@ -30,10 +24,11 @@ use tokio_tungstenite::{
 
 use crate::{
     config::endpoint,
-    downlink::invalid_result,
+    data_stream,
+    downlink::{disabled_result, invalid_result},
     lifecycle::AGENT_VERSION,
     queue::{Frame, Queue, Sender},
-    tls, AgentError, Config, SendError, SendOutcome,
+    terminal, tls, AgentError, Config, SendError, SendOutcome,
 };
 
 const MAX_FRAME: usize = 2 * 1024 * 1024;
@@ -65,9 +60,23 @@ pub struct Session {
     master_protocol_version: u32,
     local_protocol_version: u32,
     sender: Arc<Sender>,
+    settings: watch::Sender<NodeConfig>,
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn for_auto_update_test(
+        compatible: bool,
+        settings: watch::Sender<NodeConfig>,
+    ) -> Self {
+        Self {
+            master_protocol_version: if compatible { 1 } else { 2 },
+            local_protocol_version: 1,
+            sender: Queue::default().sender.clone(),
+            settings,
+        }
+    }
+
     pub fn master_protocol_version(&self) -> u32 {
         self.master_protocol_version
     }
@@ -76,7 +85,31 @@ impl Session {
         self.master_protocol_version == self.local_protocol_version
     }
 
+    /// 获取当前生效的配置。每次处理新任务时读取。
+    pub fn node_config(&self) -> NodeConfig {
+        self.settings.borrow().clone()
+    }
+
+    pub(crate) fn subscribe_config(&self) -> watch::Receiver<NodeConfig> {
+        self.settings.subscribe()
+    }
+
     pub async fn send(&self, payload: Payload) -> Result<SendOutcome, SendError> {
+        self.enqueue(payload, None).await
+    }
+
+    async fn reply_config(&self, payload: Payload) -> Result<(), SendError> {
+        // 配置回报发送后才继续处理可能关闭本连接的地址迁移。
+        let (sent, confirmed) = oneshot::channel();
+        self.enqueue(payload, Some(sent)).await?;
+        confirmed.await.map_err(|_| SendError::Disconnected)
+    }
+
+    async fn enqueue(
+        &self,
+        payload: Payload,
+        sent: Option<oneshot::Sender<()>>,
+    ) -> Result<SendOutcome, SendError> {
         let basic = match &payload {
             Payload::UpdateResult(_) | Payload::UninstallResult(_) => true,
             Payload::HostInfo(_)
@@ -107,14 +140,38 @@ impl Session {
                 bytes: envelope.encode_to_vec().into(),
                 metrics,
                 uninstall_accepted,
+                sent,
             })
             .await
     }
 }
 
 pub async fn run(config: Config, handler: impl ControlHandler) {
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    run_with_shutdown(config, handler, shutdown_rx).await;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let running = run_with_shutdown(config, handler, shutdown_rx);
+    #[cfg(target_os = "linux")]
+    {
+        let signals = match terminal::ShutdownSignals::install() {
+            Ok(signals) => signals,
+            Err(error) => {
+                tracing::error!(%error, "注册节点退出信号失败");
+                return;
+            }
+        };
+        tokio::pin!(running);
+        tokio::select! {
+            () = &mut running => {}
+            () = signals.wait() => {
+                shutdown_tx.send_replace(true);
+                running.await;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _shutdown_tx = shutdown_tx;
+        running.await;
+    }
 }
 
 pub(crate) async fn run_with_shutdown(
@@ -126,17 +183,19 @@ pub(crate) async fn run_with_shutdown(
         .trim()
         .parse()
         .expect("协议版本文件须为正整数");
+    let settings = watch::Sender::new(config.node_config());
     let mut retry = FIRST_RETRY;
     let mut processed_seq = 0;
-    let uninstalling = AtomicBool::new(false);
+    let uninstalling = watch::Sender::new(false);
+    let mut data_tasks = DataTasks::new();
     loop {
         if *shutdown.borrow() {
-            return;
+            break;
         }
         let hello = registration(&config, protocol_version, &config.server, config.tls, false);
         let establish_result = tokio::select! {
             biased;
-            _ = wait_shutdown(&mut shutdown) => return,
+            _ = wait_shutdown(&mut shutdown) => break,
             result = establish(hello, config.insecure_tls) => result,
         };
         let error = match establish_result {
@@ -147,6 +206,7 @@ pub(crate) async fn run_with_shutdown(
                     master_protocol_version: master_version,
                     local_protocol_version: protocol_version,
                     sender: Arc::clone(&queue.sender),
+                    settings: settings.clone(),
                 };
                 tracing::info!(master_version, "节点控制连接已建立");
                 handler.connected(&session, &config);
@@ -159,22 +219,24 @@ pub(crate) async fn run_with_shutdown(
                     &mut processed_seq,
                     &uninstalling,
                     &mut shutdown,
+                    &mut data_tasks,
                 )
                 .await
                 {
-                    Ok(End::Shutdown) => return,
-                    Ok(End::EndpointReady(_)) => continue,
+                    Ok(End::Shutdown) => break,
+                    Ok(End::EndpointReady(_)) if !*uninstalling.borrow() => continue,
+                    Ok(End::EndpointReady(_)) => "节点正在卸载".into(),
                     Ok(End::PeerClosed) => "主控关闭控制连接".into(),
                     Err(error) => error,
                 }
             }
             Err(error) => error,
         };
-        if uninstalling.load(Ordering::Acquire) {
+        if *uninstalling.borrow() {
             // 发出 accepted 后服务进程保持运行但不再重连，直到卸载进程停止服务。
             tracing::info!("已接受远程卸载，停止重连并等待服务停止");
             wait_shutdown(&mut shutdown).await;
-            return;
+            break;
         }
         tracing::warn!(
             reason = %error.to_string().replace(config.secret(), "[已隐藏]"),
@@ -183,11 +245,12 @@ pub(crate) async fn run_with_shutdown(
         );
         tokio::select! {
             biased;
-            _ = wait_shutdown(&mut shutdown) => return,
+            _ = wait_shutdown(&mut shutdown) => break,
             _ = sleep(retry) => {}
         }
         retry = (retry * 2).min(MAX_RETRY);
     }
+    data_tasks.shutdown().await;
 }
 
 async fn wait_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -340,6 +403,28 @@ enum End {
     EndpointReady(EndpointResult),
 }
 
+struct DataTasks {
+    files: JoinSet<()>,
+    terminals: JoinSet<()>,
+    stop: watch::Sender<bool>,
+}
+
+impl DataTasks {
+    fn new() -> Self {
+        Self {
+            files: JoinSet::new(),
+            terminals: JoinSet::new(),
+            stop: watch::Sender::new(false),
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        self.stop.send_replace(true);
+        self.files.shutdown().await;
+        while self.terminals.join_next().await.is_some() {}
+    }
+}
+
 #[cfg(test)]
 async fn serve(
     socket: Socket,
@@ -349,7 +434,7 @@ async fn serve(
     config: &mut Config,
     processed_seq: &mut u64,
 ) -> Result<End, AgentError> {
-    let uninstalling = AtomicBool::new(false);
+    let uninstalling = watch::Sender::new(false);
     let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
     serve_inner(
         socket,
@@ -360,6 +445,7 @@ async fn serve(
         processed_seq,
         &uninstalling,
         &mut shutdown_rx,
+        &mut DataTasks::new(),
     )
     .await
 }
@@ -372,17 +458,22 @@ async fn serve_inner(
     handler: &mut impl ControlHandler,
     config: &mut Config,
     processed_seq: &mut u64,
-    uninstalling: &AtomicBool,
+    uninstalling: &watch::Sender<bool>,
     shutdown: &mut watch::Receiver<bool>,
+    data_tasks: &mut DataTasks,
 ) -> Result<End, AgentError> {
     let (mut sink, mut stream) = socket.split();
     let pong = Notify::new();
+    let mut uninstall_rx = uninstalling.subscribe();
     let end = tokio::select! {
         biased;
         _ = wait_shutdown(shutdown) => Ok(End::Shutdown),
-        result = receive(&mut stream, &pong, session, handler, config, processed_seq) => result,
+        result = receive(&mut stream, &pong, session, handler, config, processed_seq, data_tasks, &mut uninstall_rx) => result,
         result = transmit(&mut sink, &pong, &queue, uninstalling) => result,
     };
+    if matches!(end, Ok(End::Shutdown)) || *uninstalling.borrow() {
+        data_tasks.shutdown().await;
+    }
     drop(queue);
     handler.disconnected();
     let end = end?;
@@ -403,6 +494,7 @@ async fn serve_inner(
     Ok(end)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn receive(
     stream: &mut SplitStream<Socket>,
     pong: &Notify,
@@ -410,18 +502,23 @@ async fn receive(
     handler: &mut impl ControlHandler,
     config: &mut Config,
     processed_seq: &mut u64,
+    data_tasks: &mut DataTasks,
+    uninstalling: &mut watch::Receiver<bool>,
 ) -> Result<End, AgentError> {
     let mut pending_probe: Option<(SwitchEndpoint, Probe)> = None;
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
     loop {
         tokio::select! {
             biased;
+            _ = uninstalling.changed() => data_tasks.shutdown().await,
+            _ = data_tasks.files.join_next(), if !data_tasks.files.is_empty() => {}
+            _ = data_tasks.terminals.join_next(), if !data_tasks.terminals.is_empty() => {}
             message = timeout_at(idle_deadline, stream.next()) => {
                 idle_deadline = Instant::now() + IDLE_TIMEOUT;
                 match message? {
                     Some(Ok(Message::Binary(bytes))) => match decode(&bytes)? {
                         Some(Payload::SwitchEndpoint(request)) => {
-                            if session.business_enabled() && request.seq >= *processed_seq {
+                            if session.business_enabled() && request.seq >= *processed_seq && !*uninstalling.borrow() {
                                 *processed_seq = request.seq;
                                 let hello = registration(
                                     config, session.local_protocol_version, &request.address,
@@ -430,7 +527,10 @@ async fn receive(
                                 pending_probe = Some((request, Box::pin(probe_endpoint(hello, config.insecure_tls))));
                             }
                         }
-                        Some(payload) => dispatch(payload, session, handler).await?,
+                        Some(payload) => {
+                            let stopping = *uninstalling.borrow();
+                            dispatch(payload, session, handler, config, data_tasks, stopping).await?;
+                        }
                         None => {}
                     },
                     Some(Ok(Message::Pong(_))) => {}
@@ -466,7 +566,7 @@ async fn transmit(
     sink: &mut SplitSink<Socket, Message>,
     pong: &Notify,
     queue: &Queue,
-    uninstalling: &AtomicBool,
+    uninstalling: &watch::Sender<bool>,
 ) -> Result<End, AgentError> {
     let mut ping = ping_clock();
     loop {
@@ -474,9 +574,12 @@ async fn transmit(
             _ = ping.tick() => timeout(IDLE_TIMEOUT, sink.send(Message::Ping(Default::default()))).await??,
             _ = pong.notified() => timeout(IDLE_TIMEOUT, sink.flush()).await??,
             frame = queue.recv() => {
+                if frame.uninstall_accepted && !*uninstalling.borrow() {
+                    uninstalling.send_replace(true);
+                }
                 timeout(IDLE_TIMEOUT, sink.send(Message::Binary(frame.bytes))).await??;
-                if frame.uninstall_accepted {
-                    uninstalling.store(true, Ordering::Release);
+                if let Some(sent) = frame.sent {
+                    let _ = sent.send(());
                 }
             }
         }
@@ -488,6 +591,9 @@ async fn dispatch(
     payload: Payload,
     session: &Session,
     handler: &mut impl ControlHandler,
+    config: &mut Config,
+    data_tasks: &mut DataTasks,
+    uninstalling: bool,
 ) -> Result<(), AgentError> {
     match &payload {
         Payload::Reject(reject) => return Err(Rejected(reject.clone()).into()),
@@ -501,12 +607,91 @@ async fn dispatch(
             if session.business_enabled() => {}
         _ => return Ok(()),
     }
+    let payload = match payload {
+        Payload::OpenStream(request) if request.kind == StreamKind::Terminal as i32 => {
+            return terminal::dispatch(
+                request,
+                session,
+                config,
+                &mut data_tasks.terminals,
+                data_tasks.stop.subscribe(),
+            )
+            .await;
+        }
+        payload => payload,
+    };
+
     if let Some(failure) = invalid_result(&payload) {
+        if matches!(
+            failure,
+            Payload::ConfigData(_) | Payload::ConfigSetResult(_)
+        ) {
+            session.reply_config(failure).await?;
+        } else {
+            session.send(failure).await?;
+        }
+        return Ok(());
+    }
+    let disabled = disabled_result(&payload, &session.settings.borrow());
+    if let Some(failure) = disabled {
         session.send(failure).await?;
         return Ok(());
     }
-    if !handler.message(session, payload) {
-        tracing::debug!("未处理下行消息");
+    match payload {
+        Payload::ConfigGet(request) => {
+            let mut result = ConfigData {
+                request_id: request.request_id,
+                ..Default::default()
+            };
+            match config.read_node_config() {
+                Ok(current) => result.config = Some(current),
+                Err(error) => {
+                    result.error_code = Some(ConfigErrorCode::ConfigErrorFailed as i32);
+                    result.error = Some(error.to_string());
+                }
+            }
+            session.reply_config(Payload::ConfigData(result)).await?;
+        }
+        Payload::ConfigSet(request) => {
+            let mut result = ConfigSetResult {
+                request_id: request.request_id,
+                ..Default::default()
+            };
+            let next = request.config.expect("下发配置已校验");
+            match config.set_node_config(next) {
+                Ok(()) => {
+                    session.settings.send_replace(config.node_config());
+                    result.success = true;
+                }
+                Err(error) => result.error = error.to_string(),
+            }
+            session
+                .reply_config(Payload::ConfigSetResult(result))
+                .await?;
+        }
+        Payload::OpenStream(request) if request.kind == StreamKind::File as i32 => {
+            if uninstalling {
+                session
+                    .send(data_stream::error(
+                        request.token,
+                        StreamErrorCode::StreamErrorFailed,
+                        "节点正在卸载".into(),
+                    ))
+                    .await?;
+            } else {
+                data_stream::spawn_file(
+                    &mut data_tasks.files,
+                    session.clone(),
+                    config,
+                    request.token,
+                );
+            }
+        }
+        payload => {
+            if !handler.message(session, payload) {
+                tracing::debug!("未处理下行消息");
+            }
+        }
     }
     Ok(())
 }

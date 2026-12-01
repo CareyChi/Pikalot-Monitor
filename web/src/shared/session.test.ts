@@ -82,7 +82,6 @@ describe('session 会话状态与双 401 处理', () => {
     expect(u1).toEqual({ id: 1, username: 'admin', role: 'admin' })
     expect(u2).toEqual(u1)
     expect(session2.isAuthenticated).toBe(true)
-    expect(session2.isAdmin).toBe(true)
     expect(session2.getCsrfToken()).toBe('csrf-init-1')
     expect(fetchAuthed).toHaveBeenCalledTimes(1)
     expect(events).toEqual([
@@ -93,6 +92,34 @@ describe('session 会话状态与双 401 处理', () => {
         reason: 'init',
       },
     ])
+  })
+
+  test.each([
+    ['member', 1_800_000_000_000],
+    ['admin', 1],
+  ])('拒绝非有效管理员会话（%s，过期时间 %s）', async (role, expires_at) => {
+    const response = () =>
+      jsonResponse({
+        data: {
+          user: { id: 1, username: 'user', role },
+          csrf_token: 'csrf-rejected',
+          expires_at,
+        },
+      })
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => response())
+      .mockImplementationOnce(async () => response())
+    const session = useSessionStore()
+    const onIdentityChange = vi.fn()
+    session.configure({ fetchImpl })
+    session.onIdentityChange(onIdentityChange)
+
+    await expect(session.ensureInitialized()).resolves.toBeNull()
+    await expect(session.login({ username: 'user', password: 'password123' }))
+      .rejects.toMatchObject({ status: 401, code: 'LOGIN_FAILED' })
+    expect(session.isAuthenticated).toBe(false)
+    expect(session.getCsrfToken()).toBeNull()
+    expect(onIdentityChange).not.toHaveBeenCalled()
   })
 
   test('登录、定时续期与登出按 API09/11/12 执行，CSRF 令牌只存内存', async () => {
@@ -107,7 +134,7 @@ describe('session 会话状态与双 401 处理', () => {
       .mockResolvedValueOnce(
         jsonResponse({
           data: {
-            user: { id: 2, username: 'alice', role: 'member' },
+            user: { id: 2, username: 'alice', role: 'admin' },
             csrf_token: 'csrf-secret-mem',
             expires_at: 1_800_000_000_000,
           },
@@ -124,7 +151,6 @@ describe('session 会话状态与双 401 处理', () => {
 
     await session.login({ username: 'alice', password: 'password123' })
     expect(session.isAuthenticated).toBe(true)
-    expect(session.isAdmin).toBe(false)
     expect(session.getCsrfToken()).toBe('csrf-secret-mem')
     expect(local.length).toBe(0)
     expect(sess.length).toBe(0)
@@ -291,7 +317,7 @@ describe('session 会话状态与双 401 处理', () => {
       .mockResolvedValueOnce(
         jsonResponse({
           data: {
-            user: { id: 3, username: 'bob', role: 'member' },
+            user: { id: 3, username: 'bob', role: 'admin' },
             csrf_token: 'csrf-keep',
             expires_at: 1_800_000_000_000,
           },

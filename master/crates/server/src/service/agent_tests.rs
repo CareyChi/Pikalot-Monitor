@@ -51,7 +51,11 @@ impl TestServer {
             },
         )
         .unwrap();
-        let db = Arc::new(Database::open(path).unwrap());
+        Self::serve(config, dir).await
+    }
+
+    async fn serve(config: AgentConfig, dir: tempfile::TempDir) -> Self {
+        let db = Arc::new(Database::open(dir.path().join(MAIN_DB_FILENAME)).unwrap());
         let admin_secret: String = db
             .read(|conn| {
                 Ok(conn.query_row(
@@ -222,6 +226,506 @@ async fn client_recv_payload(socket: &mut ClientSocket) -> Option<Payload> {
             other => panic!("unexpected ws message: {other:?}"),
         }
     }
+}
+
+async fn monitor_node(server: &TestServer, uuid: &str, version: u32) -> ClientSocket {
+    let mut socket = server.connect().await;
+    let mut hello = sample_hello(&server.admin_secret, uuid);
+    hello.protocol_version = version;
+    client_send(&mut socket, Payload::Hello(hello)).await;
+    assert!(matches!(
+        client_recv_payload(&mut socket).await,
+        Some(Payload::Welcome(_))
+    ));
+    socket
+}
+
+async fn next_probe(socket: &mut ClientSocket) -> pikalot_protocol::ProbeTask {
+    match client_recv_payload(socket).await {
+        Some(Payload::ProbeTask(task)) => task,
+        other => panic!("预期监测任务，实际收到 {other:?}"),
+    }
+}
+
+async fn reply_probe(
+    socket: &mut ClientSocket,
+    task: &pikalot_protocol::ProbeTask,
+    latency_ms: Option<f64>,
+    certificate: Option<pikalot_protocol::probe_result::Certificate>,
+) {
+    client_send(
+        socket,
+        Payload::ProbeResult(ProbeResult {
+            task_id: task.task_id,
+            service_id: task.service_id,
+            success: latency_ms.is_some(),
+            latency_ms,
+            certificate,
+            error: if latency_ms.is_some() {
+                String::new()
+            } else {
+                "探测失败".into()
+            },
+            large_packet_used: false,
+        }),
+    )
+    .await;
+}
+
+async fn stored_probes(server: &TestServer) -> Vec<(i64, f64)> {
+    server
+        .db
+        .read(|conn| {
+            let rows = conn
+                .prepare("SELECT ts, latency_ms FROM probe_records ORDER BY ts")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
+    use pikalot_core::monitoring::{
+        self, MonitoringEvents, ProbeMode, ServiceConfig, ServiceWrite,
+    };
+    let server = TestServer::start(AgentConfig::default()).await;
+    let events = MonitoringEvents::default();
+    let stop = CancellationToken::new();
+    let worker = crate::service::probe_scheduler::start(
+        server.db.clone(),
+        server.hub.clone(),
+        &events,
+        2,
+        stop.clone(),
+    );
+    let mut socket = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440201",
+        master_protocol_version(),
+    )
+    .await;
+    let mut incompatible = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440202",
+        master_protocol_version() + 1,
+    )
+    .await;
+    let mut config = ServiceConfig {
+        name: "测试监测".into(),
+        kind: "tcp".into(),
+        target: "example.com:443".into(),
+        interval_secs: 1,
+        probe_mode: Some(ProbeMode::Large),
+        ..ServiceConfig::default()
+    };
+    let id = monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Create { owner_id: 1 },
+        config.clone(),
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap()
+    .id;
+    let first = next_probe(&mut socket).await;
+    assert_eq!(first.service_id, id as u64);
+    assert_eq!(first.r#type, pikalot_protocol::ProbeType::Tcp as i32);
+    assert_eq!(first.target, config.target);
+    assert!(first.large_packet);
+    assert_eq!(first.packet_size, Some(1200));
+    let since = Instant::now();
+    pikalot_core::settings::update_system_settings_and_monitoring(
+        &server.db,
+        serde_json::json!({"default_packet_size": 888})
+            .as_object()
+            .unwrap()
+            .clone(),
+        events.clone(),
+        |_| Ok(|| {}),
+    )
+    .await
+    .unwrap();
+    let second = next_probe(&mut socket).await;
+    assert!(since.elapsed() >= Duration::from_millis(900));
+    assert_ne!(first.task_id, second.task_id);
+    assert_eq!(second.packet_size, Some(888));
+    assert!(timeout(Duration::from_millis(100), incompatible.next())
+        .await
+        .is_err());
+    config.target = "example.com:8443".into();
+    config.packet_size = Some(900);
+    monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Replace { id, scope: None },
+        config.clone(),
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    let edited = next_probe(&mut socket).await;
+    let edited_at = Instant::now();
+    assert_eq!(edited.target, config.target);
+    assert_eq!(edited.packet_size, Some(900));
+    config.cover = "include".into();
+    monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Replace { id, scope: None },
+        config.clone(),
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    assert!(timeout(Duration::from_millis(150), socket.next())
+        .await
+        .is_err());
+    config.cover = "exclude".into();
+    monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Replace { id, scope: None },
+        config.clone(),
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    let restored = next_probe(&mut socket).await;
+    assert_ne!(restored.task_id, edited.task_id);
+    assert!(edited_at.elapsed() >= Duration::from_millis(900));
+    config.cover = "include".into();
+    monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Replace { id, scope: None },
+        config,
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    assert!(timeout(Duration::from_millis(1100), socket.next())
+        .await
+        .is_err());
+    stop.cancel();
+    worker.await.unwrap();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn monitor_probe_retries_the_same_slot_when_the_queue_is_full() {
+    use pikalot_core::monitoring::{self, MonitoringEvents, ServiceConfig, ServiceWrite};
+    let server = TestServer::start(AgentConfig::default()).await;
+    let mut socket = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440208",
+        master_protocol_version(),
+    )
+    .await;
+    let node_id = server.hub.snapshot_states()[0].node_id;
+    let (tx, mut rx) = mpsc::channel(1);
+    let reserved = tx.clone().reserve_owned().await.unwrap();
+    let _socket_outbound = std::mem::replace(
+        &mut server
+            .hub
+            .inner
+            .hub_state
+            .write()
+            .unwrap()
+            .connections
+            .get_mut(&node_id)
+            .unwrap()
+            .outbound,
+        tx,
+    );
+    let events = MonitoringEvents::default();
+    let service = monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Create { owner_id: 1 },
+        ServiceConfig {
+            name: "队列暂满监测".into(),
+            target: "https://example.com".into(),
+            interval_secs: 30,
+            ..ServiceConfig::default()
+        },
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    let previous_task = server.hub.inner.last_request_id.load(Ordering::Relaxed);
+    let stop = CancellationToken::new();
+    let worker = crate::service::probe_scheduler::start(
+        server.db.clone(),
+        server.hub.clone(),
+        &events,
+        1,
+        stop.clone(),
+    );
+    timeout(Duration::from_secs(3), async {
+        while server.hub.inner.last_request_id.load(Ordering::Relaxed) == previous_task {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let full_task = server.hub.inner.last_request_id.load(Ordering::Relaxed);
+    let released_at = Instant::now();
+    reserved.release();
+    let frame = timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(released_at.elapsed() >= Duration::from_millis(850));
+    let Some(Payload::ProbeTask(task)) = decode_envelope(&frame.bytes).unwrap() else {
+        panic!("预期收到监测任务");
+    };
+    assert_eq!(task.service_id, service.id as u64);
+    assert_ne!(task.task_id, full_task);
+    let rejected = pikalot_protocol::ProbeTask {
+        task_id: full_task,
+        ..task.clone()
+    };
+    reply_probe(&mut socket, &rejected, Some(99.0), None).await;
+    reply_probe(&mut socket, &task, Some(11.0), None).await;
+    assert!(timeout(Duration::from_millis(1100), rx.recv())
+        .await
+        .is_err());
+    assert_eq!(
+        stored_probes(&server).await,
+        vec![(server.hub.now_ms(), 11.0)]
+    );
+    stop.cancel();
+    worker.await.unwrap();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn monitor_probe_spreads_dispatch_across_covered_nodes() {
+    use pikalot_core::monitoring::{self, MonitoringEvents, ServiceConfig, ServiceWrite};
+    let server = TestServer::start(AgentConfig::default()).await;
+    let events = MonitoringEvents::default();
+    let stop = CancellationToken::new();
+    let worker = crate::service::probe_scheduler::start(
+        server.db.clone(),
+        server.hub.clone(),
+        &events,
+        2,
+        stop.clone(),
+    );
+    let mut first = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440206",
+        master_protocol_version(),
+    )
+    .await;
+    let mut second = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440207",
+        master_protocol_version(),
+    )
+    .await;
+    monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Create { owner_id: 1 },
+        ServiceConfig {
+            name: "错峰监测".into(),
+            target: "https://example.com".into(),
+            interval_secs: 1,
+            ..ServiceConfig::default()
+        },
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    let (first_at, second_at) = tokio::join!(
+        async {
+            next_probe(&mut first).await;
+            Instant::now()
+        },
+        async {
+            next_probe(&mut second).await;
+            Instant::now()
+        },
+    );
+    assert!(second_at - first_at >= Duration::from_millis(350));
+    let next = next_probe(&mut first).await;
+    assert!(first_at.elapsed() >= Duration::from_millis(900));
+    assert_ne!(next.task_id, next_probe(&mut second).await.task_id);
+    stop.cancel();
+    worker.await.unwrap();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_old_tasks() {
+    use pikalot_core::monitoring::{self, MonitoringEvents, ServiceConfig, ServiceWrite};
+    let server = TestServer::start(AgentConfig::default()).await;
+    let events = MonitoringEvents::default();
+    let stop = CancellationToken::new();
+    let worker = crate::service::probe_scheduler::start(
+        server.db.clone(),
+        server.hub.clone(),
+        &events,
+        2,
+        stop.clone(),
+    );
+    let uuid = "550e8400-e29b-41d4-a716-446655440203";
+    let mut socket = monitor_node(&server, uuid, master_protocol_version()).await;
+    let node_id = server.hub.snapshot_states()[0].node_id;
+    let mut other = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440204",
+        master_protocol_version(),
+    )
+    .await;
+    let id = monitoring::save(
+        &server.db,
+        &events,
+        ServiceWrite::Create { owner_id: 1 },
+        ServiceConfig {
+            name: "证书监测".into(),
+            target: "https://example.com".into(),
+            interval_secs: 1,
+            cover: "include".into(),
+            server_ids: vec![node_id],
+            ..ServiceConfig::default()
+        },
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap()
+    .id;
+    let first = next_probe(&mut socket).await;
+    let mut cert = pikalot_protocol::probe_result::Certificate {
+        not_after: 2_000_000_000_000,
+        issuer: "测试颁发者".into(),
+        sha256: "a".repeat(64),
+    };
+    reply_probe(&mut other, &first, Some(999.0), None).await;
+    reply_probe(&mut socket, &first, Some(20.0), Some(cert.clone())).await;
+    let old = next_probe(&mut socket).await;
+    assert!(stored_probes(&server).await.is_empty());
+    assert_eq!(
+        monitoring::list(&server.db, None).await.unwrap()[0]
+            .certificate
+            .as_ref()
+            .unwrap()
+            .sha256,
+        cert.sha256
+    );
+    assert!(server.hub.disconnect_node(node_id));
+    assert!(client_recv_payload(&mut socket).await.is_none());
+    let mut socket = monitor_node(&server, uuid, master_protocol_version()).await;
+    let current = next_probe(&mut socket).await;
+    assert_ne!(current.task_id, old.task_id);
+    let last_ts = server.clock.fetch_add(10, Ordering::SeqCst) + 10;
+    cert.sha256 = "b".repeat(64);
+    reply_probe(&mut socket, &old, Some(999.0), None).await;
+    reply_probe(&mut socket, &current, None, Some(cert.clone())).await;
+    reply_probe(&mut socket, &current, Some(999.0), None).await;
+    let third = next_probe(&mut socket).await;
+    assert_eq!(stored_probes(&server).await, vec![(last_ts, 10.0)]);
+    assert_eq!(
+        monitoring::list(&server.db, None).await.unwrap()[0]
+            .certificate
+            .as_ref()
+            .unwrap()
+            .sha256,
+        cert.sha256
+    );
+    reply_probe(&mut socket, &third, None, None).await;
+    let fourth = next_probe(&mut socket).await;
+    let zero_ts = server.clock.fetch_add(10, Ordering::SeqCst) + 10;
+    reply_probe(&mut socket, &fourth, None, None).await;
+    let fifth = next_probe(&mut socket).await;
+    assert_eq!(
+        stored_probes(&server).await,
+        vec![(last_ts, 10.0), (zero_ts, 0.0)]
+    );
+    reply_probe(&mut socket, &fifth, Some(0.0), None).await;
+    let sixth = next_probe(&mut socket).await;
+    let mixed_ts = server.clock.fetch_add(10, Ordering::SeqCst) + 10;
+    reply_probe(&mut socket, &sixth, None, None).await;
+    let seventh = next_probe(&mut socket).await;
+    assert_eq!(
+        stored_probes(&server).await,
+        vec![(last_ts, 10.0), (zero_ts, 0.0), (mixed_ts, 0.005)]
+    );
+    monitoring::delete(&server.db, &events, None, vec![id])
+        .await
+        .unwrap();
+    reply_probe(&mut socket, &seventh, Some(44.0), None).await;
+    assert!(timeout(Duration::from_millis(1100), socket.next())
+        .await
+        .is_err());
+    monitoring::write_probe_result(
+        &server.db,
+        monitoring::ProbeWrite {
+            node_id,
+            service_id: id,
+            kind: "http".into(),
+            target: "https://example.com".into(),
+            received_at: mixed_ts + 10,
+            latency_ms: Some(44.0),
+            certificate: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored_probes(&server).await.len(), 3);
+    stop.cancel();
+    worker.await.unwrap();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn monitor_probe_node_deletion_triggers_background_cleanup() {
+    let server = TestServer::start(AgentConfig::default()).await;
+    let stop = CancellationToken::new();
+    let cleanup = crate::service::probe_scheduler::ProbeCleanup::default();
+    let worker = cleanup.start(server.db.clone(), server.hub.clone(), stop.clone());
+    server.hub.register_probe_cleanup(cleanup);
+    let _socket = monitor_node(
+        &server,
+        "550e8400-e29b-41d4-a716-446655440205",
+        master_protocol_version(),
+    )
+    .await;
+    let node_id = server.hub.snapshot_states()[0].node_id;
+    let now = server.hub.now_ms();
+    server
+        .db
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO services (id, owner_id, name, target, created_at, updated_at)
+            VALUES (1, 1, '测试', 'https://example.com', ?1, ?1)",
+                [now],
+            )?;
+            tx.execute(
+                "INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
+            VALUES (?1, ?2, 1, 5)",
+                [node_id, now],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(server.hub.delete_nodes(vec![node_id], None).await.unwrap());
+    timeout(Duration::from_secs(2), async {
+        while !stored_probes(&server).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.cancel();
+    worker.await.unwrap();
+    server.shutdown().await;
 }
 
 async fn expect_closed(socket: &mut ClientSocket, limit: Duration) {
@@ -2027,6 +2531,284 @@ async fn connect_test_node(server: &TestServer) -> (ClientSocket, i64) {
         Some(Payload::Welcome(_))
     ));
     (ws, server.hub.snapshot_states()[0].node_id)
+}
+
+#[tokio::test]
+async fn extension_traffic_websocket_flush_restart_and_module_switch() {
+    use crate::service::{ext_traffic::TrafficRecorder, extensions, snapshot::SnapshotStore};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use pikalot_core::account::{login, CreatedSession};
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    async fn register(server: &TestServer) -> Arc<TrafficRecorder> {
+        let traffic = Arc::new(TrafficRecorder::load_from_db(&server.db).await.unwrap());
+        server.hub.register_metrics_sink(traffic.clone());
+        traffic
+    }
+
+    async fn restart(server: TestServer) -> TestServer {
+        server.port_closing.cancel();
+        server.hub.shutdown().await;
+        server.server_task.await.unwrap();
+        drop(server.hub);
+        drop(server.db);
+        TestServer::serve(AgentConfig::default(), server._dir).await
+    }
+
+    async fn report(server: &TestServer, socket: &mut ClientSocket, node_id: i64, rx: u64) {
+        client_send(
+            socket,
+            Payload::Metrics(Metrics {
+                boot_time: 100,
+                net_down_total: rx,
+                net_up_total: 2 * rx,
+                ..Default::default()
+            }),
+        )
+        .await;
+        timeout(Duration::from_secs(2), async {
+            while server
+                .hub
+                .node_state(node_id)
+                .and_then(|state| state.metrics)
+                .is_none_or(|metrics| metrics.net_down_total != rx)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn stored(server: &TestServer, node_id: i64) -> (Option<(i64, i64)>, Option<(i64, i64)>) {
+        server
+            .db
+            .read(move |conn| {
+                use rusqlite::OptionalExtension;
+                let records = conn
+                    .query_row(
+                        "SELECT in_bytes, out_bytes FROM ext_traffic_records WHERE node_id = ?1",
+                        [node_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let baseline = conn
+                    .query_row(
+                        "SELECT rx_total, tx_total FROM ext_traffic_baselines WHERE node_id = ?1",
+                        [node_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                Ok((records, baseline))
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn run_sql(server: &TestServer, sql: &'static str) {
+        server
+            .db
+            .write(move |tx| Ok(tx.execute_batch(sql)?))
+            .await
+            .unwrap();
+    }
+
+    async fn toggle(
+        server: &TestServer,
+        traffic: &Arc<TrafficRecorder>,
+        admin: &CreatedSession,
+        enabled: bool,
+    ) -> StatusCode {
+        let now = server.hub.now_ms();
+        let auth = AuthContext::with_clock(server.db.clone(), Arc::new(move || now));
+        let snapshot = SnapshotStore::new(server.db.clone(), server.hub.clone(), 3);
+        let ips = ClientIps::new(
+            vec![],
+            IpSource::new(true, String::new()).unwrap(),
+            IpSource::new(true, String::new()).unwrap(),
+        );
+        http::finish(extensions::mount(http::routes()), ips)
+            .layer(Extension(auth))
+            .layer(Extension(snapshot))
+            .layer(Extension(traffic.clone()))
+            .oneshot(
+                Request::put("/api/v1/ext/traffic/module")
+                    .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                    .header("cookie", format!("pikalot_session={}", admin.token))
+                    .header("x-csrf-token", &admin.session.csrf_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"enabled": enabled}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    let server = TestServer::start(AgentConfig::default()).await;
+    server
+        .db
+        .migrate(extensions::migration_groups())
+        .await
+        .unwrap();
+    register(&server).await;
+    let admin = login(
+        &server.db,
+        "admin",
+        "adminpass",
+        "127.0.0.1",
+        server.hub.now_ms(),
+    )
+    .await
+    .unwrap();
+    let (mut ws, node_id) = connect_test_node(&server).await;
+    run_sql(&server, "UPDATE nodes SET hidden_for_guest = 1").await;
+    report(&server, &mut ws, node_id, 100).await;
+    report(&server, &mut ws, node_id, 110).await;
+    run_sql(
+        &server,
+        "CREATE TEMP TRIGGER reject_baseline BEFORE INSERT ON ext_traffic_baselines
+                      BEGIN SELECT RAISE(ABORT, '模拟扩展刷盘失败'); END",
+    )
+    .await;
+    assert!(server.hub.flush_dirty_metrics().await.is_err());
+    assert_eq!(stored(&server, node_id).await, (None, None));
+    run_sql(&server, "DROP TRIGGER reject_baseline").await;
+    server.hub.flush_dirty_metrics().await.unwrap();
+    server.hub.flush_dirty_metrics().await.unwrap();
+    assert_eq!(
+        stored(&server, node_id).await,
+        (Some((10, 20)), Some((110, 220)))
+    );
+
+    report(&server, &mut ws, node_id, 115).await;
+    server.hub.flush_on_shutdown().await.unwrap();
+    assert_eq!(
+        stored(&server, node_id).await,
+        (Some((15, 30)), Some((115, 230)))
+    );
+    drop(ws);
+    let server = restart(server).await;
+    let traffic = register(&server).await;
+    let (mut ws, reconnected_id) = connect_test_node(&server).await;
+    assert_eq!(reconnected_id, node_id);
+    report(&server, &mut ws, node_id, 125).await;
+    server.hub.flush_dirty_metrics().await.unwrap();
+    assert_eq!(
+        stored(&server, node_id).await,
+        (Some((25, 50)), Some((125, 250)))
+    );
+
+    report(&server, &mut ws, node_id, 130).await;
+    run_sql(
+        &server,
+        "CREATE TEMP TRIGGER reject_disable BEFORE UPDATE ON ext_traffic_module
+                      BEGIN SELECT RAISE(ABORT, '模拟停用写入失败'); END",
+    )
+    .await;
+    assert_eq!(
+        toggle(&server, &traffic, &admin, false).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        stored(&server, node_id).await,
+        (Some((25, 50)), Some((125, 250)))
+    );
+    let (prepared, pending) = oneshot::channel();
+    let (reported, wait_for_report) = std::sync::mpsc::channel();
+    let db = server.db.clone();
+    let switching = traffic.clone();
+    let disable = tokio::spawn(async move {
+        db.write_with_completion(move |tx| {
+            let result = switching.set_enabled_in_tx(tx, false);
+            prepared.send(()).unwrap();
+            wait_for_report
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+            (result, move |committed| {
+                switching.on_enabled_completed(committed)
+            })
+        })
+        .await
+    });
+    pending.await.unwrap();
+    // 回退样本必须在停用事务回滚后补记，否则下一次递增会漏算。
+    report(&server, &mut ws, node_id, 5).await;
+    reported.send(()).unwrap();
+    assert!(disable.await.unwrap().is_err());
+
+    run_sql(&server, "DROP TRIGGER reject_disable").await;
+    report(&server, &mut ws, node_id, 135).await;
+    assert_eq!(
+        toggle(&server, &traffic, &admin, false).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        toggle(&server, &traffic, &admin, false).await,
+        StatusCode::OK
+    );
+    let before_disable = Some((165, 330));
+    assert_eq!(stored(&server, node_id).await, (before_disable, None));
+    report(&server, &mut ws, node_id, 300).await;
+    server.hub.flush_on_shutdown().await.unwrap();
+    assert_eq!(stored(&server, node_id).await, (before_disable, None));
+
+    drop(ws);
+    let server = restart(server).await;
+    let traffic = register(&server).await;
+    let (mut ws, reconnected_id) = connect_test_node(&server).await;
+    assert_eq!(reconnected_id, node_id);
+    report(&server, &mut ws, node_id, 400).await;
+    server.hub.flush_dirty_metrics().await.unwrap();
+    assert_eq!(stored(&server, node_id).await, (before_disable, None));
+    assert_eq!(
+        toggle(&server, &traffic, &admin, true).await,
+        StatusCode::OK
+    );
+    report(&server, &mut ws, node_id, 500).await;
+    server.hub.flush_dirty_metrics().await.unwrap();
+    assert_eq!(
+        stored(&server, node_id).await,
+        (before_disable, Some((500, 1000)))
+    );
+    report(&server, &mut ws, node_id, 510).await;
+    assert_eq!(
+        toggle(&server, &traffic, &admin, true).await,
+        StatusCode::OK
+    );
+    server.hub.flush_on_shutdown().await.unwrap();
+    assert_eq!(
+        stored(&server, node_id).await,
+        (Some((175, 350)), Some((510, 1020)))
+    );
+
+    let events = pikalot_core::monitoring::MonitoringEvents::default();
+    let (probe_sender, _probe_results) = mpsc::channel(1);
+    server
+        .hub
+        .register_probe_results(probe_sender, events.clone());
+    let stop = CancellationToken::new();
+    let cleanup = extensions::start_cleanup(server.db.clone(), &events, stop.clone());
+    report(&server, &mut ws, node_id, 520).await;
+    assert!(server.hub.delete_nodes(vec![node_id], None).await.unwrap());
+    timeout(Duration::from_secs(2), async {
+        while stored(&server, node_id).await != (None, None) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server.hub.flush_dirty_metrics().await.unwrap();
+    assert_eq!(stored(&server, node_id).await, (None, None));
+    stop.cancel();
+    cleanup.await.unwrap();
+    server.shutdown().await;
 }
 
 #[tokio::test]

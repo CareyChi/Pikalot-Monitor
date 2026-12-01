@@ -74,6 +74,18 @@ export interface HostSiteMeta {
   readonly dashboardCustomCode: string | null
 }
 
+/** 仅宿主可用的主题元数据（不从公开 SDK 导出） */
+export interface HostThemeMeta {
+  readonly id: string
+  readonly name: string
+  readonly version: string
+  readonly sdkVersion: string
+  readonly assetsBase: string | null
+  readonly fallbackEnabled: boolean
+  /** 仅认证接口（API20）对管理员提供；游客模式固定为 null */
+  readonly loadError: string | null
+}
+
 /** 仅宿主可用的元数据快照（不从公开 SDK 导出） */
 export interface ThemeHostMeta {
   readonly site: HostSiteMeta | null
@@ -429,6 +441,55 @@ export function mapHostMeta(
     pollIntervalSecs: meta.poll_interval_secs,
     online: live.online,
     panelVersion,
+  }
+}
+
+/** 从 meta 提取仅宿主可用的主题元数据与开放扩展列表（游客模式不读取 load_error） */
+export function mapHostThemeMeta(
+  meta: PublicMetaApiResponse | AuthMetaApiResponse,
+  mode: SessionMode,
+): { theme: HostThemeMeta; extensions: ExtensionModule[] } {
+  const rawTheme = meta.theme
+  if (
+    !isRecord(rawTheme) ||
+    typeof rawTheme.id !== 'string' ||
+    typeof rawTheme.name !== 'string' ||
+    typeof rawTheme.version !== 'string' ||
+    typeof rawTheme.sdk_version !== 'string' ||
+    (rawTheme.assets_base !== null && typeof rawTheme.assets_base !== 'string') ||
+    typeof rawTheme.fallback_enabled !== 'boolean'
+  ) {
+    throw new Error('meta.theme 结构无效')
+  }
+
+  let loadError: string | null = null
+  if (mode === 'auth') {
+    const authTheme = (meta as AuthMetaApiResponse).theme
+    if (typeof authTheme.load_error === 'string' && authTheme.load_error.length > 0) {
+      loadError = authTheme.load_error
+    }
+  }
+
+  const extensionsSet = new Set<ExtensionModule>()
+  if (Array.isArray(meta.extensions)) {
+    for (const name of meta.extensions) {
+      if (name === 'traffic' || name === 'netcard') {
+        extensionsSet.add(name)
+      }
+    }
+  }
+
+  return {
+    theme: {
+      id: rawTheme.id,
+      name: rawTheme.name,
+      version: rawTheme.version,
+      sdkVersion: rawTheme.sdk_version,
+      assetsBase: rawTheme.assets_base,
+      fallbackEnabled: rawTheme.fallback_enabled,
+      loadError,
+    },
+    extensions: Array.from(extensionsSet),
   }
 }
 

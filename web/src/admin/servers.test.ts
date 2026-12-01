@@ -12,12 +12,20 @@ import {
   formatServerIp,
   parseDdnsDomainOverride,
   parseDdnsProfileIds,
+  parseDiskAllowlist,
+  parseIpReportPeriodSecs,
+  parseNicAllowlist,
   parsePublicNoteForEditor,
+  parseReportIntervalSecs,
   serializePublicNoteFromCustom,
   type AdminServer,
+  type NodeConfig,
 } from './servers'
+import { useServerBatchConfig } from './useServerBatchConfig'
+import { useServerConfig } from './useServerConfig'
 import { useServerDelete } from './useServerDelete'
 import { useServerEdit } from './useServerEdit'
+import { useServerForceUpdate } from './useServerForceUpdate'
 
 function makeServer(overrides: Partial<AdminServer> = {}): AdminServer {
   return {
@@ -479,6 +487,41 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
     expect(await edit.refreshGeo()).toBe(false)
     expect(edit.geoError.value).toBe('节点返回失败: nexttrace timeout')
   })
+
+  test('切换或重开节点后过期刷新失败不覆盖当前请求状态', async () => {
+    function pendingFailure() {
+      let reject!: (error: ApiError) => void
+      const promise = new Promise<never>((_, rejectPromise) => {
+        reject = rejectPromise
+      })
+      return { promise, reject }
+    }
+
+    const old = pendingFailure()
+    const current = pendingFailure()
+    const post = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const edit = useServerEdit({
+      http: {
+        patch: vi.fn() as unknown as HttpClient['patch'],
+        post: post as unknown as HttpClient['post'],
+      },
+      t: (key) => i18n.global.t(key),
+    })
+
+    edit.initFromServer(makeServer({ id: 1 }))
+    const oldRequest = edit.refreshGeo()
+    edit.initFromServer(makeServer({ id: 2 }))
+    edit.initFromServer(makeServer({ id: 1 }))
+    const currentRequest = edit.refreshGeo()
+    old.reject(new ApiError({ status: 502, code: 'UPSTREAM_FAILED', message: 'old', detail: 'old failure' }))
+    expect(await oldRequest).toBe(false)
+    expect(edit.geoError.value).toBe('')
+    expect(edit.refreshingGeo.value).toBe(true)
+    current.reject(new ApiError({ status: 502, code: 'UPSTREAM_FAILED', message: 'current', detail: 'current failure' }))
+    expect(await currentRequest).toBe(false)
+    expect(edit.geoError.value).toBe('节点返回失败: current failure')
+    expect(edit.refreshingGeo.value).toBe(false)
+  })
 })
 
 describe('删除与批量删除（两种方式与各结果状态）', () => {
@@ -696,7 +739,7 @@ describe('安装命令生成与复制', () => {
 })
 
 describe('ServersPage 渲染检查', () => {
-  test('渲染页头、表格列头、空态且不包含 P4 运维操作入口', async () => {
+  test('渲染页头按钮顺序（批量删除、强制升级、批量配置、安装命令）、未选中禁用与表格列头', async () => {
     const pinia = createPinia()
     const session = useSessionStore(pinia)
     session.user = { id: 1, username: 'admin-demo', role: 'admin' }
@@ -709,17 +752,329 @@ describe('ServersPage 渲染检查', () => {
 
     const html = await renderToString(app)
     expect(html).toContain('服务器')
-    expect(html).toContain('安装命令')
     expect(html).toContain('批量删除')
+    expect(html).toContain('强制升级')
+    expect(html).toContain('批量配置')
+    expect(html).toContain('安装命令')
     expect(html).toContain('当前对接')
     expect(html).toContain('启用 DDNS')
     expect(html).toContain('对游客隐藏')
     expect(html).toContain('UUID')
     expect(html).toContain('没有内容')
 
-    // 确认不包含 P4 运维操作入口
-    expect(html).not.toContain('强制升级')
-    expect(html).not.toContain('批量配置')
-    expect(html).not.toContain('终端')
+    const idxDelete = html.indexOf('批量删除')
+    const idxForce = html.indexOf('强制升级')
+    const idxBatch = html.indexOf('批量配置')
+    const idxInstall = html.indexOf('安装命令')
+    expect(idxDelete).toBeLessThan(idxForce)
+    expect(idxForce).toBeLessThan(idxBatch)
+    expect(idxBatch).toBeLessThan(idxInstall)
+  })
+})
+
+function makeNodeConfig(overrides: Partial<NodeConfig> = {}): NodeConfig {
+  return {
+    report_interval_secs: 2,
+    ip_report_period_secs: 60,
+    disk_allowlist: ['/', '/data'],
+    nic_allowlist: { eth0: true },
+    disable_auto_update: false,
+    disable_command_execute: false,
+    disable_force_update: false,
+    disable_nat: false,
+    disable_probe: false,
+    disable_remote_uninstall: false,
+    temperature: true,
+    skip_connection_count: false,
+    skip_process_count: false,
+    debug: false,
+    ...overrides,
+  }
+}
+
+describe('节点配置字段解析校验', () => {
+  test('上报间隔、IP 上报周期、磁盘白名单与网卡白名单边界校验', () => {
+    expect(parseReportIntervalSecs('1')).toEqual({ ok: true, value: 1 })
+    expect(parseReportIntervalSecs('4')).toEqual({ ok: true, value: 4 })
+    expect(parseReportIntervalSecs('0')).toEqual({ ok: false })
+    expect(parseReportIntervalSecs('5')).toEqual({ ok: false })
+    expect(parseReportIntervalSecs('1.5')).toEqual({ ok: false })
+
+    expect(parseIpReportPeriodSecs('30')).toEqual({ ok: true, value: 30 })
+    expect(parseIpReportPeriodSecs('300')).toEqual({ ok: true, value: 300 })
+    expect(parseIpReportPeriodSecs('29')).toEqual({ ok: false })
+    expect(parseIpReportPeriodSecs('-10')).toEqual({ ok: false })
+
+    expect(parseDiskAllowlist('["/", "/var"]')).toEqual({ ok: true, value: ['/', '/var'] })
+    expect(parseDiskAllowlist('[]')).toEqual({ ok: true, value: [] })
+    expect(parseDiskAllowlist('[1]')).toEqual({ ok: false })
+    expect(parseDiskAllowlist('{}')).toEqual({ ok: false })
+    expect(parseDiskAllowlist('')).toEqual({ ok: false })
+
+    expect(parseNicAllowlist('{"eth0": true, "lo": false}')).toEqual({
+      ok: true,
+      value: { eth0: true, lo: false },
+    })
+    expect(parseNicAllowlist('{}')).toEqual({ ok: true, value: {} })
+    expect(parseNicAllowlist('{"eth0": "yes"}')).toEqual({ ok: false })
+    expect(parseNicAllowlist('[]')).toEqual({ ok: false })
+  })
+})
+
+describe('useServerConfig 节点配置弹窗', () => {
+  const t = (key: string) => i18n.global.t(key)
+
+  test('正常读取并保存（API27 + API28）', async () => {
+    const get = vi.fn().mockResolvedValue(makeNodeConfig({ report_interval_secs: 3, debug: true }))
+    const put = vi.fn().mockResolvedValue(undefined)
+    const onSaved = vi.fn()
+    const cfg = useServerConfig({
+      http: { get, put } as unknown as Pick<HttpClient, 'get' | 'put'>,
+      t,
+      onSaved,
+    })
+
+    const ok = await cfg.openFor(makeServer({ id: 7 }))
+    expect(ok).toBe(true)
+    expect(cfg.loaded.value).toBe(true)
+    expect(cfg.canSubmit.value).toBe(true)
+    expect(cfg.reportIntervalSecs.value).toBe('3')
+    expect(cfg.switches.value.debug).toBe(true)
+
+    cfg.reportIntervalSecs.value = '2'
+    cfg.switches.value.disable_force_update = true
+    const saved = await cfg.submit()
+    expect(saved).toBe(true)
+    expect(put).toHaveBeenCalledWith(
+      '/api/v1/servers/7/config',
+      expect.objectContaining({
+        report_interval_secs: 2,
+        disable_force_update: true,
+        debug: true,
+      }),
+    )
+    expect(onSaved).toHaveBeenCalledWith(7)
+  })
+
+  test('读取失败（NODE_OFFLINE / NODE_TIMEOUT / UPSTREAM_FAILED）时禁止提交', async () => {
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError({ status: 409, code: 'NODE_OFFLINE', message: 'offline' }))
+      .mockRejectedValueOnce(new ApiError({ status: 504, code: 'NODE_TIMEOUT', message: 'timeout' }))
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 502,
+          code: 'UPSTREAM_FAILED',
+          message: 'failed',
+          detail: 'read toml err',
+        }),
+      )
+    const put = vi.fn()
+    const cfg = useServerConfig({
+      http: { get, put } as unknown as Pick<HttpClient, 'get' | 'put'>,
+      t,
+    })
+
+    expect(await cfg.openFor(makeServer({ id: 1 }))).toBe(false)
+    expect(cfg.loadError.value).toContain('节点不在线')
+    expect(cfg.canSubmit.value).toBe(false)
+    expect(await cfg.submit()).toBe(false)
+    expect(put).not.toHaveBeenCalled()
+
+    expect(await cfg.openFor(makeServer({ id: 2 }))).toBe(false)
+    expect(cfg.loadError.value).toContain('节点 10 秒内未返回')
+
+    expect(await cfg.openFor(makeServer({ id: 3 }))).toBe(false)
+    expect(cfg.loadError.value).toContain('read toml err')
+  })
+
+  test('快速切换节点时旧请求结果不串入新弹窗', async () => {
+    let resolveFirst!: (val: NodeConfig) => void
+    let resolveSecond!: (val: NodeConfig) => void
+    const firstPromise = new Promise<NodeConfig>((r) => {
+      resolveFirst = r
+    })
+    const secondPromise = new Promise<NodeConfig>((r) => {
+      resolveSecond = r
+    })
+    const get = vi
+      .fn()
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise)
+    const cfg = useServerConfig({
+      http: { get, put: vi.fn() } as unknown as Pick<HttpClient, 'get' | 'put'>,
+      t,
+    })
+
+    const p1 = cfg.openFor(makeServer({ id: 10, name: 'node-a' }))
+    const p2 = cfg.openFor(makeServer({ id: 20, name: 'node-b' }))
+
+    resolveSecond(makeNodeConfig({ report_interval_secs: 4 }))
+    expect(await p2).toBe(true)
+    expect(cfg.reportIntervalSecs.value).toBe('4')
+
+    resolveFirst(makeNodeConfig({ report_interval_secs: 1 }))
+    expect(await p1).toBe(false)
+    expect(cfg.reportIntervalSecs.value).toBe('4')
+    expect(cfg.target.value?.id).toBe(20)
+  })
+
+  test('422 字段错误映射到对应字段', async () => {
+    const get = vi.fn().mockResolvedValue(makeNodeConfig())
+    const put = vi.fn().mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: 'VALIDATION_FAILED',
+        message: 'invalid',
+        fields: { report_interval_secs: 'out of range' },
+      }),
+    )
+    const cfg = useServerConfig({
+      http: { get, put } as unknown as Pick<HttpClient, 'get' | 'put'>,
+      t,
+    })
+
+    await cfg.openFor(makeServer({ id: 5 }))
+    expect(await cfg.submit()).toBe(false)
+    expect(cfg.fieldErrors.value.report_interval_secs).toBe('out of range')
+  })
+})
+
+describe('useServerBatchConfig 批量配置弹窗', () => {
+  const t = (key: string) => i18n.global.t(key)
+  const te = (key: string) => i18n.global.te(key)
+
+  test('未填写任何字段时拒绝提交；仅提交用户给出的字段并展示部分失败结果', async () => {
+    const post = vi.fn().mockResolvedValue({
+      results: [
+        { id: 1, ok: true },
+        { id: 2, ok: false, code: 'NODE_OFFLINE' },
+      ],
+    })
+    const onCompleted = vi.fn()
+    const batch = useServerBatchConfig({
+      http: { post } as unknown as Pick<HttpClient, 'post'>,
+      t,
+      te,
+      onCompleted,
+    })
+
+    batch.openFor([
+      makeServer({ id: 1, name: 'node-1' }),
+      makeServer({ id: 2, name: 'node-2' }),
+    ])
+
+    expect(await batch.submit()).toEqual({ closeDialog: false })
+    expect(batch.formError.value).toContain('至少')
+    expect(post).not.toHaveBeenCalled()
+
+    batch.reportIntervalSecs.value = '2'
+    batch.switches.value.debug = 'true'
+    const res = await batch.submit()
+    expect(res).toEqual({ closeDialog: false })
+    expect(post).toHaveBeenCalledWith('/api/v1/servers/batch-config', {
+      ids: [1, 2],
+      config: {
+        report_interval_secs: 2,
+        debug: true,
+      },
+    })
+    expect(batch.phase.value).toBe('result')
+    expect(batch.succeeded.value).toEqual([{ id: 1, name: 'node-1' }])
+    expect(batch.failed.value).toEqual([
+      { id: 2, name: 'node-2', code: 'NODE_OFFLINE', reason: '节点不在线' },
+    ])
+    expect(onCompleted).toHaveBeenCalledWith({
+      allSucceeded: false,
+      succeededCount: 1,
+      failedCount: 1,
+    })
+  })
+
+  test('响应缺少逐节点结果时按请求失败显示错误，不提示成功、不关闭弹窗', async () => {
+    const post = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce({ results: [] })
+    const onCompleted = vi.fn()
+    const batch = useServerBatchConfig({
+      http: { post } as unknown as Pick<HttpClient, 'post'>,
+      t,
+      te,
+      onCompleted,
+    })
+
+    batch.openFor([makeServer({ id: 1, name: 'node-1' })])
+    batch.reportIntervalSecs.value = '2'
+
+    expect(await batch.submit()).toEqual({ closeDialog: false })
+    expect(batch.formError.value).toBe('服务内部错误')
+    expect(batch.phase.value).toBe('form')
+    expect(onCompleted).not.toHaveBeenCalled()
+
+    expect(await batch.submit()).toEqual({ closeDialog: false })
+    expect(batch.formError.value).toBe('服务内部错误')
+    expect(batch.phase.value).toBe('form')
+    expect(onCompleted).not.toHaveBeenCalled()
+  })
+})
+
+describe('useServerForceUpdate 批量强制升级', () => {
+  const t = (key: string) => i18n.global.t(key)
+  const te = (key: string) => i18n.global.te(key)
+
+  test('部分节点失败时展示失败项与原因（NODE_OFFLINE / NODE_DISABLED / CONFLICT）', async () => {
+    const post = vi.fn().mockResolvedValue({
+      results: [
+        { id: 1, ok: true },
+        { id: 2, ok: false, code: 'NODE_DISABLED' },
+        { id: 3, ok: false, code: 'CONFLICT' },
+      ],
+    })
+    const onCompleted = vi.fn()
+    const forceUpdate = useServerForceUpdate({
+      http: { post } as unknown as Pick<HttpClient, 'post'>,
+      t,
+      te,
+      onCompleted,
+    })
+
+    forceUpdate.openFor([
+      makeServer({ id: 1, name: 'node-1' }),
+      makeServer({ id: 2, name: 'node-2' }),
+      makeServer({ id: 3, name: 'node-3' }),
+    ])
+
+    const res = await forceUpdate.submit()
+    expect(res).toEqual({ closeDialog: false })
+    expect(post).toHaveBeenCalledWith('/api/v1/servers/force-update', {
+      ids: [1, 2, 3],
+    })
+    expect(forceUpdate.phase.value).toBe('result')
+    expect(forceUpdate.succeeded.value).toHaveLength(1)
+    expect(forceUpdate.failed.value).toEqual([
+      { id: 2, name: 'node-2', code: 'NODE_DISABLED', reason: '节点本机禁用了该操作' },
+      { id: 3, name: 'node-3', code: 'CONFLICT', reason: '当前状态不允许此操作' },
+    ])
+  })
+
+  test('响应缺少逐节点结果时按请求失败显示错误，不提示成功、不关闭弹窗', async () => {
+    const post = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce({ results: [] })
+    const onCompleted = vi.fn()
+    const forceUpdate = useServerForceUpdate({
+      http: { post } as unknown as Pick<HttpClient, 'post'>,
+      t,
+      te,
+      onCompleted,
+    })
+
+    forceUpdate.openFor([makeServer({ id: 1, name: 'node-1' })])
+
+    expect(await forceUpdate.submit()).toEqual({ closeDialog: false })
+    expect(forceUpdate.errorMessage.value).toBe('服务内部错误')
+    expect(forceUpdate.phase.value).toBe('confirm')
+    expect(onCompleted).not.toHaveBeenCalled()
+
+    expect(await forceUpdate.submit()).toEqual({ closeDialog: false })
+    expect(forceUpdate.errorMessage.value).toBe('服务内部错误')
+    expect(forceUpdate.phase.value).toBe('confirm')
+    expect(onCompleted).not.toHaveBeenCalled()
   })
 })

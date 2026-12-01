@@ -1,7 +1,7 @@
 use pikalot_protocol::{
-    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, OpenStream, ProbeResult,
-    ProbeTask, ProbeType, StreamError, StreamErrorCode, StreamKind, TaskErrorCode, TaskResult,
-    UninstallResult, UninstallStatus, UpdateResult, UpdateStatus,
+    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, NodeConfig, OpenStream,
+    ProbeResult, ProbeTask, ProbeType, StreamError, StreamErrorCode, StreamKind, TaskErrorCode,
+    TaskResult, UninstallResult, UninstallStatus, UpdateResult, UpdateStatus,
 };
 use tokio_tungstenite::tungstenite::http::Uri;
 
@@ -134,4 +134,38 @@ fn valid_stream(request: &OpenStream) -> bool {
         }
         _ => false,
     }
+}
+
+pub(crate) fn disabled_result(payload: &Payload, config: &NodeConfig) -> Option<Payload> {
+    let error = "已禁用";
+    Some(match payload {
+        Payload::ProbeTask(request) if config.disable_probe => Payload::ProbeResult(ProbeResult {
+            task_id: request.task_id,
+            service_id: request.service_id,
+            error: error.into(),
+            ..Default::default()
+        }),
+        Payload::RunTask(request) if config.disable_command_execute => {
+            Payload::TaskResult(TaskResult {
+                run_id: request.run_id,
+                error_code: Some(TaskErrorCode::TaskErrorDisabled as i32),
+                error: Some(error.into()),
+                ..Default::default()
+            })
+        }
+        Payload::OpenStream(request)
+            if match StreamKind::try_from(request.kind) {
+                Ok(StreamKind::Terminal | StreamKind::File) => config.disable_command_execute,
+                Ok(StreamKind::Nat) => config.disable_nat,
+                _ => false,
+            } =>
+        {
+            Payload::StreamError(StreamError {
+                token: request.token.clone(),
+                code: StreamErrorCode::StreamErrorDisabled as i32,
+                detail: error.into(),
+            })
+        }
+        _ => return None,
+    })
 }

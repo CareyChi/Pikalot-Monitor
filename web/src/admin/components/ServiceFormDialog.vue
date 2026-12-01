@@ -1,0 +1,489 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import {
+  PkButton,
+  PkCheckbox,
+  PkDialog,
+  PkInput,
+  PkSelect,
+  type SelectOption,
+} from '../../ui'
+import { formatApiError } from '../errors'
+import {
+  buildServiceWritePayload,
+  createDefaultServiceForm,
+  createEditServiceForm,
+  getUnsupportedServersInScope,
+  resolveEffectivePacketSize,
+  validateServiceForm,
+  type AdminService,
+  type ServiceCover,
+  type ServiceDefaults,
+  type ServiceFormState,
+  type ServiceServerOption,
+  type ServiceType,
+  type ServiceWritePayload,
+} from '../services'
+import ServiceServerMultiSelect from './ServiceServerMultiSelect.vue'
+
+const props = defineProps<{
+  open: boolean
+  service: AdminService | null
+  servers: ServiceServerOption[]
+  defaults: ServiceDefaults
+  onSubmitService: (payload: ServiceWritePayload, editingId: number | null) => Promise<AdminService>
+}>()
+
+const emit = defineEmits<{
+  'update:open': [value: boolean]
+  saved: [service: AdminService, isEdit: boolean]
+}>()
+
+const { t } = useI18n()
+
+const form = reactive<ServiceFormState>(createDefaultServiceForm(props.defaults))
+const submitting = ref(false)
+const formError = ref('')
+const fieldErrors = ref<Record<string, string>>({})
+
+const isEdit = computed(() => props.service !== null)
+const dialogTitle = computed(() =>
+  isEdit.value ? t('services.dialog.editTitle') : t('services.dialog.createTitle'),
+)
+
+const typeOptions = computed<SelectOption[]>(() => [
+  { value: 'http', label: t('services.types.http') },
+  { value: 'icmp', label: t('services.types.icmp') },
+  { value: 'tcp', label: t('services.types.tcp') },
+])
+
+const coverOptions = computed<SelectOption[]>(() => [
+  { value: 'exclude', label: t('services.coverForm.exclude') },
+  { value: 'include', label: t('services.coverForm.include') },
+])
+
+const isTcp = computed(() => form.type === 'tcp')
+const isTcpLarge = computed(() => form.type === 'tcp' && form.probe_mode === 'large')
+
+const fallbackDefaultPacketSize = computed(() => {
+  if (props.service && props.service.packet_size == null && props.service.effective_packet_size) {
+    return props.service.effective_packet_size
+  }
+  return props.defaults.default_packet_size
+})
+
+const effectivePacketSize = computed(() =>
+  resolveEffectivePacketSize(form.packet_size, fallbackDefaultPacketSize.value),
+)
+
+const unsupportedServers = computed(() => {
+  if (!isTcpLarge.value) return []
+  return getUnsupportedServersInScope(
+    props.servers,
+    form.cover,
+    form.server_ids,
+    props.service?.unsupported_server_ids ?? [],
+  )
+})
+
+function resetForm(): void {
+  const next = props.service
+    ? createEditServiceForm(props.service, props.defaults)
+    : createDefaultServiceForm(props.defaults)
+  Object.assign(form, next)
+  formError.value = ''
+  fieldErrors.value = {}
+}
+
+watch(
+  () => [props.open, props.service] as const,
+  ([isOpen]) => {
+    if (isOpen) {
+      resetForm()
+    }
+  },
+  { immediate: true },
+)
+
+function onTypeChange(value: string): void {
+  if (value === 'http' || value === 'icmp' || value === 'tcp') {
+    form.type = value as ServiceType
+  }
+}
+
+function onCoverChange(value: string): void {
+  if (value === 'exclude' || value === 'include') {
+    form.cover = value as ServiceCover
+  }
+}
+
+function handleOpenChange(next: boolean): void {
+  if (submitting.value && !next) return
+  emit('update:open', next)
+}
+
+async function handleSubmit(): Promise<boolean> {
+  if (submitting.value) return false
+
+  formError.value = ''
+  fieldErrors.value = {}
+
+  const errors = validateServiceForm(form, (key) => t(key), { isEdit: isEdit.value })
+  if (Object.keys(errors).length > 0) {
+    fieldErrors.value = errors
+    return false
+  }
+
+  submitting.value = true
+  try {
+    const payload = buildServiceWritePayload(form)
+    const saved = await props.onSubmitService(payload, props.service ? props.service.id : null)
+    emit('saved', saved, isEdit.value)
+    emit('update:open', false)
+    return true
+  } catch (error) {
+    const formatted = formatApiError(error)
+    fieldErrors.value = formatted.fieldErrors
+    if (Object.keys(formatted.fieldErrors).length === 0) {
+      formError.value = formatted.message
+    }
+    return false
+  } finally {
+    submitting.value = false
+  }
+}
+
+defineExpose({
+  form,
+  submitting,
+  formError,
+  fieldErrors,
+  effectivePacketSize,
+  unsupportedServers,
+  handleSubmit,
+})
+</script>
+
+<template>
+  <PkDialog
+    :open="open"
+    :title="dialogTitle"
+    @update:open="handleOpenChange"
+  >
+    <form
+      id="service-form"
+      class="pk-service-form"
+      @submit.prevent="handleSubmit"
+    >
+      <p
+        v-if="formError"
+        class="pk-service-form__error"
+        role="alert"
+      >
+        {{ formError }}
+      </p>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-name"
+        >
+          {{ t('services.fields.name') }}
+        </label>
+        <PkInput
+          id="service-name"
+          v-model="form.name"
+          type="text"
+          :placeholder="t('services.fields.namePlaceholder')"
+          :disabled="submitting"
+          :error="fieldErrors.name"
+        />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-weight"
+        >
+          {{ t('services.fields.weight') }}
+        </label>
+        <PkInput
+          id="service-weight"
+          v-model="form.weight"
+          type="number"
+          :disabled="submitting"
+          :error="fieldErrors.weight"
+        />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-target"
+        >
+          {{ t('services.fields.target') }}
+        </label>
+        <PkInput
+          id="service-target"
+          v-model="form.target"
+          type="text"
+          :placeholder="t('services.fields.targetPlaceholder')"
+          :disabled="submitting"
+          :error="fieldErrors.target"
+        />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-type"
+        >
+          {{ t('services.fields.type') }}
+        </label>
+        <PkSelect
+          id="service-type"
+          :model-value="form.type"
+          :options="typeOptions"
+          :disabled="submitting"
+          :error="fieldErrors.type"
+          @update:model-value="onTypeChange"
+        />
+      </div>
+
+      <fieldset
+        v-if="isTcp"
+        class="pk-service-form__fieldset"
+        :disabled="submitting"
+      >
+        <legend class="pk-service-form__label">
+          {{ t('services.fields.probeMode') }}
+        </legend>
+        <div class="pk-service-form__radios">
+          <label class="pk-service-form__radio">
+            <input
+              v-model="form.probe_mode"
+              type="radio"
+              name="service-probe-mode"
+              value="large"
+            >
+            <span>{{
+              effectivePacketSize !== null
+                ? t('services.probeModes.large', { size: effectivePacketSize })
+                : t('services.probeModes.largePlain')
+            }}</span>
+          </label>
+          <label class="pk-service-form__radio">
+            <input
+              v-model="form.probe_mode"
+              type="radio"
+              name="service-probe-mode"
+              value="small"
+            >
+            <span>{{ t('services.probeModes.small') }}</span>
+          </label>
+        </div>
+        <p
+          v-if="fieldErrors.probe_mode"
+          class="pk-service-form__field-error"
+          role="alert"
+        >
+          {{ fieldErrors.probe_mode }}
+        </p>
+      </fieldset>
+
+      <div
+        v-if="isTcpLarge"
+        class="pk-service-form__field"
+      >
+        <label
+          class="pk-service-form__label"
+          for="service-packet-size"
+        >
+          {{ t('services.fields.packetSize') }}
+        </label>
+        <PkInput
+          id="service-packet-size"
+          v-model="form.packet_size"
+          type="number"
+          :placeholder="fallbackDefaultPacketSize !== null ? t('services.fields.packetSizePlaceholder', { size: fallbackDefaultPacketSize }) : ''"
+          :disabled="submitting"
+          :error="fieldErrors.packet_size"
+        />
+      </div>
+
+      <div
+        v-if="isTcpLarge && unsupportedServers.length > 0"
+        class="pk-service-form__warning"
+        role="status"
+      >
+        <ul class="pk-service-form__warning-list">
+          <li
+            v-for="server in unsupportedServers"
+            :key="server.id"
+          >
+            <strong>{{ server.name }}</strong>: {{ t('services.unsupportedLargePacket') }}
+          </li>
+        </ul>
+      </div>
+
+      <div class="pk-service-form__field">
+        <PkCheckbox
+          id="service-hidden-for-guest"
+          v-model="form.hidden_for_guest"
+          :label="t('services.fields.hiddenForGuest')"
+          :disabled="submitting"
+        />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-interval"
+        >
+          {{ t('services.fields.intervalSecs') }}
+        </label>
+        <PkInput
+          id="service-interval"
+          v-model="form.interval_secs"
+          type="number"
+          :disabled="submitting"
+          :error="fieldErrors.interval_secs"
+        />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-cover"
+        >
+          {{ t('services.fields.cover') }}
+        </label>
+        <PkSelect
+          id="service-cover"
+          :model-value="form.cover"
+          :options="coverOptions"
+          :disabled="submitting"
+          :error="fieldErrors.cover"
+          @update:model-value="onCoverChange"
+        />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-server-ids"
+        >
+          {{ t('services.fields.serverIds') }}
+        </label>
+        <ServiceServerMultiSelect
+          id="service-server-ids"
+          v-model="form.server_ids"
+          :options="servers"
+          :disabled="submitting"
+          :error="fieldErrors.server_ids"
+          :highlight-unsupported-large-packet="isTcpLarge"
+        />
+      </div>
+    </form>
+
+    <template #footer>
+      <PkButton
+        variant="outline"
+        :disabled="submitting"
+        @click="handleOpenChange(false)"
+      >
+        {{ t('services.actions.close') }}
+      </PkButton>
+      <PkButton
+        type="submit"
+        form="service-form"
+        variant="primary"
+        :loading="submitting"
+        :disabled="submitting"
+      >
+        {{ submitting ? t('services.actions.submitting') : t('services.actions.submit') }}
+      </PkButton>
+    </template>
+  </PkDialog>
+</template>
+
+<style scoped>
+.pk-service-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-4);
+  min-width: 0;
+}
+
+.pk-service-form__error {
+  margin: 0;
+  padding: var(--pk-space-2) var(--pk-space-3);
+  border: 1px solid var(--pk-danger);
+  border-radius: var(--pk-radius-md);
+  color: var(--pk-danger);
+  font-size: var(--pk-text-sm);
+  word-break: break-word;
+}
+
+.pk-service-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-1);
+  min-width: 0;
+}
+
+.pk-service-form__fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-2);
+  min-width: 0;
+}
+
+.pk-service-form__label {
+  font-size: var(--pk-text-sm);
+  font-weight: 500;
+  color: var(--pk-foreground);
+}
+
+.pk-service-form__radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pk-space-4);
+}
+
+.pk-service-form__radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pk-space-2);
+  font-size: var(--pk-text-sm);
+  color: var(--pk-foreground);
+  cursor: pointer;
+}
+
+.pk-service-form__field-error {
+  margin: 0;
+  color: var(--pk-danger);
+  font-size: var(--pk-text-sm);
+  word-break: break-word;
+}
+
+.pk-service-form__warning {
+  padding: var(--pk-space-2) var(--pk-space-3);
+  border: 1px solid var(--pk-warning);
+  border-radius: var(--pk-radius-md);
+  color: var(--pk-warning);
+  font-size: var(--pk-text-sm);
+}
+
+.pk-service-form__warning-list {
+  margin: 0;
+  padding-left: var(--pk-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-1);
+}
+</style>

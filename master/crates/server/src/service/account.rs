@@ -1,5 +1,5 @@
 use super::http::{ok_data, ApiError, ApiJson, ClientIp, ErrorCode, IsHttps};
-use super::rate_limit;
+use super::{rate_limit, relay::Relays};
 use axum::{
     extract::FromRequestParts,
     http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode},
@@ -9,7 +9,7 @@ use axum::{
 };
 use pikalot_core::{
     account::{
-        self, LoginError, ProfileUpdate, ProfileUpdateError, Role, SessionInfo, SessionLookup,
+        self, LoginError, ProfileUpdate, ProfileUpdateError, SessionInfo, SessionLookup,
         SessionUser,
     },
     storage::Database,
@@ -37,6 +37,7 @@ pub struct AuthContext {
     login_verifications: Arc<Semaphore>,
     login_tasks: TaskTracker,
     login_admission: Arc<Mutex<()>>,
+    relays: Relays,
     #[cfg(test)]
     verification_counts: Arc<tests::VerificationCounts>,
 }
@@ -54,9 +55,15 @@ impl AuthContext {
             login_verifications: Arc::new(Semaphore::new(LOGIN_VERIFICATION_LIMIT)),
             login_tasks: TaskTracker::new(),
             login_admission: Arc::default(),
+            relays: Relays::default(),
             #[cfg(test)]
             verification_counts: Arc::default(),
         }
+    }
+
+    pub(super) fn with_relays(mut self, relays: Relays) -> Self {
+        self.relays = relays;
+        self
     }
 
     pub(super) fn login_tasks(&self) -> TaskTracker {
@@ -78,7 +85,7 @@ impl AuthContext {
     }
 }
 
-/// 已登录用户（`admin` 或 `member`）。
+/// 已登录管理员。
 ///
 /// 对 `POST`、`PUT`、`PATCH`、`DELETE` 自动校验请求头 `X-CSRF-Token`。
 #[derive(Clone, Debug)]
@@ -90,14 +97,6 @@ impl AuthUser {
     pub fn user(&self) -> &SessionUser {
         &self.session.user
     }
-
-    pub fn is_admin(&self) -> bool {
-        self.session.user.role == Role::Admin
-    }
-
-    pub fn is_owner_or_admin(&self, owner_id: i64) -> bool {
-        self.is_admin() || self.session.user.id == owner_id
-    }
 }
 
 /// 游客级可选认证：携带有效会话时为 `Some(AuthUser)`，否则为 `None`。
@@ -105,7 +104,7 @@ impl AuthUser {
 #[derive(Clone, Debug)]
 pub struct OptionalAuth(pub Option<AuthUser>);
 
-/// 管理员级认证：复用 `AuthUser`（含写操作 CSRF 校验），并要求角色为 `admin`。
+/// 管理员级认证，沿用会话与 CSRF 校验。
 #[derive(Clone, Debug)]
 pub struct AdminUser(pub AuthUser);
 
@@ -177,11 +176,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AdminUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let auth = AuthUser::from_request_parts(parts, state).await?;
-        if !auth.is_admin() {
-            return Err(ApiError::new(ErrorCode::Forbidden, "权限不足"));
-        }
-        Ok(Self(auth))
+        AuthUser::from_request_parts(parts, state).await.map(Self)
     }
 }
 
@@ -428,12 +423,17 @@ async fn logout(
     Extension(is_https): Extension<IsHttps>,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    account::delete_session(context.database(), &auth.session.token_hash)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "删除会话失败");
-            ApiError::new(ErrorCode::Internal, "主控内部错误")
-        })?;
+    let relays = context.relays.clone();
+    let hash = auth.session.token_hash;
+    let revoked_hash = hash.clone();
+    account::delete_session_with_completion(context.database(), &hash, move || {
+        relays.revoke_login(&revoked_hash);
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "删除会话失败");
+        ApiError::new(ErrorCode::Internal, "主控内部错误")
+    })?;
     let mut response = StatusCode::NO_CONTENT.into_response();
     response
         .headers_mut()
@@ -478,7 +478,13 @@ async fn update_profile(
         new_password: payload.new_password,
         reject_password: payload.reject_password,
     };
-    match account::update_profile(context.database(), auth.user().id, update).await {
+    let user_id = auth.user().id;
+    let relays = context.relays.clone();
+    match account::update_profile_with_completion(context.database(), user_id, update, move || {
+        relays.revoke_user(user_id);
+    })
+    .await
+    {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(ProfileUpdateError::Validation(fields)) => {
             Err(ApiError::validation("字段校验失败", fields))
@@ -1215,7 +1221,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_update_revokes_all_sessions_and_role_extractors() {
+    async fn profile_update_revokes_admin_sessions_and_rejects_legacy_member() {
         let app = TestApp::new(vec![]);
         let peer = "198.51.100.30:7000";
         let member_id = app.add_member("alice", "alicepass", false).await;
@@ -1259,10 +1265,9 @@ mod tests {
             .await;
         assert_eq!(unauth_admin.status(), StatusCode::UNAUTHORIZED);
 
-        // 成员登录两次（两个会话）
-        let member_login1 = app
+        let legacy_login = app
             .send(
-                peer,
+                "198.51.100.31:7000",
                 Request::builder()
                     .method(Method::POST)
                     .uri("/api/v1/session")
@@ -1271,35 +1276,30 @@ mod tests {
                     .unwrap(),
             )
             .await;
-        let member_cookie1 = cookie_pair(
-            member_login1.headers()[header::SET_COOKIE]
-                .to_str()
-                .unwrap(),
-        );
-        let member_csrf1 = read_json(member_login1).await["data"]["csrf_token"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-
-        let member_login2 = app
-            .send(
-                peer,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/v1/session")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"username":"alice","password":"alicepass"}"#))
-                    .unwrap(),
-            )
-            .await;
-        let member_cookie2 = cookie_pair(
-            member_login2.headers()[header::SET_COOKIE]
-                .to_str()
-                .unwrap(),
+        assert_eq!(legacy_login.status(), StatusCode::UNAUTHORIZED);
+        assert!(!legacy_login.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(
+            read_json(legacy_login).await["error"]["code"],
+            "LOGIN_FAILED"
         );
 
-        // 管理员登录
-        let admin_login = app
+        let legacy_token = "legacy-member-session";
+        let now = app.clock.load(Ordering::SeqCst);
+        app.db
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO sessions (token_hash, user_id, csrf_token, ip, expires_at)
+                     VALUES (?1, ?2, 'legacy-csrf', '198.51.100.30', ?3)",
+                    rusqlite::params![account::hash_token(legacy_token), member_id, now + 60_000],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let legacy_cookie = format!("{SESSION_COOKIE_NAME}={legacy_token}");
+
+        // 管理员登录两次（两个会话）
+        let admin_login1 = app
             .send(
                 peer,
                 Request::builder()
@@ -1310,30 +1310,52 @@ mod tests {
                     .unwrap(),
             )
             .await;
-        let admin_cookie = cookie_pair(admin_login.headers()[header::SET_COOKIE].to_str().unwrap());
+        let admin_cookie1 =
+            cookie_pair(admin_login1.headers()[header::SET_COOKIE].to_str().unwrap());
+        let admin_csrf1 = read_json(admin_login1).await["data"]["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
-        // 成员访问管理员接口 -> 403 FORBIDDEN；管理员访问 -> 200
+        let admin_login2 = app
+            .send(
+                peer,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"adminpass"}"#))
+                    .unwrap(),
+            )
+            .await;
+        let admin_cookie2 =
+            cookie_pair(admin_login2.headers()[header::SET_COOKIE].to_str().unwrap());
+
         let member_admin = app
             .send(
                 peer,
                 Request::builder()
                     .method(Method::GET)
                     .uri("/api/v1/test-admin")
-                    .header(header::COOKIE, &member_cookie1)
+                    .header(header::COOKIE, &legacy_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await;
-        assert_eq!(member_admin.status(), StatusCode::FORBIDDEN);
-        assert_eq!(read_json(member_admin).await["error"]["code"], "FORBIDDEN");
+        assert_eq!(member_admin.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            read_json(member_admin).await["error"]["code"],
+            "UNAUTHENTICATED"
+        );
 
+        app.clock.fetch_add(3_000, Ordering::SeqCst);
         let admin_ok = app
             .send(
                 peer,
                 Request::builder()
                     .method(Method::GET)
                     .uri("/api/v1/test-admin")
-                    .header(header::COOKIE, &admin_cookie)
+                    .header(header::COOKIE, &admin_cookie1)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1347,7 +1369,7 @@ mod tests {
                 Request::builder()
                     .method(Method::GET)
                     .uri("/api/v1/test-guest")
-                    .header(header::COOKIE, &member_cookie1)
+                    .header(header::COOKIE, &admin_cookie1)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1364,17 +1386,17 @@ mod tests {
                 Request::builder()
                     .method(Method::GET)
                     .uri("/api/v1/profile")
-                    .header(header::COOKIE, &member_cookie1)
+                    .header(header::COOKIE, &admin_cookie1)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await;
         assert_eq!(profile.status(), StatusCode::OK);
         let profile_body = read_json(profile).await;
-        assert_eq!(profile_body["data"]["username"], "alice");
-        assert_eq!(profile_body["data"]["role"], "member");
+        assert_eq!(profile_body["data"]["username"], "admin");
+        assert_eq!(profile_body["data"]["role"], "admin");
         assert_eq!(profile_body["data"]["ip"], "198.51.100.30");
-        assert_eq!(profile_body["data"]["server_count"], 1);
+        assert_eq!(profile_body["data"]["server_count"], 0);
         assert_eq!(profile_body["data"]["reject_password"], false);
         assert_eq!(
             profile_body["data"]["oauth_bindings"],
@@ -1388,8 +1410,8 @@ mod tests {
                 Request::builder()
                     .method(Method::PATCH)
                     .uri("/api/v1/profile")
-                    .header(header::COOKIE, &member_cookie1)
-                    .header("x-csrf-token", &member_csrf1)
+                    .header(header::COOKIE, &admin_cookie1)
+                    .header("x-csrf-token", &admin_csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         r#"{"old_password":"wrong","username":"   ","new_password":"123"}"#,
@@ -1411,11 +1433,11 @@ mod tests {
                 Request::builder()
                     .method(Method::PATCH)
                     .uri("/api/v1/profile")
-                    .header(header::COOKIE, &member_cookie1)
-                    .header("x-csrf-token", &member_csrf1)
+                    .header(header::COOKIE, &admin_cookie1)
+                    .header("x-csrf-token", &admin_csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
-                        r#"{"old_password":"alicepass","reject_password":true}"#,
+                        r#"{"old_password":"adminpass","reject_password":true}"#,
                     ))
                     .unwrap(),
             )
@@ -1426,18 +1448,18 @@ mod tests {
             "CONFLICT"
         );
 
-        // PATCH /api/v1/profile 冲突：用户名与 admin 重复 -> 409
+        // PATCH /api/v1/profile 冲突：用户名与历史账号重复 -> 409
         let conflict_name = app
             .send(
                 peer,
                 Request::builder()
                     .method(Method::PATCH)
                     .uri("/api/v1/profile")
-                    .header(header::COOKIE, &member_cookie1)
-                    .header("x-csrf-token", &member_csrf1)
+                    .header(header::COOKIE, &admin_cookie1)
+                    .header("x-csrf-token", &admin_csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
-                        r#"{"old_password":"alicepass","username":"admin"}"#,
+                        r#"{"old_password":"adminpass","username":"alice"}"#,
                     ))
                     .unwrap(),
             )
@@ -1445,25 +1467,25 @@ mod tests {
         assert_eq!(conflict_name.status(), StatusCode::CONFLICT);
         assert_eq!(read_json(conflict_name).await["error"]["code"], "CONFLICT");
 
-        // PATCH /api/v1/profile 成功改密改名 -> 204，且撤销 alice 全部会话、不影响 admin 会话
+        // PATCH /api/v1/profile 成功改密改名 -> 204，且撤销管理员全部会话
         let ok_patch = app
             .send(
                 peer,
                 Request::builder()
                     .method(Method::PATCH)
                     .uri("/api/v1/profile")
-                    .header(header::COOKIE, &member_cookie1)
-                    .header("x-csrf-token", &member_csrf1)
+                    .header(header::COOKIE, &admin_cookie1)
+                    .header("x-csrf-token", &admin_csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
-                        r#"{"old_password":"alicepass","username":"alice2","new_password":"newpass99"}"#,
+                        r#"{"old_password":"adminpass","username":"admin2","new_password":"newpass99"}"#,
                     ))
                     .unwrap(),
             )
             .await;
         assert_eq!(ok_patch.status(), StatusCode::NO_CONTENT);
 
-        for (cookie, duration_ms) in [(&member_cookie1, 3_000), (&member_cookie2, 16_000)] {
+        for (cookie, duration_ms) in [(&admin_cookie1, 3_000), (&admin_cookie2, 16_000)] {
             let res = app
                 .send(
                     peer,
@@ -1479,18 +1501,17 @@ mod tests {
             app.clock.fetch_add(duration_ms, Ordering::SeqCst);
         }
 
-        // admin 会话未受影响
-        let admin_still_ok = app
-            .send(
-                peer,
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/v1/session")
-                    .header(header::COOKIE, &admin_cookie)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(admin_still_ok.status(), StatusCode::OK);
+        let owner_id = app
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT owner_id FROM nodes WHERE name = 'node-1'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(owner_id, member_id);
     }
 }

@@ -162,27 +162,32 @@ describe('后台登录逻辑与错误格式化', () => {
     expect(formatted.message).toBe('请求过于频繁，请稍后再试')
     expect(formatted.fieldErrors).toEqual({})
   })
+
+  test('缺少配套节点发布信息时按当前语言展示错误', () => {
+    const previous = i18n.global.locale.value
+    const error = new ApiError({ status: 503, code: 'NODE_RELEASE_UNAVAILABLE', message: 'fixture' })
+    try {
+      i18n.global.locale.value = 'zh-CN'
+      expect(formatApiError(error).message).toBe('当前主控构建缺少配套节点发布信息')
+      i18n.global.locale.value = 'en'
+      expect(formatApiError(error).message).toBe('The current master build lacks matching agent release information')
+    } finally {
+      i18n.global.locale.value = previous
+    }
+  })
 })
 
 describe('后台外壳导航权限与渲染', () => {
-  test('导航行不含系统设置；用户菜单仅管理员含系统设置且登出文案正确', () => {
+  test('导航行不含系统设置；管理员菜单含系统设置且登出文案正确', () => {
     const navItems = getAdminNavItems()
-    expect(navItems.map((item) => item.name)).toEqual(['admin-servers'])
-
-    const memberMenu = getAdminUserMenuItems({
-      username: 'member-demo',
-      isAdmin: false,
-      t: (key) => i18n.global.t(key),
-    })
-    expect(memberMenu.map((item) => item.key)).toEqual(['username', 'profile', 'logout'])
-    expect(memberMenu.find((item) => item.key === 'logout')?.label).toBe('登出')
+    expect(navItems.map((item) => item.name)).toEqual(['admin-servers', 'admin-services'])
 
     const adminMenu = getAdminUserMenuItems({
       username: 'admin-demo',
-      isAdmin: true,
       t: (key) => i18n.global.t(key),
     })
     expect(adminMenu.map((item) => item.key)).toEqual(['username', 'profile', 'settings', 'logout'])
+    expect(adminMenu.find((item) => item.key === 'logout')?.label).toBe('登出')
     expect(i18n.global.t('admin.nav.logout', 1, { locale: 'en' })).toBe('Log out')
   })
 
@@ -203,25 +208,6 @@ describe('后台外壳导航权限与渲染', () => {
   })
 
   test('AdminLayout 渲染：导航行不含系统设置，页脚包含版权', async () => {
-    const memberPinia = createPinia()
-    const memberSession = useSessionStore(memberPinia)
-    memberSession.user = { id: 2, username: 'member_with_a_very_long_username_example', role: 'member' }
-    const memberRouter = await createTestRouter('/admin/servers')
-
-    const memberApp = createSSRApp({
-      render: () => h(AdminLayout),
-    })
-    memberApp.use(memberPinia)
-    memberApp.use(i18n)
-    memberApp.use(memberRouter)
-
-    const memberHtml = await renderToString(memberApp)
-    expect(memberHtml).toContain('member_with_a_very_long_username_example')
-    expect(memberHtml).toContain('返回前台')
-    expect(memberHtml).toContain('服务器')
-    expect(memberHtml).not.toContain('系统设置')
-    expect(memberHtml).toContain('© Pikalot Monitor')
-
     const adminPinia = createPinia()
     const adminSession = useSessionStore(adminPinia)
     adminSession.user = { id: 1, username: 'admin-demo', role: 'admin' }
@@ -236,6 +222,8 @@ describe('后台外壳导航权限与渲染', () => {
 
     const adminHtml = await renderToString(adminApp)
     expect(adminHtml).toContain('admin-demo')
+    expect(adminHtml).toContain('返回前台')
+    expect(adminHtml).toContain('© Pikalot Monitor')
     expect(adminHtml).toContain('服务器')
     expect(adminHtml).not.toContain('系统设置')
   })

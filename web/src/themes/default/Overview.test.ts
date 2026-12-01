@@ -88,10 +88,25 @@ describe('默认主题 Overview', () => {
     expect(html).toContain('离线服务器')
     expect(html).toContain('2')
     expect(html).toContain('网络')
-    expect(html).toContain('↑2 TiB')
-    expect(html).toContain('↓500 GiB')
-    expect(html).toContain('1.5 MiB/s')
-    expect(html).toContain('512 KiB/s')
+    expect(html).toContain('↑2.00 TiB')
+    expect(html).toContain('↓500.00 GiB')
+    expect(html).toContain('1.50 MiB/s')
+    expect(html).toContain('512.00 KiB/s')
+  })
+
+  test('网络卡 B 单位同样固定保留两位小数', async () => {
+    const html = await renderOverviewHtml(
+      createSummary({
+        netUpTotal: 0,
+        netDownTotal: 512,
+        netUpSpeed: 128.5,
+        netDownSpeed: 0,
+      }),
+    )
+    expect(html).toContain('↑0.00 B')
+    expect(html).toContain('↓512.00 B')
+    expect(html).toContain('128.50 B/s')
+    expect(html).toContain('0.00 B/s')
   })
 
   test('缺值或非有限数显示破折号', async () => {

@@ -4,7 +4,8 @@ use super::{
 };
 use axum::{http::HeaderName, response::Response, routing::get, Extension, Router};
 use pikalot_core::{
-    settings::{load_system_settings, update_system_settings_with_completion},
+    monitoring::MonitoringEvents,
+    settings::{load_system_settings, update_system_settings_and_monitoring},
     storage::Result as StorageResult,
 };
 use serde::Deserialize;
@@ -43,6 +44,7 @@ async fn write_settings(
     _admin: AdminUser,
     Extension(context): Extension<AuthContext>,
     Extension(ips): Extension<ClientIps>,
+    Extension(events): Extension<MonitoringEvents>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let Value::Object(updates) = value else {
@@ -54,6 +56,8 @@ async fn write_settings(
             "site_name" | "custom_code" | "dashboard_custom_code" => value.is_string(),
             "language" => matches!(value.as_str(), Some("zh-CN" | "en")),
             "dispatch_timeout_secs" => matches!(value.as_u64(), Some(10..=3600)),
+            "default_packet_size" => matches!(value.as_u64(), Some(40..=1400)),
+            "default_probe_mode" => matches!(value.as_str(), Some("large" | "small")),
             "web_use_direct_ip" | "agent_use_direct_ip" => value.is_boolean(),
             "web_real_ip_header" | "agent_real_ip_header" => value
                 .as_str()
@@ -69,13 +73,19 @@ async fn write_settings(
     }
 
     Ok(ok_data(internal(
-        update_system_settings_with_completion(context.database(), updates, move |settings| {
-            let settings: IpSourceSettings =
-                serde_json::from_value(Value::Object(settings.clone()))?;
-            let web = IpSource::new(settings.web_use_direct_ip, settings.web_real_ip_header)?;
-            let agent = IpSource::new(settings.agent_use_direct_ip, settings.agent_real_ip_header)?;
-            Ok(move || ips.update_sources(web, agent))
-        })
+        update_system_settings_and_monitoring(
+            context.database(),
+            updates,
+            events,
+            move |settings| {
+                let settings: IpSourceSettings =
+                    serde_json::from_value(Value::Object(settings.clone()))?;
+                let web = IpSource::new(settings.web_use_direct_ip, settings.web_real_ip_header)?;
+                let agent =
+                    IpSource::new(settings.agent_use_direct_ip, settings.agent_real_ip_header)?;
+                Ok(move || ips.update_sources(web, agent))
+            },
+        )
         .await,
     )?))
 }
@@ -152,7 +162,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_response_and_atomic_updates_require_admin_session() {
+    async fn monitoring_settings_response_and_atomic_updates_require_admin_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
         initialize(
@@ -184,22 +194,27 @@ mod tests {
         let admin = login(&db, "admin", "test-password", "127.0.0.1", 1_000_000)
             .await
             .unwrap();
-        let member = login(&db, "member", "test-password", "127.0.0.1", 1_000_000)
-            .await
-            .unwrap();
+        assert!(
+            login(&db, "member", "test-password", "127.0.0.1", 1_000_000)
+                .await
+                .is_err()
+        );
         let ips = ClientIps::new(
             vec!["127.0.0.1/32".parse().unwrap()],
             IpSource::new(true, String::new()).unwrap(),
             IpSource::new(true, String::new()).unwrap(),
         );
         let probe_ip = |Extension(ip): Extension<ClientIp>| async move { ip.0.to_string() };
+        let events = MonitoringEvents::default();
+        let mut changes = events.subscribe();
         let router = http::finish(
             mount(http::routes())
                 .route("/api/v1/ip", get(probe_ip))
                 .route("/agent/v1/ip", get(probe_ip)),
             ips,
         )
-        .layer(Extension(context));
+        .layer(Extension(context))
+        .layer(Extension(events));
         let defaults = json!({
             "site_name": "测试站点",
             "language": "zh-CN",
@@ -230,12 +245,6 @@ mod tests {
 
         for method in ["GET", "PATCH"] {
             assert_eq!(
-                request(&router, method, json!({}), Some(&member), true)
-                    .await
-                    .0,
-                StatusCode::FORBIDDEN
-            );
-            assert_eq!(
                 request(&router, method, json!({}), None, false).await.0,
                 StatusCode::UNAUTHORIZED
             );
@@ -245,7 +254,10 @@ mod tests {
         assert_eq!(response["error"]["code"], "CSRF_INVALID");
 
         for (field, value) in [
-            ("default_packet_size", json!(1200)),
+            ("default_packet_size", json!(39)),
+            ("default_packet_size", json!(1401)),
+            ("default_packet_size", json!(40.5)),
+            ("default_probe_mode", json!("other")),
             ("panel_port", json!(9000)),
             ("agent_address", json!("example.com:9000")),
             ("agent_tls", json!(true)),
@@ -273,7 +285,7 @@ mod tests {
         let (status, response) = request(
             &router,
             "PATCH",
-            json!({"site_name": "新站点", "dispatch_timeout_secs": 120}),
+            json!({"site_name": "新站点", "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "small"}),
             Some(&admin),
             true,
         )
@@ -282,6 +294,13 @@ mod tests {
         let mut expected = defaults;
         expected["site_name"] = json!("新站点");
         expected["dispatch_timeout_secs"] = json!(120);
+        expected["default_packet_size"] = json!(1400);
+        expected["default_probe_mode"] = json!("small");
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            pikalot_core::monitoring::MonitoringEvent::Changed
+        );
+        assert!(changes.try_recv().is_err());
         assert_eq!(response["data"], expected);
         assert_eq!(
             request(&router, "GET", Value::Null, Some(&admin), false)

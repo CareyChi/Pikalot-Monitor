@@ -110,7 +110,8 @@ Linux 主控安装按下列顺序执行。`init` 以 `pikalot` 用户运行，�
 - 下载后先校验 `SHA256SUMS`，通过后才解包与替换。临时文件用 `mktemp`，退出时清理。
 - 主控的 `install` 与 `upgrade` 同时安装官方 nexttrace 完整版（[architecture.md](architecture.md) §4.5）：从其官方 GitHub Release 下载脚本指定版本中与架构对应的资产（`nexttrace_linux_amd64`、`nexttrace_linux_arm64`，不用精简版），按脚本内记录的 SHA-256 校验通过后放入主控安装目录。该文件只供主控调用，不加入 `PATH`，不改动系统中已有的 nexttrace；`uninstall master` 一并删除。
 - 主控与节点端分别发版，标签为 `master-v<版本>` 与 `agent-v<版本>`（[api.md](api.md) §11）。开发版标签含 `+`，拼接下载地址时编码为 `%2B`。
-- `stable` 取所操作组件标签前缀下版本最高的正式版，`dev` 取该前缀下最新发布的预发布；不使用仓库级的“最新发布”判断节点端版本。
+- 渠道版本在所操作组件的标签前缀下按 [api.md](api.md) §11.2 选取；不使用仓库级的“最新发布”判断节点端版本。`install` 取所选渠道的目标版本，不与已装版本比较。
+- `upgrade` 带 `--channel` 即切换渠道。未给 `--version` 时按 §11.2 的版本顺序只向新版本更新；没有可更新版本时提示已是最新，退出码为 0，并写入所选渠道。
 - 安装与升级时记录所用渠道，写入该组件的配置文件。重装沿用现有配置且未给出 `--channel` 时，使用配置中记录的渠道；主控重装沿用配置时若显式给出不同的 `--channel`，只改写渠道键。
 - Linux 节点端服务以 root 运行，与原版一致；Windows 节点端服务以 LocalSystem 运行。主控服务以专用低权限用户运行，并能监听 1024 以下端口。
 - 配置与密钥文件权限：Linux 为 `0600`；Windows 按 §3 的 ACL 规则。连接密钥与密码不写日志，不回显。
@@ -134,7 +135,7 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 2. 停止服务。
 3. 以 `pikalot` 用户执行新版本程序的 `pikalot-master migrate --check --config <配置文件>`，判断主库与资源历史库是否有待执行的迁移。有待执行迁移时先检查备份目录所在分区的可用空间不小于待备份文件总大小，再把有待执行迁移的数据库文件连同存在的 `-wal`、`-shm` 文件复制到备份目录；备份文件权限为 `0600`、属主为 `pikalot`。空间不足或复制失败时放弃升级，启动旧版本并以 1 退出。没有待执行迁移时不备份。备份目录内记录升级前与目标版本号。
 4. 保留旧程序，换上新程序。有待执行迁移时先以 `pikalot` 用户运行 `pikalot-master migrate --config <配置文件>`，等待它结束（不限时）；失败时按第 6 步处理。然后启动服务。
-5. 健康检查：30 秒内服务处于运行状态，且 `GET http://127.0.0.1:<面板端口>/api/v1/health` 返回 200（[api.md](api.md) API07）。
+5. 健康检查：30 秒内服务处于运行状态，且 `GET http://127.0.0.1:<面板端口>/api/v1/health` 返回 200（[api.md](api.md) API07）。面板端口由以 `pikalot` 用户执行的 `pikalot-master panel-port --config <配置文件>` 取得；该子命令只读主库，向标准输出打印端口号。不从日志中解析端口。
 6. 检查失败：停止服务，换回旧程序；本次备份过数据库时，删除当前的数据库文件及其 `-wal`、`-shm`，再把备份复制回原位并恢复属主 `pikalot`、权限 `0600`。启动旧版本，以 1 退出并输出新版本的最近日志位置。
 7. 检查通过：删除旧程序。备份目录只保留最近一次备份，下一次需要备份时覆盖。
 
@@ -174,7 +175,7 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 | S01 | 框架与参数解析 | §2–§4 的模式判定与退出码；§2 的 `start`、`stop`、`restart`、`status`（`--json`）、`logs`（`--lines`、`--follow`），以及 `config master`、`config agent`（查看时密钥打码）。`config master` 调用 [dev-master.md](dev-master.md) M22 的 `set-connection`；`config agent` 修改节点端本机配置，键见 [dev-agent.md](dev-agent.md) §6.1。验收：`status master` 显示 `pikalot-master --version` 的各项；`config` 输出中的密钥为打码值 | P1 | 进行中 |
 | S02 | 节点端安装与卸载 | §3 节点端参数：密钥经环境变量或文件传入；不带禁用项时远程能力可用，带禁用项时对应能力被拒绝。在干净 Debian 与 Ubuntu 上验证 | P1 | 进行中 |
 | S03 | 主控安装与卸载 | 在干净 Debian 与 Ubuntu 上验证，含首个管理员；端口、节点对接地址、TLS 的交互询问（TLS 默认“否”，直接回车即不使用 TLS）与无头参数；无头模式缺 `--agent-address` 时报出参数名并以 2 退出；nexttrace 按 §4 安装，主控服务用户能用它查到公网 IP 的地区；卸载主控后该文件一并删除；安装后目录、配置与数据库的属主与权限按 §3 中 Linux 主控安装的步骤，`init` 以 `pikalot` 用户完成 | P1 | 进行中 |
-| S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | 未开始 |
+| S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | 进行中 |
 | S06 | 交互菜单 | 与无头模式共用实现；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 进行中 |
 | S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置与交互菜单，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；发布资产包含 `pikalot.ps1` 与 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
 | S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 只含入口与注释，不含任何子命令（子命令由 S01 起实现）；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | 进行中 |

@@ -6,7 +6,9 @@ use super::{
     listeners::{LocalPort, PortClosing},
     node_removal::UninstallHandler,
     node_upgrade::UpdateResultRecorder,
+    relay::{self, Relays},
     snapshot::HistoryCacheEvictor,
+    waf_management::is_manually_blocked,
 };
 use axum::{
     extract::{
@@ -30,7 +32,7 @@ use pikalot_core::{
 };
 use pikalot_protocol::{
     envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
-    Hello, HostInfo, Metrics, ProbeResult, PublicIp, Reject, RejectReason, StreamError,
+    Hello, HostInfo, Metrics, OpenStream, ProbeResult, PublicIp, Reject, RejectReason, StreamError,
     StreamErrorCode, TaskErrorCode, TaskResult, UninstallResult, UpdateResult, Welcome,
 };
 use prost::{encoding, Message as _};
@@ -38,7 +40,7 @@ use std::{
     collections::HashMap,
     fmt,
     future::Future,
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock, RwLock, Weak,
@@ -264,6 +266,11 @@ impl fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+pub(super) enum ProbeDispatch {
+    Sent,
+    QueueFull,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BeginUninstallError {
     InProgress,
@@ -304,6 +311,8 @@ struct ProbeConnection {
 struct LiveEntry {
     state: NodeLiveState,
     dirty: bool,
+    last_conn_id: Option<u64>,
+    config_write: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct HubState {
@@ -318,16 +327,21 @@ struct HubState {
 struct AgentHubInner {
     database: Arc<Database>,
     config: AgentConfig,
+    relays: Relays,
     clock: Clock,
     next_conn_id: AtomicU64,
     last_request_id: AtomicU64,
     hub_state: RwLock<HubState>,
     /// 当前活跃探测连接表：每条探测连接最长存活 10 秒后关闭并移除。
     probes: Mutex<HashMap<u64, ProbeConnection>>,
+    sockets: Mutex<HashMap<u64, (IpAddr, CancellationToken)>>,
     /// 按节点 UUID 串行化“写库认证+内存注册”、“节点字段落库”与“节点删除+移除”。
     uuid_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     events: broadcast::Sender<NodeEvent>,
     results: broadcast::Sender<AgentResult>,
+    probe_results: OnceLock<mpsc::Sender<super::probe_scheduler::ReceivedProbe>>,
+    monitoring_events: OnceLock<pikalot_core::monitoring::MonitoringEvents>,
+    probe_cleanup: OnceLock<super::probe_scheduler::ProbeCleanup>,
     metrics_sinks: RwLock<Vec<Arc<dyn MetricsSink>>>,
     geo: OnceLock<GeoService>,
     history_evictor: OnceLock<HistoryCacheEvictor>,
@@ -364,6 +378,15 @@ pub struct AgentHub {
 }
 
 impl AgentHub {
+    pub(super) fn disconnect_ips(&self, ips: &[IpAddr]) {
+        self.inner.relays.disconnect_ips(ips);
+        for (ip, close) in self.inner.sockets.lock().unwrap().values() {
+            if ips.contains(ip) {
+                close.cancel();
+            }
+        }
+    }
+
     pub fn new(database: Arc<Database>) -> Self {
         Self::with_config(
             database,
@@ -379,6 +402,7 @@ impl AgentHub {
             inner: Arc::new(AgentHubInner {
                 database,
                 config,
+                relays: Relays::default(),
                 clock,
                 next_conn_id: AtomicU64::new(1),
                 last_request_id: AtomicU64::new(0),
@@ -388,9 +412,13 @@ impl AgentHub {
                     uninstalling: HashMap::new(),
                 }),
                 probes: Mutex::new(HashMap::new()),
+                sockets: Mutex::new(HashMap::new()),
                 uuid_locks: Mutex::new(HashMap::new()),
                 events,
                 results,
+                probe_results: OnceLock::new(),
+                monitoring_events: OnceLock::new(),
+                probe_cleanup: OnceLock::new(),
                 metrics_sinks: RwLock::new(Vec::new()),
                 geo: OnceLock::new(),
                 history_evictor: OnceLock::new(),
@@ -402,6 +430,16 @@ impl AgentHub {
                 tasks_drained: Notify::new(),
             }),
         }
+    }
+
+    pub(super) fn relays(&self) -> &Relays {
+        &self.inner.relays
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_relays(mut self, relays: Relays) -> Self {
+        Arc::get_mut(&mut self.inner).unwrap().relays = relays;
+        self
     }
 
     pub fn config(&self) -> &AgentConfig {
@@ -520,6 +558,7 @@ impl AgentHub {
                 conn_id,
             },
         );
+        self.inner.relays.disconnect_node(node_id);
         Ok(conn_id)
     }
 
@@ -603,6 +642,8 @@ impl AgentHub {
                     metrics: item.last_metrics,
                 },
                 dirty: false,
+                last_conn_id: None,
+                config_write: Arc::default(),
             });
         }
         Ok(())
@@ -621,6 +662,114 @@ impl AgentHub {
     /// 订阅节点上行结果消息（`UpdateResult`、`UninstallResult`、`EndpointResult` 等）。
     pub fn subscribe_results(&self) -> broadcast::Receiver<AgentResult> {
         self.inner.results.subscribe()
+    }
+
+    pub(super) fn register_probe_results(
+        &self,
+        results: mpsc::Sender<super::probe_scheduler::ReceivedProbe>,
+        events: pikalot_core::monitoring::MonitoringEvents,
+    ) {
+        assert!(
+            self.inner.probe_results.set(results).is_ok(),
+            "监测结果接收器已注册"
+        );
+        assert!(
+            self.inner.monitoring_events.set(events).is_ok(),
+            "监测事件已注册"
+        );
+    }
+
+    pub(super) fn node_monitoring_changed(&self, node_id: i64) {
+        if let Some(events) = self.inner.monitoring_events.get() {
+            events.node_changed(node_id);
+        }
+    }
+
+    pub(super) fn register_probe_cleanup(&self, cleanup: super::probe_scheduler::ProbeCleanup) {
+        assert!(
+            self.inner.probe_cleanup.set(cleanup).is_ok(),
+            "监测清理任务已注册"
+        );
+    }
+
+    pub(super) fn probe_connections(&self) -> Vec<(i64, u64)> {
+        self.inner
+            .hub_state
+            .read()
+            .unwrap()
+            .connections
+            .iter()
+            .filter_map(|(&node_id, active)| {
+                active.business_enabled.then_some((node_id, active.conn_id))
+            })
+            .collect()
+    }
+
+    pub(super) fn probe_connection_online(&self, node_id: i64, conn_id: u64) -> bool {
+        let guard = self.inner.hub_state.read().unwrap();
+        guard.connections.get(&node_id).is_some_and(|active| {
+            active.conn_id == conn_id
+                && !active.close.is_cancelled()
+                && guard.states[&node_id].state.is_online(self.now_ms())
+        })
+    }
+
+    /// 同一节点的配置写入（含批量的读取合并）按顺序执行。
+    pub(super) fn config_write_lock(&self, node_id: i64) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        let guard = self.inner.hub_state.read().unwrap();
+        guard
+            .states
+            .get(&node_id)
+            .map(|entry| entry.config_write.clone())
+    }
+
+    pub(super) async fn persist_config_flags(
+        &self,
+        node_id: i64,
+        conn_id: u64,
+        force_update_disabled: bool,
+        remote_uninstall_disabled: bool,
+    ) -> CoreResult<()> {
+        let Some(uuid) = self.node_state(node_id).map(|state| state.uuid) else {
+            return Ok(());
+        };
+        let _guard = self.lock_uuid(&uuid).await;
+        // 重连的 Hello 已写入更新的状态，旧连接的结果不能覆盖它。
+        let is_latest = self
+            .inner
+            .hub_state
+            .read()
+            .unwrap()
+            .states
+            .get(&node_id)
+            .is_some_and(|entry| entry.last_conn_id == Some(conn_id));
+        if is_latest {
+            node::update_config_disable_flags(
+                &self.inner.database,
+                node_id,
+                force_update_disabled,
+                remote_uninstall_disabled,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn try_send_probe(
+        &self,
+        node_id: i64,
+        conn_id: u64,
+        task: pikalot_protocol::ProbeTask,
+    ) -> Result<ProbeDispatch, CommandError> {
+        let (tx, bytes) = self.prepare_command(node_id, Payload::ProbeTask(task), Some(conn_id))?;
+        match tx.try_send(OutboundFrame {
+            bytes,
+            flushed: None,
+        }) {
+            Ok(()) => Ok(ProbeDispatch::Sent),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(ProbeDispatch::QueueFull),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(CommandError::SendFailed),
+        }
     }
 
     /// 读取全部节点的实时状态快照（供快照生成与在线状态查询）。
@@ -650,6 +799,7 @@ impl AgentHub {
         &self,
         node_id: i64,
         payload: Payload,
+        expected_connection: Option<u64>,
     ) -> Result<(mpsc::Sender<OutboundFrame>, Vec<u8>), CommandError> {
         let basic = match &payload {
             Payload::UpdateAgent(_) | Payload::Uninstall(_) => true,
@@ -674,6 +824,14 @@ impl AgentHub {
             let Some(active) = guard.connections.get(&node_id) else {
                 return Err(CommandError::NodeOffline);
             };
+            if let Some(conn_id) = expected_connection {
+                if active.conn_id != conn_id
+                    || active.close.is_cancelled()
+                    || !guard.states[&node_id].state.is_online(self.now_ms())
+                {
+                    return Err(CommandError::NodeOffline);
+                }
+            }
             if !basic && !active.business_enabled {
                 return Err(CommandError::ProtocolMismatch);
             }
@@ -686,9 +844,25 @@ impl AgentHub {
         Ok((tx, encoded))
     }
 
+    pub(super) async fn send_open_stream(
+        &self,
+        node_id: i64,
+        connection: u64,
+        open: OpenStream,
+    ) -> Result<(), CommandError> {
+        let (tx, bytes) =
+            self.prepare_command(node_id, Payload::OpenStream(open), Some(connection))?;
+        tx.send(OutboundFrame {
+            bytes,
+            flushed: None,
+        })
+        .await
+        .map_err(|_| CommandError::SendFailed)
+    }
+
     /// 按节点向当前控制连接下发一条协议指令。
     pub async fn send_command(&self, node_id: i64, payload: Payload) -> Result<(), CommandError> {
-        let (tx, bytes) = self.prepare_command(node_id, payload)?;
+        let (tx, bytes) = self.prepare_command(node_id, payload, None)?;
         tx.send(OutboundFrame {
             bytes,
             flushed: None,
@@ -704,7 +878,7 @@ impl AgentHub {
         payload: Payload,
         wait_timeout: Duration,
     ) -> Result<(), CommandError> {
-        let (tx, bytes) = self.prepare_command(node_id, payload)?;
+        let (tx, bytes) = self.prepare_command(node_id, payload, None)?;
         let (flushed_tx, flushed_rx) = oneshot::channel();
         let deadline = Instant::now() + wait_timeout;
         match timeout_at(
@@ -738,9 +912,50 @@ impl AgentHub {
     where
         F: Fn(&AgentResult) -> Option<R>,
     {
+        self.wait_for_command_result(node_id, None, payload, wait_timeout, matcher)
+            .await
+    }
+
+    /// 在已通过前置判断的连接上执行操作，连接替换后不将指令转发给新连接。
+    pub(super) async fn send_and_wait_on_connection<F, R>(
+        &self,
+        node_id: i64,
+        conn_id: u64,
+        payload: Payload,
+        wait_timeout: Duration,
+        matcher: F,
+    ) -> Result<R, CommandError>
+    where
+        F: Fn(&AgentResult) -> Option<R>,
+    {
+        self.wait_for_command_result(node_id, Some(conn_id), payload, wait_timeout, matcher)
+            .await
+    }
+
+    async fn wait_for_command_result<F, R>(
+        &self,
+        node_id: i64,
+        conn_id: Option<u64>,
+        payload: Payload,
+        wait_timeout: Duration,
+        matcher: F,
+    ) -> Result<R, CommandError>
+    where
+        F: Fn(&AgentResult) -> Option<R>,
+    {
         let mut rx = self.subscribe_results();
-        self.send_command(node_id, payload).await?;
+        let (tx, bytes) = self.prepare_command(node_id, payload, conn_id)?;
         let deadline = Instant::now() + wait_timeout;
+        timeout_at(
+            deadline,
+            tx.send(OutboundFrame {
+                bytes,
+                flushed: None,
+            }),
+        )
+        .await
+        .map_err(|_| CommandError::Timeout)?
+        .map_err(|_| CommandError::SendFailed)?;
         loop {
             match timeout_at(deadline, rx.recv()).await {
                 Ok(Ok(result)) => {
@@ -800,6 +1015,7 @@ impl AgentHub {
                 tokens.push(probe.close.clone());
             }
         }
+        self.inner.relays.disconnect_port(port);
         let count = tokens.len();
         for token in tokens {
             token.cancel();
@@ -811,6 +1027,7 @@ impl AgentHub {
     pub fn remove_node(&self, node_id: i64) {
         let removed_conn = {
             let mut guard = self.inner.hub_state.write().unwrap();
+            self.inner.relays.disconnect_node(node_id);
             guard.states.remove(&node_id);
             guard.uninstalling.remove(&node_id);
             guard.connections.remove(&node_id)
@@ -952,6 +1169,9 @@ impl AgentHub {
                         // 与刷盘共享写线程，下一笔事务看不到已删除节点的待写指标。
                         if committed && deleted {
                             completion_hub.finish_node_deletion(&targets);
+                            if let Some(cleanup) = completion_hub.inner.probe_cleanup.get() {
+                                cleanup.trigger();
+                            }
                         }
                         drop(guards);
                     })
@@ -972,6 +1192,7 @@ impl AgentHub {
         {
             let mut guard = self.inner.hub_state.write().unwrap();
             for (id, _) in targets {
+                self.inner.relays.disconnect_node(*id);
                 guard.states.remove(id);
                 guard.uninstalling.remove(id);
                 connections.extend(guard.connections.remove(id));
@@ -982,6 +1203,9 @@ impl AgentHub {
         }
         let sinks = self.inner.metrics_sinks.read().unwrap().clone();
         for (id, _) in targets {
+            if let Some(events) = self.inner.monitoring_events.get() {
+                events.node_deleted(*id);
+            }
             for sink in &sinks {
                 sink.on_node_removed(*id);
             }
@@ -1070,6 +1294,7 @@ impl AgentHub {
 
     /// 停机时主动关闭全部节点连接，等待 WebSocket 和节点删除任务退出。
     pub async fn shutdown(&self) {
+        self.inner.relays.stop();
         let mut tokens = Vec::new();
         for active in self.inner.hub_state.read().unwrap().connections.values() {
             tokens.push(active.close.clone());
@@ -1089,6 +1314,7 @@ impl AgentHub {
         }
         self.inner.deletion_tasks.close();
         self.inner.deletion_tasks.wait().await;
+        self.inner.relays.wait().await;
     }
 
     fn track_task(&self) -> TaskGuard {
@@ -1155,7 +1381,10 @@ impl AgentHub {
                         metrics: registered.last_metrics.clone(),
                     },
                     dirty: true,
+                    last_conn_id: None,
+                    config_write: Arc::default(),
                 });
+            entry.last_conn_id = Some(conn_id);
             entry.state.connected = true;
             entry.state.protocol_version = Some(hello.protocol_version);
             entry.state.protocol_matched = business_enabled;
@@ -1357,7 +1586,9 @@ impl Drop for TaskGuard {
 }
 
 pub(super) fn mount(router: Router) -> Router {
-    router.route("/agent/v1/ws", get(ws_handler))
+    router
+        .route("/agent/v1/ws", get(ws_handler))
+        .route("/agent/v1/stream/{token}", get(relay::node_ws))
 }
 
 async fn ws_handler(
@@ -1371,7 +1602,23 @@ async fn ws_handler(
         .max_message_size(MAX_CONTROL_FRAME)
         .on_upgrade(move |socket| async move {
             let _guard = hub.track_task();
-            handle_socket(socket, hub, client_ip, port_closing.0, local_port.0).await;
+            let close = port_closing.0.child_token();
+            let id = hub.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
+            let ip = client_ip.0.to_canonical();
+            hub.inner
+                .sockets
+                .lock()
+                .unwrap()
+                .insert(id, (ip, close.clone()));
+            // 注册后复查封禁，覆盖 HTTP 检查与 WebSocket 升级之间的提交。
+            match is_manually_blocked(&hub.inner.database, ip).await {
+                Ok(false) => {
+                    handle_socket(socket, hub.clone(), client_ip, close, local_port.0).await
+                }
+                Ok(true) => {}
+                Err(error) => tracing::error!(%error, "检查节点连接封禁失败"),
+            }
+            hub.inner.sockets.lock().unwrap().remove(&id);
         })
         .into_response()
 }
@@ -1899,8 +2146,13 @@ async fn handle_uplink_payload(
                 .database
                 .write(move |tx| {
                     if !hub_check.is_active_connection(node_id, conn_id) {
-                        return Ok(());
+                        return Ok(false);
                     }
+                    let previously_supported: bool = tx.query_row(
+                        "SELECT supports_large_packet FROM nodes WHERE id = ?1",
+                        [node_id],
+                        |row| row.get(0),
+                    )?;
                     node::update_host_info_in_tx(
                         tx,
                         node_id,
@@ -1908,11 +2160,13 @@ async fn handle_uplink_payload(
                         supports_terminal,
                         supports_large_packet,
                         received_at,
-                    )
+                    )?;
+                    Ok(previously_supported != supports_large_packet)
                 })
                 .await
             {
-                Ok(()) => {}
+                Ok(true) => hub.node_monitoring_changed(node_id),
+                Ok(false) => {}
                 Err(error) => tracing::error!(node_id, %error, "持久化 HostInfo 失败"),
             }
         }
@@ -1981,12 +2235,25 @@ async fn handle_uplink_payload(
                 tracing::warn!(node_id, "ProbeResult 字段非法，已丢弃");
                 return;
             }
-            hub.emit_result(
+            if !hub.emit_result(
                 node_id,
                 conn_id,
                 received_at,
-                AgentResultPayload::ProbeResult(result),
-            );
+                AgentResultPayload::ProbeResult(result.clone()),
+            ) {
+                return;
+            }
+            if let Some(results) = hub.inner.probe_results.get() {
+                let _ = results
+                    .send(super::probe_scheduler::ReceivedProbe {
+                        node_id,
+                        conn_id,
+                        received_at,
+                        received_instant: Instant::now(),
+                        result,
+                    })
+                    .await;
+            }
         }
         Payload::TaskResult(result) => {
             if !valid_task_result(&result) {
@@ -2036,6 +2303,7 @@ async fn handle_uplink_payload(
                 tracing::warn!(node_id, "StreamError 字段非法，已丢弃");
                 return;
             }
+            hub.relays().stream_error(node_id, conn_id, result.clone());
             hub.emit_result(
                 node_id,
                 conn_id,

@@ -10,7 +10,8 @@ use pikalot_protocol::{HostInfo, Metrics};
 use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, System};
 use tokio::time::Instant;
 
-use crate::{AgentError, Config};
+use crate::AgentError;
+use pikalot_protocol::NodeConfig;
 
 #[cfg(target_os = "linux")]
 #[path = "collect/linux.rs"]
@@ -62,11 +63,15 @@ pub(crate) struct Options {
     skip_process_count: bool,
 }
 
-impl From<&Config> for Options {
-    fn from(config: &Config) -> Self {
+impl From<&NodeConfig> for Options {
+    fn from(config: &NodeConfig) -> Self {
         Self {
             disks: config.disk_allowlist.clone(),
-            nics: config.nic_allowlist.clone(),
+            nics: config
+                .nic_allowlist
+                .iter()
+                .map(|(name, enabled)| (name.clone(), *enabled))
+                .collect(),
             temperature: config.temperature,
             skip_connection_count: config.skip_connection_count,
             skip_process_count: config.skip_process_count,
@@ -207,6 +212,16 @@ impl Collector {
         })
     }
 
+    pub(crate) fn update_options(&mut self, options: Options) -> bool {
+        if self.options.nics != options.nics {
+            // 白名单变化后重新采集基线，避免把设备集合变化计为流量。
+            self.baseline = platform::network(&options.nics).map(|bytes| (Instant::now(), bytes));
+        }
+        let disks_changed = self.options.disks != options.disks;
+        self.options = options;
+        disks_changed
+    }
+
     pub(crate) fn host_info(&mut self) -> HostInfo {
         let mut cpu_info = System::new();
         cpu_info.refresh_cpu_list(CpuRefreshKind::nothing());
@@ -227,7 +242,7 @@ impl Collector {
             disk_total,
             virtualization: platform::virtualization(),
             boot_time: self.boot_time,
-            supports_terminal: platform::supports_terminal(),
+            supports_terminal: crate::terminal::supports_terminal(),
             supports_large_packet: cfg!(target_os = "linux"),
         }
     }

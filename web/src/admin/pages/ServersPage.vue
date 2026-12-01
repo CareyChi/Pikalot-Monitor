@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Copy, FileText, Pencil, Trash2 } from '@lucide/vue'
+import { Check, CircleArrowUp, Copy, FileText, Pencil, Settings, Trash2 } from '@lucide/vue'
 import {
   PkBadge,
   PkButton,
@@ -12,9 +12,13 @@ import {
   type DropdownMenuItem,
 } from '../../ui'
 import AdminListHeader from '../components/AdminListHeader.vue'
+import ServerBatchConfigDialog from '../components/ServerBatchConfigDialog.vue'
+import ServerConfigDialog from '../components/ServerConfigDialog.vue'
 import ServerDeleteDialog from '../components/ServerDeleteDialog.vue'
 import ServerEditDialog from '../components/ServerEditDialog.vue'
+import ServerForceUpdateDialog from '../components/ServerForceUpdateDialog.vue'
 import ServerNoteDialog from '../components/ServerNoteDialog.vue'
+import ServerRowMenu from '../components/ServerRowMenu.vue'
 import { useAdminHttp } from '../http'
 import {
   copyTextToClipboard,
@@ -25,6 +29,7 @@ import {
   type GeoRefreshResponse,
   type InstallCommandOs,
 } from '../servers'
+import type { BatchOperationSummary } from '../useServerBatchConfig'
 import { useToast } from '../useToast'
 
 const { t, te } = useI18n()
@@ -37,6 +42,15 @@ const controller = createServersController({
 
 const editDialogOpen = ref(false)
 const editingServer = ref<AdminServer | null>(null)
+
+const configDialogOpen = ref(false)
+const configuringServer = ref<AdminServer | null>(null)
+
+const batchConfigDialogOpen = ref(false)
+const batchConfigServers = ref<AdminServer[]>([])
+
+const forceUpdateDialogOpen = ref(false)
+const forceUpdateServers = ref<AdminServer[]>([])
 
 const deleteDialogOpen = ref(false)
 const deletingServers = ref<AdminServer[]>([])
@@ -131,6 +145,51 @@ function openNote(server: AdminServer) {
   noteDialogOpen.value = true
 }
 
+function openTerminal(server: AdminServer) {
+  if (typeof window === 'undefined') return
+  window.open(`/admin/terminal/${server.id}`, '_blank', 'noopener,noreferrer')
+}
+
+function openConfig(server: AdminServer) {
+  configuringServer.value = server
+  configDialogOpen.value = true
+}
+
+function onConfigSaved() {
+  toast.show(t('servers.toast.configSaved'), 'success')
+  void controller.load()
+}
+
+function openBatchConfig() {
+  if (controller.selectedServers.value.length === 0) return
+  batchConfigServers.value = [...controller.selectedServers.value]
+  batchConfigDialogOpen.value = true
+}
+
+function onBatchConfigCompleted(summary: BatchOperationSummary) {
+  if (summary.allSucceeded) {
+    toast.show(t('servers.toast.batchConfigSuccess'), 'success')
+  } else if (summary.succeededCount > 0) {
+    toast.show(t('servers.toast.batchConfigPartial'), 'info')
+  }
+  void controller.load()
+}
+
+function openForceUpdate() {
+  if (controller.selectedServers.value.length === 0) return
+  forceUpdateServers.value = [...controller.selectedServers.value]
+  forceUpdateDialogOpen.value = true
+}
+
+function onForceUpdateCompleted(summary: BatchOperationSummary) {
+  if (summary.allSucceeded) {
+    toast.show(t('servers.toast.forceUpdateSuccess'), 'success')
+  } else if (summary.succeededCount > 0) {
+    toast.show(t('servers.toast.forceUpdatePartial'), 'info')
+  }
+  void controller.load()
+}
+
 function openDeleteSingle(server: AdminServer) {
   deletingServers.value = [server]
   deleteDialogOpen.value = true
@@ -193,6 +252,32 @@ onUnmounted(() => {
           @click="openDeleteBatch"
         >
           <Trash2
+            :size="16"
+            aria-hidden="true"
+          />
+        </PkButton>
+
+        <PkButton
+          variant="primary"
+          icon-only
+          :disabled="controller.selectedIds.value.length === 0"
+          :aria-label="t('servers.actions.forceUpdate')"
+          @click="openForceUpdate"
+        >
+          <CircleArrowUp
+            :size="16"
+            aria-hidden="true"
+          />
+        </PkButton>
+
+        <PkButton
+          variant="warning"
+          icon-only
+          :disabled="controller.selectedIds.value.length === 0"
+          :aria-label="t('servers.actions.batchConfig')"
+          @click="openBatchConfig"
+        >
+          <Settings
             :size="16"
             aria-hidden="true"
           />
@@ -443,6 +528,11 @@ onUnmounted(() => {
                 aria-hidden="true"
               />
             </PkButton>
+            <ServerRowMenu
+              @terminal="openTerminal(server)"
+              @config="openConfig(server)"
+              @install-command="onInstallCommandSelect"
+            />
             <PkButton
               variant="danger"
               icon-only
@@ -464,6 +554,24 @@ onUnmounted(() => {
       :server="editingServer"
       @saved="onEditSaved"
       @geo-refreshed="onGeoRefreshed"
+    />
+
+    <ServerConfigDialog
+      v-model:open="configDialogOpen"
+      :server="configuringServer"
+      @saved="onConfigSaved"
+    />
+
+    <ServerBatchConfigDialog
+      v-model:open="batchConfigDialogOpen"
+      :servers="batchConfigServers"
+      @completed="onBatchConfigCompleted"
+    />
+
+    <ServerForceUpdateDialog
+      v-model:open="forceUpdateDialogOpen"
+      :servers="forceUpdateServers"
+      @completed="onForceUpdateCompleted"
     />
 
     <ServerDeleteDialog

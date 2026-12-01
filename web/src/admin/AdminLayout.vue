@@ -29,7 +29,6 @@ const navItems = computed(() => getAdminNavItems())
 const userMenuItems = computed(() =>
   getAdminUserMenuItems({
     username: username.value,
-    isAdmin: session.isAdmin,
     t,
   }),
 )

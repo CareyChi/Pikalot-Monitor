@@ -1,8 +1,9 @@
 use super::{
-    account::{AuthUser, Clock},
+    account::Clock,
     agent::{AgentHub, NodeLiveState},
     history_cache::SingleflightCache,
     http::{self, Precompressed},
+    theme::{self, LoadedTheme},
 };
 use axum::{
     body::{Body, Bytes},
@@ -10,20 +11,18 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use pikalot_core::{
-    snapshot::{
-        self, AuthNodeRecord, AuthNodeScope, PublicNodeRecord, PublicSiteSettings,
-        PublicSnapshotSource,
-    },
+    snapshot::{self, AuthNodeRecord, PublicNodeRecord, PublicSiteSettings, PublicSnapshotSource},
     storage::{Database, Result as CoreResult},
+    theme::builtin_theme,
 };
-use serde::{ser::SerializeTuple, Deserialize, Serialize, Serializer};
+use serde::{ser::SerializeTuple, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
     sync::{
         atomic::{AtomicI64, AtomicU64, Ordering},
-        Arc, OnceLock, RwLock, Weak,
+        Arc, RwLock, Weak,
     },
     time::Duration,
 };
@@ -61,27 +60,6 @@ pub(super) const HISTORY_CACHE_TTL_MS: i64 = 60_000;
 
 /// 历史缓存条目数量上界，防止内存无限增长。
 pub(super) const MAX_HISTORY_CACHE_ENTRIES: usize = 1024;
-
-/// 编译时嵌入内置默认主题清单（`api.md` API02、`.claude/p1-decisions.md` 第 25 条）。
-const DEFAULT_THEME_MANIFEST_JSON: &str =
-    include_str!("../../../../../web/src/themes/default/theme.json");
-
-#[derive(Clone, Debug, Deserialize)]
-struct BuiltInThemeManifest {
-    id: String,
-    name: String,
-    version: String,
-    #[serde(rename = "sdkVersion")]
-    sdk_version: String,
-}
-
-fn builtin_theme() -> &'static BuiltInThemeManifest {
-    static MANIFEST: OnceLock<BuiltInThemeManifest> = OnceLock::new();
-    MANIFEST.get_or_init(|| {
-        serde_json::from_str(DEFAULT_THEME_MANIFEST_JSON)
-            .expect("内置默认主题 web/src/themes/default/theme.json 解析失败")
-    })
-}
 
 /// 预序列化与预压缩的公开响应体，供公开端点直接协商返回。
 #[derive(Clone, Debug)]
@@ -428,11 +406,11 @@ struct PublicMetaNode {
 
 #[derive(Serialize)]
 struct PublicThemeMeta {
-    id: &'static str,
-    name: &'static str,
-    version: &'static str,
-    sdk_version: &'static str,
-    assets_base: Option<&'static str>,
+    id: String,
+    name: String,
+    version: String,
+    sdk_version: String,
+    assets_base: Option<String>,
     settings: serde_json::Map<String, serde_json::Value>,
     fallback_enabled: bool,
 }
@@ -512,13 +490,8 @@ struct AuthMetaNode {
 
 #[derive(Serialize)]
 struct AuthThemeMeta {
-    id: &'static str,
-    name: &'static str,
-    version: &'static str,
-    sdk_version: &'static str,
-    assets_base: Option<&'static str>,
-    settings: serde_json::Map<String, serde_json::Value>,
-    fallback_enabled: bool,
+    #[serde(flatten)]
+    public: PublicThemeMeta,
     #[serde(skip_serializing_if = "Option::is_none")]
     load_error: Option<Option<String>>,
 }
@@ -570,6 +543,25 @@ pub(super) enum HistoryRange {
     Day30,
 }
 
+impl HistoryRange {
+    fn duration_ms(self) -> i64 {
+        let days = match self {
+            Self::Day1 => 1,
+            Self::Day7 => 7,
+            Self::Day30 => 30,
+        };
+        days * 86_400_000
+    }
+
+    fn bucket_ms(self) -> i64 {
+        match self {
+            Self::Day1 => 30_000,
+            Self::Day7 => 1_800_000,
+            Self::Day30 => 7_200_000,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct AuthNetCacheKey {
     node_id: i64,
@@ -609,6 +601,7 @@ impl PublicSnapshot {
 }
 
 struct SnapshotStoreInner {
+    presence: super::presence::Presence,
     database: Arc<Database>,
     agent_hub: AgentHub,
     poll_interval_secs: u64,
@@ -617,6 +610,7 @@ struct SnapshotStoreInner {
     last_seq: AtomicI64,
     generation_count: AtomicU64,
     public: RwLock<Arc<PublicSnapshot>>,
+    refresh: tokio::sync::Mutex<()>,
     public_net_cache: SingleflightCache<i64, Arc<EncodedBody>, HistoryLoadError>,
     auth_net_cache:
         SingleflightCache<AuthNetCacheKey, Arc<AuthNetHistoryPayload>, HistoryLoadError>,
@@ -643,6 +637,10 @@ pub(super) struct SnapshotStore {
 }
 
 impl SnapshotStore {
+    pub(super) fn presence(&self) -> &super::presence::Presence {
+        &self.inner.presence
+    }
+
     pub(super) fn new(
         database: Arc<Database>,
         agent_hub: AgentHub,
@@ -678,6 +676,7 @@ impl SnapshotStore {
         );
         Self {
             inner: Arc::new(SnapshotStoreInner {
+                presence: super::presence::Presence::default(),
                 database,
                 agent_hub,
                 poll_interval_secs,
@@ -686,6 +685,7 @@ impl SnapshotStore {
                 last_seq: AtomicI64::new(0),
                 generation_count: AtomicU64::new(0),
                 public: RwLock::new(Arc::new(initial)),
+                refresh: tokio::sync::Mutex::new(()),
                 public_net_cache,
                 auth_net_cache,
             }),
@@ -736,10 +736,19 @@ impl SnapshotStore {
             .evict_where(|key| key.node_id == node_id);
     }
 
+    /// 服务的历史记录可能涉及任意节点，服务变更提交后统一驱逐历史缓存。
+    pub(super) fn evict_service_history(&self) {
+        self.inner.public_net_cache.evict_where(|_| true);
+        self.inner.auth_net_cache.evict_where(|_| true);
+    }
+
     /// 执行一次公开快照生成：从只读库取公开静态资料与设置，结合内存实时指标，
     /// 序列化一次、br 与 gzip 各压缩一次并原子替换。
     pub(super) async fn refresh_once(&self) -> CoreResult<()> {
+        let _refresh = self.inner.refresh.lock().await;
+        let online = self.inner.presence.count();
         let source = snapshot::load_public_snapshot_source(&self.inner.database).await?;
+        let (theme, modules) = theme::current(&self.inner.database, false).await?;
         let states = self.inner.agent_hub.snapshot_states();
         let state_map: HashMap<i64, NodeLiveState> = states
             .into_iter()
@@ -748,7 +757,8 @@ impl SnapshotStore {
 
         let now_ms = (self.inner.clock)();
         let seq = self.next_seq();
-        let meta_payload = build_public_meta(&source, self.inner.poll_interval_secs);
+        let meta_payload =
+            build_public_meta(&source, self.inner.poll_interval_secs, &theme, modules);
         let meta_plain = serde_json::to_vec(&meta_payload)?;
         let meta_hash = sha256_prefix16(&meta_plain);
         let new_public_ids: HashSet<i64> = source.nodes.iter().map(|node| node.id).collect();
@@ -783,7 +793,7 @@ impl SnapshotStore {
             seq,
             at: now_ms,
             meta: meta_hash.clone(),
-            online: 0,
+            online,
             nodes: live_nodes,
         };
         let live_plain = serde_json::to_vec(&live_payload)?;
@@ -823,6 +833,8 @@ impl SnapshotStore {
                 biased;
                 () = stop.cancelled() => break,
                 _ = ticker.tick() => {
+                    self.inner.public_net_cache.purge_expired();
+                    self.inner.auth_net_cache.purge_expired();
                     if let Err(error) = self.refresh_once().await {
                         tracing::error!(%error, "生成公开快照失败");
                     }
@@ -836,28 +848,32 @@ impl SnapshotStore {
         &self,
         node_id: i64,
     ) -> Result<Arc<EncodedBody>, HistoryLoadError> {
-        let database = Arc::clone(&self.inner.database);
+        let store = self.clone();
         self.inner
             .public_net_cache
             .get_or_load(
                 node_id,
                 move || async move {
-                    let visible =
-                        snapshot::is_public_node(&database, node_id)
-                            .await
-                            .map_err(|error| {
-                                tracing::error!(node_id, %error, "查询公开节点可见性失败");
-                                HistoryLoadError::Internal
-                            })?;
-                    if !visible {
-                        return Err(HistoryLoadError::NotFound);
-                    }
-                    let payload = PublicNetHistoryPayload {
+                    let history = store
+                        .load_net_history(node_id, HistoryRange::Day1, false)
+                        .await?;
+                    let mut payload = PublicNetHistoryPayload {
                         v: 1,
                         node_id,
-                        services: Vec::new(),
-                        series: Vec::new(),
+                        services: Vec::with_capacity(history.len()),
+                        series: Vec::with_capacity(history.len()),
                     };
+                    for item in history {
+                        payload.services.push(PublicHistoryService {
+                            id: item.service_id,
+                            name: item.name,
+                        });
+                        payload.series.push(PublicHistorySeries {
+                            service_id: item.service_id,
+                            t: item.timestamps,
+                            d: item.delays,
+                        });
+                    }
                     let bytes = serde_json::to_vec(&payload).map_err(|error| {
                         tracing::error!(node_id, %error, "序列化公开网络历史失败");
                         HistoryLoadError::Internal
@@ -870,11 +886,11 @@ impl SnapshotStore {
     }
 
     /// API19 认证实时快照。
-    pub(super) async fn build_auth_live(&self, auth: &AuthUser) -> CoreResult<AuthLivePayload> {
-        let scope = auth_scope(auth);
-        let source = snapshot::load_auth_snapshot_source(&self.inner.database, scope).await?;
+    pub(super) async fn build_auth_live(&self) -> CoreResult<AuthLivePayload> {
+        let source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
+        let (theme, modules) = theme::current(&self.inner.database, true).await?;
         let meta =
-            build_auth_meta_payload(&source, self.inner.poll_interval_secs, auth.is_admin())?;
+            build_auth_meta_payload(&source, self.inner.poll_interval_secs, &theme, modules)?;
         let states = self.inner.agent_hub.snapshot_states();
         let state_map: HashMap<i64, NodeLiveState> = states
             .into_iter()
@@ -892,16 +908,16 @@ impl SnapshotStore {
             seq,
             at: now_ms,
             meta: meta.hash,
-            online: 0,
+            online: self.inner.presence.count(),
             nodes,
         })
     }
 
     /// API20 认证元数据。
-    pub(super) async fn build_auth_meta(&self, auth: &AuthUser) -> CoreResult<AuthMetaPayload> {
-        let scope = auth_scope(auth);
-        let source = snapshot::load_auth_snapshot_source(&self.inner.database, scope).await?;
-        build_auth_meta_payload(&source, self.inner.poll_interval_secs, auth.is_admin())
+    pub(super) async fn build_auth_meta(&self) -> CoreResult<AuthMetaPayload> {
+        let source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
+        let (theme, modules) = theme::current(&self.inner.database, true).await?;
+        build_auth_meta_payload(&source, self.inner.poll_interval_secs, &theme, modules)
     }
 
     /// API21 认证网络历史（同键并发合并）。
@@ -911,6 +927,7 @@ impl SnapshotStore {
         range: HistoryRange,
         include_hidden_services: bool,
     ) -> Result<Arc<AuthNetHistoryPayload>, HistoryLoadError> {
+        let store = self.clone();
         let key = AuthNetCacheKey {
             node_id,
             range,
@@ -921,16 +938,71 @@ impl SnapshotStore {
             .get_or_load(
                 key,
                 move || async move {
-                    Ok(Arc::new(AuthNetHistoryPayload {
+                    let history = store
+                        .load_net_history(node_id, range, include_hidden_services)
+                        .await?;
+                    let mut payload = AuthNetHistoryPayload {
                         v: 1,
                         node_id,
-                        services: Vec::new(),
-                        series: Vec::new(),
-                    }))
+                        services: Vec::with_capacity(history.len()),
+                        series: Vec::with_capacity(history.len()),
+                    };
+                    for item in history {
+                        payload.services.push(AuthHistoryService {
+                            id: item.service_id,
+                            name: item.name,
+                        });
+                        payload.series.push(AuthHistorySeries {
+                            service_id: item.service_id,
+                            t: item.timestamps,
+                            d: item.delays,
+                        });
+                    }
+                    Ok(Arc::new(payload))
                 },
                 || HistoryLoadError::Internal,
             )
             .await
+    }
+
+    async fn load_net_history(
+        &self,
+        node_id: i64,
+        range: HistoryRange,
+        include_hidden_services: bool,
+    ) -> Result<Vec<snapshot::ProbeHistorySeries>, HistoryLoadError> {
+        if !include_hidden_services {
+            let visible = snapshot::is_public_node(self.database(), node_id)
+                .await
+                .map_err(|error| {
+                    tracing::error!(node_id, %error, "查询公开节点可见性失败");
+                    HistoryLoadError::Internal
+                })?;
+            if !visible {
+                return Err(HistoryLoadError::NotFound);
+            }
+        }
+        let now = (self.inner.clock)();
+        let mut history = snapshot::load_probe_history(
+            self.database(),
+            node_id,
+            now - range.duration_ms(),
+            now,
+            range.bucket_ms(),
+            include_hidden_services,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(node_id, ?range, %error, "查询网络历史失败");
+            HistoryLoadError::Internal
+        })?;
+        // 核心层使用原始精度计算段均值，响应只对均值舍入。
+        for series in &mut history {
+            for delay in &mut series.delays {
+                *delay = round2(*delay);
+            }
+        }
+        Ok(history)
     }
 
     pub(super) fn database(&self) -> &Database {
@@ -953,14 +1025,6 @@ impl SnapshotStore {
     }
 }
 
-fn auth_scope(auth: &AuthUser) -> AuthNodeScope {
-    if auth.is_admin() {
-        AuthNodeScope::All
-    } else {
-        AuthNodeScope::GuestAndOwner(auth.user().id)
-    }
-}
-
 fn build_empty_public_snapshot(poll_interval_secs: u64, now_ms: i64) -> PublicSnapshot {
     let source = PublicSnapshotSource {
         site: PublicSiteSettings {
@@ -971,7 +1035,8 @@ fn build_empty_public_snapshot(poll_interval_secs: u64, now_ms: i64) -> PublicSn
         },
         nodes: Vec::new(),
     };
-    let meta_payload = build_public_meta(&source, poll_interval_secs);
+    let theme = LoadedTheme::new(builtin_theme(), None);
+    let meta_payload = build_public_meta(&source, poll_interval_secs, &theme, Vec::new());
     let meta_plain = serde_json::to_vec(&meta_payload).expect("序列化初始公开元数据失败");
     let encoded_meta = Arc::new(EncodedBody::from_json_bytes(meta_plain));
     let meta_hash = encoded_meta.hash.clone();
@@ -993,8 +1058,12 @@ fn build_empty_public_snapshot(poll_interval_secs: u64, now_ms: i64) -> PublicSn
     }
 }
 
-fn build_public_meta(source: &PublicSnapshotSource, poll_interval_secs: u64) -> PublicMetaPayload {
-    let theme = builtin_theme();
+fn build_public_meta(
+    source: &PublicSnapshotSource,
+    poll_interval_secs: u64,
+    theme: &LoadedTheme,
+    extensions: Vec<String>,
+) -> PublicMetaPayload {
     PublicMetaPayload {
         v: 1,
         site: PublicSiteMeta {
@@ -1006,16 +1075,25 @@ fn build_public_meta(source: &PublicSnapshotSource, poll_interval_secs: u64) -> 
         poll_interval_secs,
         columns: &LIVE_COLUMNS,
         nodes: source.nodes.iter().map(public_meta_node).collect(),
-        theme: PublicThemeMeta {
-            id: &theme.id,
-            name: &theme.name,
-            version: &theme.version,
-            sdk_version: &theme.sdk_version,
-            assets_base: None,
-            settings: serde_json::Map::new(),
-            fallback_enabled: source.site.theme_fallback_enabled,
-        },
-        extensions: Vec::new(),
+        theme: theme_meta(theme, source.site.theme_fallback_enabled),
+        extensions,
+    }
+}
+
+fn theme_meta(theme: &LoadedTheme, fallback_enabled: bool) -> PublicThemeMeta {
+    let manifest = theme.manifest.as_ref();
+    PublicThemeMeta {
+        id: theme.record.id.clone(),
+        name: manifest
+            .map(|manifest| manifest.name.clone())
+            .unwrap_or_default(),
+        version: theme.record.version.clone(),
+        sdk_version: manifest
+            .map(|manifest| manifest.sdk_version.clone())
+            .unwrap_or_default(),
+        assets_base: theme.assets_base(),
+        settings: theme.settings(),
+        fallback_enabled,
     }
 }
 
@@ -1041,9 +1119,9 @@ fn public_meta_node(node: &PublicNodeRecord) -> PublicMetaNode {
 fn build_auth_meta_payload(
     source: &snapshot::AuthSnapshotSource,
     poll_interval_secs: u64,
-    is_admin: bool,
+    theme: &LoadedTheme,
+    extensions: Vec<String>,
 ) -> CoreResult<AuthMetaPayload> {
-    let theme = builtin_theme();
     let body = AuthMetaBody {
         v: 1,
         panel_version: crate::PANEL_VERSION,
@@ -1058,16 +1136,10 @@ fn build_auth_meta_payload(
         columns: &LIVE_COLUMNS,
         nodes: source.nodes.iter().map(auth_meta_node).collect(),
         theme: AuthThemeMeta {
-            id: &theme.id,
-            name: &theme.name,
-            version: &theme.version,
-            sdk_version: &theme.sdk_version,
-            assets_base: None,
-            settings: serde_json::Map::new(),
-            fallback_enabled: source.site.theme_fallback_enabled,
-            load_error: is_admin.then_some(None),
+            public: theme_meta(theme, source.site.theme_fallback_enabled),
+            load_error: Some(theme.load_error.clone()),
         },
-        extensions: Vec::new(),
+        extensions,
     };
     let bytes = serde_json::to_vec(&body)?;
     let hash = sha256_prefix16(&bytes);

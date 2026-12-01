@@ -12,7 +12,7 @@ use reqwest::{
 };
 use tokio::{
     net::lookup_host,
-    time::{interval, MissedTickBehavior},
+    time::{interval_at, Instant, MissedTickBehavior},
 };
 
 use crate::{AgentError, Session};
@@ -157,19 +157,34 @@ async fn fetch(client: &Client, url: &Url, family: Family) -> Result<IpAddr, Age
     Ok(address)
 }
 
-pub(crate) async fn report(
-    session: Session,
-    period: Duration,
-    use_ipv6_for_region: bool,
-) -> Result<(), AgentError> {
+pub(crate) async fn report(session: Session, use_ipv6_for_region: bool) -> Result<(), AgentError> {
     let urls = SOURCES.map(|url| Url::parse(url).expect("公网地址服务 URL 有效"));
     let mut lookup = Lookup::new(use_ipv6_for_region)?;
-    let mut ticks = interval(period);
+    let mut settings = session.subscribe_config();
+    let mut seconds = settings.borrow_and_update().ip_report_period_secs;
+    let mut last_report = Instant::now();
+    let mut ticks = interval_at(last_report, Duration::from_secs(seconds.into()));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        ticks.tick().await;
-        if let Some(message) = lookup.refresh(&urls, &urls).await {
-            session.send(Payload::PublicIp(message)).await?;
+        tokio::select! {
+            biased;
+            changed = async {
+                Ok::<_, tokio::sync::watch::error::RecvError>(
+                    settings.wait_for(|config| config.ip_report_period_secs != seconds)
+                        .await?.ip_report_period_secs
+                )
+            } => {
+                seconds = changed?;
+                let period = Duration::from_secs(seconds.into());
+                ticks = interval_at(last_report + period, period);
+                ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            }
+            _ = ticks.tick() => {
+                last_report = Instant::now();
+                if let Some(message) = lookup.refresh(&urls, &urls).await {
+                    session.send(Payload::PublicIp(message)).await?;
+                }
+            }
         }
     }
 }

@@ -14,6 +14,16 @@ fn main() {
         dist.join("index.html").is_file(),
         "缺少 web/dist/index.html，请先构建网页"
     );
+    let theme = root.join("web/dist-theme/default-theme.zip");
+    println!("cargo:rerun-if-changed={}", theme.display());
+    assert!(
+        theme.is_file(),
+        "缺少 web/dist-theme/default-theme.zip，请先构建网页"
+    );
+    println!(
+        "cargo:rustc-env=DEFAULT_THEME_ZIP={}",
+        theme.canonicalize().unwrap().display()
+    );
     let protocol = root.join("agent/protocol/VERSION");
     let agent = root.join("master/agent-release");
     for path in [&web, &protocol, &agent] {

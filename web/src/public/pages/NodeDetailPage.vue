@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { locale as currentLocale } from '../../i18n'
 import { RegionFlagIcon } from '../../shared'
 import type { NodeView } from '../../theme-sdk'
-import { PkSpinner } from '../../ui'
+import { PkSpinner, PkTabs, type TabItem } from '../../ui'
 import {
   calcRatioPercent,
   formatAxisRate,
@@ -23,6 +23,7 @@ import {
   formatUsagePair,
   MISSING_VALUE,
 } from '../nodeDetail/format'
+import NetworkTabPanel from '../nodeDetail/NetworkTabPanel.vue'
 import RealtimeChartCard, { type RealtimeSeriesSpec } from '../nodeDetail/RealtimeChartCard.vue'
 import RingProgress from '../nodeDetail/RingProgress.vue'
 import { useRealtimeSamples } from '../nodeDetail/series'
@@ -45,8 +46,10 @@ function parseNodeId(raw: string | string[] | undefined): number | null {
 
 const parsedNodeId = computed<number | null>(() => parseNodeId(route.params.id))
 
-/** 宿主首个元数据已到达且不在身份切换空窗期 */
-const isDataReady = computed(() => host.metaReady.value && host.site.value !== null)
+/** 宿主首个元数据已到达、主题未处于加载中且不在身份切换空窗期 */
+const isDataReady = computed(
+  () => host.metaReady.value && host.site.value !== null && host.themeStatus.value !== 'loading',
+)
 
 const isAuthenticated = computed(() => host.mode.value === 'auth')
 
@@ -138,6 +141,31 @@ const connectionSeries: ReadonlyArray<RealtimeSeriesSpec> = [
   { colorVar: '--pk-chart-tcp', filled: false },
   { colorVar: '--pk-chart-udp', filled: false },
 ]
+
+type DetailTab = 'detail' | 'network'
+
+function parseDetailTab(raw: unknown): DetailTab {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return value === 'network' ? 'network' : 'detail'
+}
+
+const activeTab = computed<DetailTab>(() => parseDetailTab(route.query.tab))
+
+const detailTabs = computed<TabItem[]>(() => [
+  { value: 'detail', label: t('nodeDetail.tabs.detail') },
+  { value: 'network', label: t('nodeDetail.tabs.network') },
+])
+
+function onTabChange(value: string): void {
+  const nextTab: DetailTab = value === 'network' ? 'network' : 'detail'
+  if (nextTab === activeTab.value && route.query.tab === nextTab) return
+  void router.replace({
+    query: {
+      ...route.query,
+      tab: nextTab,
+    },
+  })
+}
 
 function goHome(): void {
   void router.push({ name: 'home' })
@@ -295,7 +323,27 @@ function goHome(): void {
         </div>
       </section>
 
-      <section class="pk-detail-charts">
+      <div class="pk-detail-tabs-divider">
+        <span
+          class="pk-detail-tabs-line"
+          aria-hidden="true"
+        />
+        <PkTabs
+          :model-value="activeTab"
+          :items="detailTabs"
+          :aria-label="t('nodeDetail.tabs.label')"
+          @update:model-value="onTabChange"
+        />
+        <span
+          class="pk-detail-tabs-line"
+          aria-hidden="true"
+        />
+      </div>
+
+      <section
+        v-if="activeTab === 'detail'"
+        class="pk-detail-charts"
+      >
         <!-- 1. CPU -->
         <RealtimeChartCard
           :data="datasets.cpu"
@@ -449,6 +497,13 @@ function goHome(): void {
         </RealtimeChartCard>
       </section>
 
+      <NetworkTabPanel
+        v-else
+        :node-id="currentNode.id"
+        :node-name="currentNode.name"
+        :is-authenticated="isAuthenticated"
+      />
+
       <section class="pk-detail-extra">
         <component
           :is="host.slots.value.DetailExtra"
@@ -597,6 +652,19 @@ function goHome(): void {
 
 .pk-status-pill--offline {
   background-color: var(--pk-offline);
+}
+
+.pk-detail-tabs-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--pk-space-4);
+  min-width: 0;
+}
+
+.pk-detail-tabs-line {
+  flex: 1;
+  height: 1px;
+  background-color: var(--pk-border);
 }
 
 .pk-detail-charts {

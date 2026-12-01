@@ -150,6 +150,15 @@ where
         }
     }
 
+    pub(super) fn purge_expired(&self) {
+        let now = (self.clock)();
+        self.state
+            .lock()
+            .unwrap()
+            .entries
+            .retain(|_, entry| now < entry.expires_at);
+    }
+
     fn join_or_create_flight(state: &mut CacheState<K, V, E>, key: &K) -> Lookup<V, E> {
         if let Some(flight) = state.in_flight.get_mut(key) {
             flight.waiters += 1;
@@ -637,6 +646,34 @@ mod tests {
         assert_eq!(after, Err("not-found"));
         assert_eq!(loads.load(Ordering::SeqCst), 3);
         assert_eq!(cache.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn purge_releases_expired_values_without_a_lookup() {
+        use std::sync::atomic::AtomicI64;
+
+        let now = Arc::new(AtomicI64::new(1000));
+        let clock: Clock = {
+            let now = now.clone();
+            Arc::new(move || now.load(Ordering::SeqCst))
+        };
+        let cache = SingleflightCache::new(60_000, 16, clock);
+        let value = cache
+            .get_or_load(
+                1,
+                || async { Ok(Arc::new(vec![0_u8; 1024])) },
+                || "cancelled",
+            )
+            .await
+            .unwrap();
+        let weak = Arc::downgrade(&value);
+        drop(value);
+        now.store(60_999, Ordering::SeqCst);
+        cache.purge_expired();
+        assert!(weak.upgrade().is_some());
+        now.store(61_000, Ordering::SeqCst);
+        cache.purge_expired();
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test]

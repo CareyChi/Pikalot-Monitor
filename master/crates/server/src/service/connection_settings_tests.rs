@@ -50,8 +50,6 @@ struct TestInstance {
     admin_cookie: String,
     admin_csrf: String,
     admin_secret: String,
-    member_cookie: String,
-    member_csrf: String,
 }
 
 impl TestInstance {
@@ -104,10 +102,11 @@ impl TestInstance {
             core_account::login(&db, "admin", "adminpass", "127.0.0.1", initial_now_ms)
                 .await
                 .unwrap();
-        let member_login =
+        assert!(
             core_account::login(&db, "member", "adminpass", "127.0.0.1", initial_now_ms)
                 .await
-                .unwrap();
+                .is_err()
+        );
         let admin_secret: String = db
             .read(|conn| {
                 Ok(conn.query_row(
@@ -129,8 +128,6 @@ impl TestInstance {
             admin_cookie: format!("{SESSION_COOKIE_NAME}={}", admin_login.token),
             admin_csrf: admin_login.session.csrf_token,
             admin_secret,
-            member_cookie: format!("{SESSION_COOKIE_NAME}={}", member_login.token),
-            member_csrf: member_login.session.csrf_token,
         }
     }
 
@@ -1130,37 +1127,6 @@ async fn permissions_api_token_rejection_and_validation_errors() {
     )
     .await;
     assert_eq!(s, 401);
-
-    // 3. 非管理员（普通成员）被拒 (403)
-    for (method, path, body) in [
-        ("GET", "/api/v1/settings/connection", None),
-        (
-            "PUT",
-            "/api/v1/settings/connection",
-            Some(
-                r#"{"panel_port":8009,"agent_address":"example.com:8009","agent_tls":false,"old_port_mode":"coexist","keep_ports":[]}"#,
-            ),
-        ),
-        ("POST", "/api/v1/settings/connection/retry", Some("{}")),
-        (
-            "POST",
-            "/api/v1/settings/connection/close-ports",
-            Some(r#"{"ports":[8008]}"#),
-        ),
-    ] {
-        let (s, _) = http_request(
-            port_a,
-            method,
-            path,
-            &[
-                ("Cookie", &inst.member_cookie),
-                ("X-CSRF-Token", &inst.member_csrf),
-            ],
-            body,
-        )
-        .await;
-        assert_eq!(s, 403, "成员访问 {method} {path} 应返回 403");
-    }
 
     // 4. API32 422 校验：缺少端口、端口变化缺 old_port_mode/keep_ports、keep_ports 含非法端口
     let (s, b) = admin_json(

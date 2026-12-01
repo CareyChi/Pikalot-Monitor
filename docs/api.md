@@ -15,7 +15,7 @@
 4. 节点
 5. 终端与文件
 6. 监测、任务、通知与网络服务
-7. 用户、安全记录与令牌
+7. 安全记录与令牌
 8. 系统设置与主题
 9. 扩展模块
 10. 节点接入协议
@@ -43,24 +43,23 @@
 - **会话**：登录成功后下发 Cookie `pikalot_session`（`HttpOnly`、`SameSite=Strict`、`Path=/`，经 HTTPS 访问时加 `Secure`）。值为 32 字节随机令牌，主控只保存其 SHA-256。是否经 HTTPS 访问按直连协议判断，来自可信代理的请求按 `X-Forwarded-Proto`。有效期 1 小时，续期接口（API11）把到期时间延到当前时间起 1 小时；过期后不能续期。会话绑定登录时的来源 IP，IP 不一致视为未登录（不计入限速）。
 - **CSRF**：登录与会话查询返回 `csrf_token`。凭会话 Cookie 发起的 `POST`、`PUT`、`PATCH`、`DELETE` 须带请求头 `X-CSRF-Token`。例外：登录（API09）与在线心跳（API08）。API 令牌请求不校验 CSRF。
 - **API 令牌**：请求头 `Authorization: Bearer pkl_<32 位随机串>`。令牌以创建者身份调用，权限不超过创建者（§7.1）。
-- **WebSocket**：浏览器发起的连接（§5）校验会话，并要求 `Origin` 的主机名与端口与请求 `Host` 一致。
+- **WebSocket**：浏览器发起的连接（§5）校验会话，并要求 `Origin` 的协议、主机名与端口匹配请求的有效 HTTP/HTTPS 协议及 `Host`。有效协议与会话 Cookie 的 `Secure` 标记使用相同判定，可信代理范围见 §1.8；省略端口时使用对应协议的默认端口。
 
 ### 1.3 权限标记
 
 | 标记 | 含义 |
 | --- | --- |
 | 游客 | 无需认证 |
-| 登录 | 任意已登录用户，只涉及本人信息 |
-| 属主 | 管理员可操作全部；成员只能查看和操作自己名下的资源 |
+| 登录 | 唯一管理员的有效会话，只涉及管理员个人资料、第三方绑定与 API 令牌 |
 | 管理员 | 仅管理员 |
 
-角色为管理员（`admin`）与成员（`member`）。节点、监测服务、通知、通知组、警报规则、计划任务、DDNS 配置、内网穿透和 API 令牌都记录所属用户。成员的列表接口只返回自己的资源；按 ID 访问他人资源返回 404；例外是他人的游客可见节点，成员可读取游客级数据（实时指标、节点信息与 1 天网络历史）。覆盖范围、通知组等引用字段只能引用本人可操作的资源。
+后台只认证唯一管理员。历史数据库保留 `users.role` 与资源 `owner_id` 关联；历史成员的凭据、会话和所属关联不构成后台权限，管理员仍可管理全部资源。新增资源归唯一管理员；覆盖范围、通知组等引用字段可引用管理员可操作的资源。
 
 ### 1.4 请求与响应
 
 - 请求与响应体为 UTF-8 JSON，字段名用小写下划线。主题导入为 `multipart/form-data`。
 - `/api/v1/` 成功响应为 `{"data": …}`；无返回内容时为 204。
-- 失败响应为 `{"error": {"code": "…", "message": "…", "fields": {"字段名": "原因代码"}, "detail": "…"}}`。`code` 稳定不变，界面按 `code` 与 `fields` 显示文字；`fields` 只在校验失败时出现；`detail` 只放节点、外部服务或程序返回的错误原文。
+- 失败响应为 `{"error": {"code": "…", "message": "…", "fields": {"字段名": "原因代码"}, "detail": "…"}}`。`code` 稳定不变，界面按 `code` 与 `fields` 显示文字；`fields` 只在校验失败时出现，嵌套字段的字段名为点号连接的路径，列表项用从 0 起的序号（如 `groups.0.name`）；`detail` 只放节点、外部服务或程序返回的错误原文。
 - `/data/v1/` 直接返回文档规定的对象，不套 `data`。
 - 请求体上限：普通接口 1 MiB，主题导入 20 MB，`/mcp` 8 MiB。
 
@@ -83,6 +82,7 @@
 | 422 | `VALIDATION_FAILED` | 字段校验失败 |
 | 429 | `RATE_LIMITED` | 超过频率限制 |
 | 502 | `UPSTREAM_FAILED` | 节点或外部服务返回失败 |
+| 503 | `NODE_RELEASE_UNAVAILABLE` | 主控构建缺少配套节点发布信息 |
 | 504 | `NODE_TIMEOUT` | 节点 10 秒内未返回 |
 | 500 | `INTERNAL` | 主控内部错误 |
 
@@ -153,11 +153,11 @@
 | 方法与路径 | `GET /data/v1/node/<id>/net-1d.json` |
 | 权限 | 游客；节点须游客可见 |
 | 请求 | 路径 `id` |
-| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，0 表示无回应）。不含对游客隐藏的监测服务；不降采样、不丢点；不含丢包字段 |
+| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，0 表示无回应）。不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点）；不含丢包字段 |
 | 错误 | 404：节点不存在或对游客隐藏，两种情况响应完全相同 |
 | 幂等与副作用 | 幂等；按需生成并缓存 60 秒，同一节点的并发请求合并生成。`Cache-Control: public, max-age=60` |
 | 任务来源 | D02、D04、F10 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API04 公开流量与到期数据
 
@@ -209,7 +209,7 @@
 | 错误 | 未就绪时连接失败或返回 503：数据库迁移完成、面板端口监听成功后才返回 200 |
 | 幂等与副作用 | 幂等，无副作用 |
 | 任务来源 | S04 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API08 在线心跳
 
@@ -234,7 +234,7 @@
 | 权限 | 游客 |
 | 请求 | `username` string；`password` string |
 | 响应 | `user`（`id`、`username`、`role`）、`csrf_token`、`expires_at`；下发会话 Cookie |
-| 错误 | `LOGIN_FAILED`（不区分用户不存在与密码错误）；`BLOCKED` |
+| 错误 | `LOGIN_FAILED`（不区分管理员账号不存在、历史成员账号与密码错误；历史成员凭据不建立管理会话）；`BLOCKED` |
 | 幂等与副作用 | 每次成功新建会话；记录最后登录时间；失败按 §1.8 计数 |
 | 任务来源 | M04、M17、A01 |
 | 完成状态 | 未开始 |
@@ -285,7 +285,7 @@
 | 方法与路径 | `GET /api/v1/profile` |
 | 权限 | 登录；拒绝 API 令牌 |
 | 请求 | 无 |
-| 响应 | `id`、`username`、`role`、`ip`（本次请求的来源地址）、`server_count`（名下节点数）、`reject_password`、`oauth_bindings`（提供方名数组） |
+| 响应 | `id`、`username`、`role`、`ip`（本次请求的来源地址）、`server_count`（全部节点数）、`reject_password`、`oauth_bindings`（提供方名数组） |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | M04、A06 |
@@ -300,7 +300,7 @@
 | 请求 | `old_password` string 必填；`username` string 可选（非空）；`new_password` string 可选（不少于 6 个字符）；`reject_password` bool 可选 |
 | 响应 | 204 |
 | 错误 | 422：原密码错误、新密码过短、用户名为空；409：用户名重复，或开启 `reject_password` 时没有任何第三方绑定 |
-| 幂等与副作用 | 成功后撤销该用户全部会话，需重新登录 |
+| 幂等与副作用 | 成功后撤销管理员全部会话，需重新登录 |
 | 任务来源 | M04、A06 |
 | 完成状态 | 未开始 |
 
@@ -338,7 +338,7 @@
 | 权限 | 游客，校验 `state` |
 | 请求 | `code`、`state` |
 | 响应 | 登录成功建立会话并 302 到后台首页；绑定成功 302 到个人信息页；失败 302 到登录页或个人信息页并带错误代码 |
-| 错误 | `state` 不匹配；该第三方账号未绑定任何用户（不自动创建用户）；缺少授权码或换取失败按 §1.8 计数。回调本身带跨站导航，绑定时的用户身份取自发起时记录的 `state`，不依赖会话 Cookie 随回调发送 |
+| 错误 | `state` 不匹配；该第三方账号未绑定管理员（不自动创建账号）；缺少授权码或换取失败按 §1.8 计数。回调本身带跨站导航，绑定时的管理员身份取自发起时记录的 `state`，不依赖会话 Cookie 随回调发送 |
 | 幂等与副作用 | `state` 一次有效 |
 | 任务来源 | M20 |
 | 完成状态 | 未开始 |
@@ -363,9 +363,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/live` |
-| 权限 | 登录 |
+| 权限 | 管理员；API 令牌需 `pikalot:inventory:read` |
 | 请求 | 无 |
-| 响应 | 格式同 API01（套 `data`）。节点范围：管理员为全部；成员为游客可见节点加自己名下节点。`meta` 为 API20 当前版本标识 |
+| 响应 | 格式同 API01（套 `data`）。管理员可见全部节点。`meta` 为 API20 当前版本标识 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | D02、D03、F03 |
@@ -376,9 +376,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/meta` |
-| 权限 | 登录 |
+| 权限 | 管理员；API 令牌需 `pikalot:inventory:read` |
 | 请求 | 无 |
-| 响应 | API02 结构加 `hash`、`panel_version`、`site.dashboard_custom_code`。节点范围同 API19，其中每个节点另含 `agent_version`、`platform_version`。管理员另得 `theme.load_error`。`hash` 按本次响应中除 `hash` 外的全部内容计算（不同节点范围与角色各自计算），任一字段变化（含 `agent_version`、`platform_version`）时随之变化 |
+| 响应 | API02 结构加 `hash`、`panel_version`、`site.dashboard_custom_code`。节点范围同 API19，其中每个节点另含 `agent_version`、`platform_version`。管理员另得 `theme.load_error`。`hash` 按本次响应中除 `hash` 外的全部内容计算，任一字段变化（含 `agent_version`、`platform_version`）时随之变化 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | F09、H03 |
@@ -389,22 +389,22 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/nodes/<id>/net?range=1d\|7d\|30d` |
-| 权限 | 属主可取三种范围；成员对他人的游客可见节点只能取 `1d` |
+| 权限 | 已认证管理员可取三种范围；API 令牌需 `pikalot:server:read` |
 | 请求 | `range` 默认 `1d` |
-| 响应 | 结构同 API03；属主结果含对游客隐藏的监测服务 |
-| 错误 | 404：节点不可见；403：成员对他人的游客可见节点请求 `7d`、`30d`；422：`range` 非法 |
+| 响应 | 结构同 API03，按所选范围降采样（[architecture.md](architecture.md) §5：`1d` 分段 30 秒、`7d` 30 分钟、`30d` 2 小时）；管理员结果含对游客隐藏的监测服务 |
+| 错误 | 404：节点不存在；403：令牌缺少 `pikalot:server:read`；422：`range` 非法 |
 | 幂等与副作用 | 幂等；按节点与时间走索引，同一键的并发请求合并生成 |
 | 任务来源 | D04、F10 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API22 节点资源历史
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/nodes/<id>/metrics?range=1d\|7d\|30d` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | `range` |
-| 响应 | `series`：`cpu`、`mem_used`、`swap_used`、`disk_used`、`process_count`、`net_up_speed`、`net_down_speed`、`tcp_count`、`udp_count`，各含时间与数值数组 |
+| 响应 | `series`：`cpu`、`mem_used`、`swap_used`、`disk_used`、`process_count`、`net_up_speed`、`net_down_speed`、`tcp_count`、`udp_count`，各含时间与数值数组；按所选范围降采样（[architecture.md](architecture.md) §5） |
 | 错误 | 404：节点不可见，或资源历史未启用（响应 `fields` 无，界面按 meta 判断禁用按钮） |
 | 幂等与副作用 | 幂等；启用状态由 meta 的 `site.resource_history` 给出 |
 | 任务来源 | M03、F09 |
@@ -415,7 +415,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/servers` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 无 |
 | 响应 | 数组，每项：`id`、`uuid`、`name`、`weight`、`owner`（`id`、`username`）、`online`、`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`protocol_state`（`current`、`update_pending`、`manual_update_required`）、`update_error`、`force_update_disabled`、`remote_uninstall_disabled`、`uninstall_pending`、`uninstall_error`、`supports_terminal`、`supports_large_packet`、`enable_ddns`、`ddns_profile_ids`、`ddns_domain_override`、`hidden_for_guest`、`private_note`、`public_note`、`region_manual`、`region_detected`、`region_ip`、`region_checked_at` |
 | 错误 | 无 |
@@ -452,7 +452,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `PATCH /api/v1/servers/<id>` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 全部可选：`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`enable_ddns`、`ddns_profile_ids`（整数数组）、`ddns_domain_override`（`null`，或以 DDNS 配置 ID 字符串为键、域名字符串数组为值的对象）、`hidden_for_guest`、`private_note`、`public_note`（字符串） |
 | 响应 | 修改后的节点对象，字段与 API23 的数组项相同 |
 | 错误 | 422：地区代码不在地区数据中、引用了无权使用的 DDNS 配置、字段类型错误 |
@@ -465,7 +465,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/servers/batch-delete` |
-| 权限 | 属主；API 令牌需 `pikalot:inventory:delete`，`uninstall` 为 `true` 时另需 `pikalot:server:delete`（§7.1） |
+| 权限 | 管理员；API 令牌需 `pikalot:inventory:delete`，`uninstall` 为 `true` 时另需 `pikalot:server:delete`（§7.1） |
 | 请求 | `ids`；`uninstall`（布尔，默认 `false`）；`offline_action`（`wait` 或 `delete_now`，仅 `uninstall` 为 `true` 时有效） |
 | 响应 | `uninstall` 为 `false` 时 204；为 `true` 时 200，返回 `results` 数组（见下） |
 | 错误 | 404；403：`server_ids` 限定的 API 令牌所请求的 ID 中任一不在名单内；409 `CONFLICT`：`uninstall` 为 `false` 时任一节点卸载进行中；422 `VALIDATION_FAILED`：`offline_action` 取值非法 |
@@ -495,7 +495,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/servers/<id>/geo/refresh` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 无 |
 | 响应 | `region_detected`、`region_ip`、`region_checked_at` |
 | 错误 | 409：节点还没有上报公网地址；502 `UPSTREAM_FAILED`：查询失败或超过 15 秒，已保存结果不变 |
@@ -508,7 +508,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/servers/<id>/config` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 无 |
 | 响应 | `report_interval_secs`、`ip_report_period_secs`、`disk_allowlist`（挂载点字符串数组）、`nic_allowlist`（网卡名到布尔值的对象）、`disable_auto_update`、`disable_command_execute`、`disable_force_update`、`disable_nat`、`disable_probe`、`disable_remote_uninstall`、`temperature`、`skip_connection_count`、`skip_process_count`、`debug` |
 | 错误 | §1.9；节点回报读取失败（`ConfigData.error_code` 为 `failed`）时 502 `UPSTREAM_FAILED`，`detail` 为 `ConfigData.error` |
@@ -521,7 +521,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `PUT /api/v1/servers/<id>/config` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | API27 的全部字段；`report_interval_secs` 整数 1–4；`ip_report_period_secs` 整数 ≥ 30 |
 | 响应 | 204 |
 | 错误 | 422：数值超范围或白名单类型错误；§1.9；502：节点保存失败 |
@@ -536,7 +536,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/servers/batch-config` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | `ids`；`config`：API28 字段的任意非空子集 |
 | 响应 | 逐节点结果（§1.6） |
 | 错误 | 422：`config` 为空或超范围 |
@@ -549,10 +549,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/servers/force-update` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | `ids` |
 | 响应 | 逐节点结果；`ok` 表示指令已送达 |
-| 错误 | 逐节点 `NODE_OFFLINE`、`NODE_DISABLED`；待卸载或卸载进行中的节点为 `CONFLICT`（不下发） |
+| 错误 | 503 `NODE_RELEASE_UNAVAILABLE`：主控构建缺少配套节点发布信息，整批不下发；逐节点 `NODE_OFFLINE`、`NODE_DISABLED`；待卸载或卸载进行中的节点为 `CONFLICT`（不下发） |
 | 幂等与副作用 | 下发 `UpdateAgent`，目标版本为主控的配套节点端版本；执行结果经 `UpdateResult` 更新 `update_error` |
 | 任务来源 | N14、M23 |
 | 完成状态 | 未开始 |
@@ -564,13 +564,13 @@
 | 方法与路径 | `GET /api/v1/install-command?os=linux\|windows` |
 | 权限 | 登录；拒绝 API 令牌 |
 | 请求 | `os` 必填 |
-| 响应 | `command`：下载配套节点端版本发布资产中的脚本，经环境变量 `PIKALOT_AGENT_SECRET` 传入本人连接密钥，带 `--server`、`--tls`（按系统设置）、`--version`、`--non-interactive`；开发版另带 `--channel dev` |
-| 错误 | 422：`os` 非法 |
+| 响应 | `command`：下载配套节点端版本发布资产中的脚本，经环境变量 `PIKALOT_AGENT_SECRET` 传入管理员连接密钥，带 `--server`、`--tls`（按系统设置）、`--version`、`--non-interactive`；开发版另带 `--channel dev` |
+| 错误 | 422：`os` 非法；503 `NODE_RELEASE_UNAVAILABLE`：主控构建缺少配套节点发布信息 |
 | 幂等与副作用 | 幂等；响应含密钥，不写日志 |
 | 任务来源 | M05、A02、S02、S07 |
 | 完成状态 | 未开始 |
 
-每个用户的连接密钥为 32 个随机字符，创建用户时生成，只通过安装命令提供，没有单独的查看与更换接口。
+唯一管理员的连接密钥为 32 个随机字符，初始化数据库时生成，只通过安装命令提供，没有单独的查看与更换接口。已有数据库中的历史账号、密钥与节点归属关联按 [dev-master.md](dev-master.md) §2 保留，不因此获得管理权限。
 
 ### 4.1 连接设置迁移
 
@@ -640,8 +640,8 @@
 | 权限 | 管理员 |
 | 请求 | `cols`、`rows` 正整数 |
 | 响应 | `session_id` |
-| 错误 | §1.9；缺少伪终端接口返回 `NODE_UNSUPPORTED` |
-| 幂等与副作用 | 通知节点启动终端；30 秒内浏览器未连接则回收 |
+| 错误 | §1.9；缺少伪终端接口返回 `NODE_UNSUPPORTED`。节点回 `StreamError`：`disabled` 返回 `NODE_DISABLED`，`unsupported` 返回 `NODE_UNSUPPORTED`，`failed` 返回 502 `UPSTREAM_FAILED`（`detail` 为 `StreamError.detail`） |
+| 幂等与副作用 | 通知节点启动终端，节点数据连接建立后返回（超时按 §1.9）；返回后 30 秒内浏览器未连接则回收 |
 | 任务来源 | N11、A13 |
 | 完成状态 | 未开始 |
 
@@ -654,7 +654,7 @@
 | 请求 | 二进制帧为终端输入；文本帧 `{"type":"resize","cols":N,"rows":N}` |
 | 响应 | 二进制帧为终端输出 |
 | 错误 | 握手 404：会话不存在或已被连接 |
-| 幂等与副作用 | 会话只能连接一次；任一端断开即结束会话，节点回收进程。不设空闲超时 |
+| 幂等与副作用 | 会话只能连接一次；任一端断开即结束会话，节点回收进程。不设空闲超时。浏览器连接前的终端输出不丢弃 |
 | 任务来源 | N11、A13 |
 | 完成状态 | 未开始 |
 
@@ -666,8 +666,8 @@
 | 权限 | 管理员 |
 | 请求 | 无 |
 | 响应 | `session_id` |
-| 错误 | §1.9 |
-| 幂等与副作用 | 30 秒内浏览器未连接则回收 |
+| 错误 | §1.9。节点回 `StreamError` 时同 API36 |
+| 幂等与副作用 | 节点数据连接建立后返回（超时按 §1.9）；返回后 30 秒内浏览器未连接则回收 |
 | 任务来源 | N12、A13 |
 | 完成状态 | 未开始 |
 
@@ -678,82 +678,83 @@
 | 方法与路径 | `GET /api/v1/files/<session_id>/ws`（WebSocket） |
 | 权限 | 管理员，且为会话创建者 |
 | 请求 | 文本帧：`{"op":"list","path"}`、`{"op":"download","path"}`、`{"op":"upload","path","size"}`；上传内容用二进制帧，每帧不超过 1 MiB |
-| 响应 | 文本帧：`list`（`path`、`entries`：`name`、`type`（`dir` 或 `file`））、`download_begin`（`size`）、`done`、`error`（`detail`）；下载内容用二进制帧，每帧不超过 1 MiB |
+| 响应 | 文本帧以 `type` 字段区分：`list`（`path`、`entries`：`name`、`type`（`dir` 或 `file`））、`download_begin`（`size`）、`done`、`error`（`detail`）；下载内容用二进制帧，每帧不超过 1 MiB |
 | 错误 | 单个操作失败返回 `error` 帧，会话保持 |
 | 幂等与副作用 | 同一会话一次只执行一个操作。上传覆盖同名文件。不限制文件大小。只支持列目录、上传、下载 |
+| 路径与时序 | `path` 为节点本机路径，目录分隔符用 `/`（Windows 节点也接受 `\`）；网页打开时列 `/`（Windows 上为节点端进程所在盘的根目录）；`list` 响应的 `path` 为请求值。下载：`download_begin` 后发二进制帧，发完回 `done`。上传：浏览器在 `upload` 帧后连续发二进制帧，节点收满 `size` 字节并写完后回 `done`（`size` 为 0 时直接回 `done`）。传输中途失败回 `error`；浏览器随即停止发送，节点丢弃下一个文本帧之前收到的二进制帧 |
 | 任务来源 | N12、A13 |
 | 完成状态 | 未开始 |
 
 ## 6. 监测、任务、通知与网络服务
 
-本节各资源的权限均为“属主”。列表返回对象数组；新增返回 201 与对象；修改以完整对象整体替换，返回对象；删除用 `batch-delete`（§1.6）返回 204。对象均含只读字段 `id`、`owner_id`、`created_at`、`updated_at`。
+本节各资源仅管理员可访问。列表返回对象数组；新增返回 201 与对象；修改以完整对象整体替换，返回对象；删除用 `batch-delete`（§1.6）返回 204。对象均含只读字段 `id`、`owner_id`、`created_at`、`updated_at`；`owner_id` 保留历史数据库关联，不作为权限边界。
 
 ### 6.1 监测服务
 
-对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（整数 ≥ 1，默认 30）；`probe_mode`（`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖本人可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
+对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（整数 ≥ 1，默认 30）；`probe_mode`（`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖管理员可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
 
 ### API40 监测服务列表
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/services` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 无 |
 | 响应 | §6.1 对象数组 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | M07、A04 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API41 新增监测服务
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/services` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | §6.1 可写字段；`name`、`target` 必填 |
 | 响应 | 201，对象 |
 | 错误 | 422：目标格式与类型不符、尺寸超范围、引用无权操作的节点、通知组或任务 |
 | 幂等与副作用 | 更新监测调度。`probe_mode` 省略时取系统默认探测方式 |
 | 任务来源 | M07、M11 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API42 修改监测服务
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `PUT /api/v1/services/<id>` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | §6.1 全部可写字段 |
 | 响应 | 对象 |
 | 错误 | 同 API41；404 |
 | 幂等与副作用 | 幂等；更新监测调度 |
 | 任务来源 | M07、M11 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API43 删除监测服务
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/services/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | `ids` |
 | 响应 | 204 |
 | 错误 | 404 |
 | 幂等与副作用 | 停止调度并删除其监测记录；扩展模块收到删除事件 |
 | 任务来源 | M07 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### 6.2 计划任务
 
-对象：`name`；`type`（`cron` 计划任务，默认；`trigger` 触发任务）；`schedule`（含秒的六段 Cron，仅 `cron`）；`command`；`cover`（`include` 仅所列节点，默认；`exclude` 本人可操作节点中除所列以外；`alert_node` 由触发警报的节点执行，仅 `trigger`）；`server_ids`；`notification_group_id`；`notify_success`。只读：`last_run_at`、`last_success`。
+对象：`name`；`type`（`cron` 计划任务，默认；`trigger` 触发任务）；`schedule`（含秒的六段 Cron，仅 `cron`）；`command`；`cover`（`include` 仅所列节点，默认；`exclude` 管理员可操作节点中除所列以外；`alert_node` 由触发警报的节点执行，仅 `trigger`）；`server_ids`；`notification_group_id`；`notify_success`。只读：`last_run_at`、`last_success`。
 
 ### API44 任务列表、新增、修改、删除
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/tasks`；`POST /api/v1/tasks`；`PUT /api/v1/tasks/<id>`；`POST /api/v1/tasks/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | §6.2 可写字段；`name`、`command` 必填 |
 | 响应 | 按本节总则 |
 | 错误 | 422：Cron 表达式非法、`cron` 类型用了 `alert_node`；409：删除仍被监测服务或警报规则引用的任务 |
@@ -766,7 +767,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `POST /api/v1/tasks/<id>/run` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 无 |
 | 响应 | 202 |
 | 错误 | 409：`cover` 为 `alert_node` |
@@ -785,7 +786,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/notifications`；`POST /api/v1/notifications`；`PUT /api/v1/notifications/<id>`；`POST /api/v1/notifications/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | §6.3 通知字段；新增与修改另有 `skip_test` bool |
 | 响应 | 按本节总则；列表另含 `group_ids` |
 | 错误 | 422：网址、请求头或请求体格式错误；502 `UPSTREAM_FAILED`：测试消息发送失败（非 2xx、超过 10 秒），不保存，修改时保留原记录 |
@@ -798,7 +799,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/notification-groups`；`POST /api/v1/notification-groups`；`PUT /api/v1/notification-groups/<id>`；`POST /api/v1/notification-groups/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | `name`、`notification_ids` |
 | 响应 | 按本节总则 |
 | 错误 | 422：引用无权操作的通知；409：删除仍被引用的通知组 |
@@ -817,7 +818,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/alert-rules`；`POST /api/v1/alert-rules`；`PUT /api/v1/alert-rules/<id>`；`POST /api/v1/alert-rules/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 本节对象；高级 JSON 提交的是同一个 `rules` 数组 |
 | 响应 | 按本节总则 |
 | 错误 | 422：`rules` 为空、类型或单位未知、周期类型缺少周期字段 |
@@ -834,7 +835,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/ddns`；`POST /api/v1/ddns`；`PUT /api/v1/ddns/<id>`；`POST /api/v1/ddns/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 本节对象 |
 | 响应 | 按本节总则；`access_secret` 不回传，只返回 `has_access_secret`，修改时省略表示保留原值 |
 | 错误 | 422：域名为空、提供商未知、所选提供商缺少凭据 |
@@ -851,7 +852,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/nat`；`POST /api/v1/nat`；`PUT /api/v1/nat/<id>`；`POST /api/v1/nat/batch-delete` |
-| 权限 | 属主 |
+| 权限 | 管理员 |
 | 请求 | 本节对象 |
 | 响应 | 按本节总则 |
 | 错误 | 422：本地服务格式错误、节点无权操作；409：域名已被使用、属于系统设置“保留 Host”，或等于本次请求的 `Host`、节点对接地址或 OAuth2 回调域名的主机名 |
@@ -859,20 +860,7 @@
 | 任务来源 | M15、N15、A14 |
 | 完成状态 | 未开始 |
 
-## 7. 用户、安全记录与令牌
-
-### API51 用户列表、新增、删除
-
-| 项目 | 内容 |
-| --- | --- |
-| 方法与路径 | `GET /api/v1/users`；`POST /api/v1/users`；`POST /api/v1/users/batch-delete` |
-| 权限 | 管理员 |
-| 请求 | 新增：`username`、`password`（不少于 6 个字符）、`role`（默认 `member`） |
-| 响应 | 对象：`id`、`username`、`role`、`last_login_at` |
-| 错误 | 409：用户名重复；删除自己、删除最后一个管理员，或该用户名下仍有节点或其他资源 |
-| 幂等与副作用 | 新增时生成连接密钥；删除时撤销其会话与令牌。没有修改他人资料、密码或角色的接口 |
-| 任务来源 | M16、A15 |
-| 完成状态 | 未开始 |
+## 7. 安全记录与令牌
 
 ### API52 在线用户
 
@@ -940,17 +928,17 @@
 | `pikalot:service:read\|write\|delete` | API40–API43 |
 | `pikalot:cron:read\|write\|delete\|exec` | API44；`exec` 为 API45 |
 | `pikalot:alertrule\|notification\|notification-group\|ddns\|nat:read\|write\|delete` | API46–API50 对应资源 |
-| `pikalot:admin:*` | API32–API35、API51–API55、API61–API73、API75（仅管理员可签发） |
+| `pikalot:admin:*` | API32–API35、API52–API55、API61–API73、API75（仅管理员可签发） |
 | `pikalot:*` | 全部权限（仅管理员可签发） |
 
-文件管理（API38、API39）同时需要 `server:read`、`server:write` 与 `server:delete`。API25 带 `uninstall` 为 `true` 时，除 `inventory:delete` 外还需要 `server:delete`；该权限对卸载按节点归属授权，成员令牌可卸载自己名下的节点，对 MCP `fs.delete` 仍只接受管理员令牌。未列出的认证接口一律拒绝令牌。令牌仍受创建者的角色与资源归属限制。
+全部 API 令牌由唯一管理员创建。文件管理（API38、API39）同时需要 `server:read`、`server:write` 与 `server:delete`。API25 带 `uninstall` 为 `true` 时，除 `inventory:delete` 外还需要 `server:delete`；令牌可操作的节点由 `server_ids` 限制。未列出的认证接口一律拒绝令牌；资源 `owner_id` 仅保留数据库关联，不作为权限边界。
 
 ### API56 令牌列表
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/api-tokens` |
-| 权限 | 登录；只返回本人令牌（管理员同样）；拒绝 API 令牌 |
+| 权限 | 管理员；只返回管理员创建的令牌；拒绝 API 令牌 |
 | 请求 | 无 |
 | 响应 | `id`、`name`、`scopes`、`server_ids`、`expires_at`（`null` 为永不过期）、`last_used_at` |
 | 错误 | 无 |
@@ -966,7 +954,7 @@
 | 权限 | 登录；拒绝 API 令牌 |
 | 请求 | `name`（非空，最长 128 字节）；`scopes`（1–32 项）；`server_ids`（可选，最多 1000 个）；`expires_in_days`（0–3650，默认 90，0 永不过期） |
 | 响应 | 201：`id`、`token`（明文只在这里返回一次） |
-| 错误 | 422；403：成员申请 `pikalot:*` 或 `pikalot:admin:*` |
+| 错误 | 422 |
 | 幂等与副作用 | 只保存令牌的 SHA-256。`server_ids` 非空时只能访问列出的节点 |
 | 任务来源 | M18、A17 |
 | 完成状态 | 未开始 |
@@ -976,7 +964,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `DELETE /api/v1/api-tokens/<id>` |
-| 权限 | 本人；管理员可吊销任意令牌；拒绝 API 令牌 |
+| 权限 | 管理员可吊销任意令牌；拒绝 API 令牌 |
 | 请求 | 无 |
 | 响应 | 204 |
 | 错误 | 404 |
@@ -1007,7 +995,7 @@
 | `fs.write`、`fs.upload_url` | `server:write` |
 | `fs.delete` | `server:delete` |
 
-`fs.*` 与 `server.exec` 只接受管理员创建的令牌（成员的令牌调用时返回权限不足），并受节点“禁用命令执行”控制。
+`fs.*` 与 `server.exec` 只接受管理员创建且具有所需 scope 的令牌，并受节点“禁用命令执行”控制。
 
 ### API60 MCP 文件中转
 
@@ -1048,7 +1036,7 @@
 | 错误 | 422：`default_packet_size` 不在 40–1400、`dispatch_timeout_secs` 不在 10–3600、DNS 地址非法、请求头名非法 |
 | 幂等与副作用 | 幂等。默认尺寸只影响跟随默认的监测点（重新下发后生效）；默认探测方式只影响之后新增的监测点 |
 | 任务来源 | A05、M07、N09 |
-| 完成状态 | 未开始 |
+| 完成状态 | 进行中 |
 
 ### API63 主题列表
 
@@ -1255,7 +1243,7 @@
 | 断线期间 | 监测结果、任务结果与指标不缓存、不补发 |
 | 时间 | 结果的时间取主控接收时间 |
 
-`Reject` 原因：`auth_failed`（密钥无效）、`owner_mismatch`（UUID 属于其他用户）。封禁期内的节点接入统一为握手请求返回 HTTP 403（§1.8），不发送 `Reject`。节点记录原因后按重连间隔继续尝试；`reason` 为未知取值时同样记录原值并继续尝试（§10.2）。
+`Reject` 原因：`auth_failed`（密钥无效）、`owner_mismatch`（UUID 关联到其他账号）。封禁期内的节点接入统一为握手请求返回 HTTP 403（§1.8），不发送 `Reject`。节点记录原因后按重连间隔继续尝试；`reason` 为未知取值时同样记录原值并继续尝试（§10.2）。
 
 ### 10.2 基础通道消息
 
@@ -1307,7 +1295,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 编号 | 标识符 | 文档取值 | 含义 |
 | --- | --- | --- | --- |
 | 1 | `REJECT_REASON_AUTH_FAILED` | `auth_failed` | 连接密钥无效 |
-| 2 | `REJECT_REASON_OWNER_MISMATCH` | `owner_mismatch` | UUID 属于其他用户 |
+| 2 | `REJECT_REASON_OWNER_MISMATCH` | `owner_mismatch` | UUID 关联到其他账号 |
 
 #### UpdateAgent（编号 4，主控 → 节点）
 
@@ -1603,12 +1591,12 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 
 ### 10.4 数据连接
 
-节点收到 `OpenStream` 后，向同一对接地址发起 `GET /agent/v1/stream/<token>`（WebSocket）。`token` 一次有效，30 秒过期。终端与文件连接的帧格式同 API37、API39；内网穿透为原始字节二进制帧。无法建立时节点经控制连接回 `StreamError`。
+节点收到 `OpenStream` 后，向同一对接地址发起 `GET /agent/v1/stream/<token>`（WebSocket）。`token` 一次有效，30 秒过期。终端与文件连接的帧格式同 API37、API39；内网穿透为原始字节二进制帧。无法建立时节点经控制连接回 `StreamError`。节点先完成本机检查（禁用项、能力、参数；终端同时启动伪终端）再建立数据连接，任一步失败即回 `StreamError`。
 
 - 数据连接与控制连接使用相同的 TLS 设置（WSS 或 WS）；“跳过证书校验”同样作用于数据连接（[dev-agent.md](dev-agent.md) §7）。
 - `token` 为主控生成的不可预测字符串，非空，只含 URL 路径安全字符（`A`–`Z`、`a`–`z`、`0`–`9`、`-`、`_`）。
 - 每个数据连接是一条独立的 WebSocket，不复用控制连接，数据连接上不传输 `Envelope`。
-- §10.1 的 2 MiB 单帧上限只针对控制连接。数据连接的帧为 API37、API39 的终端与文件帧（文件分块不超过 1 MiB），或内网穿透的原始字节。
+- §10.1 的 2 MiB 单帧上限只针对控制连接。数据连接的帧为 API37、API39 的终端与文件帧（文件分块不超过 1 MiB），或内网穿透的原始字节。主控对节点数据连接限制单条消息大小：终端连接 1 MiB；文件连接二进制消息 1 MiB、文本消息 64 MiB（`list` 响应），超出即结束会话。
 - 内网穿透：节点连接 `local_address` 的 TCP 服务，超时 10 秒，在数据连接与本地连接之间双向转发原始字节，任一端关闭即关闭另一端（[dev-agent.md](dev-agent.md) §10.4）。
 
 ### 10.5 字段约定与校验
@@ -1663,8 +1651,17 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 
 | 渠道 | 标签 | 属性 |
 | --- | --- | --- |
-| 开发版 `dev` | `<组件>-v<主>.<次>.<补丁+1>+<提交前 7 位>` | 预发布 |
+| 开发版 `dev` | `<组件>-v<基准号>+<提交前 8 位>` | 预发布 |
 | 正式版 `stable` | `<组件>-v<版本>` | 正式发布；仓库级“最新发布”只标给主控正式版 |
+
+- 开发版基准号是下一个未发布的正式版本号：该组件尚无正式版时取 `Cargo.toml` 版本补丁号加一；已有正式版时取 `Cargo.toml` 版本与“最高正式版补丁号加一”中较大者。
+- 版本顺序：先比基准号（版本号去掉 `+` 及之后部分）；基准号相同时正式版新于开发版。
+- 按渠道取更新目标（未指定版本号的脚本升级与节点端自动更新，只在目标新于当前版本时更新）：
+  - `stable`：取版本最高的正式版。当前为开发版时，正式版基准号不低于当前基准号即可更新；当前为正式版时须高于当前版本。
+  - `dev`：取基准号最高的预发布，同一基准号取最近发布的一个。当前为正式版时基准号须高于当前版本；当前为开发版时基准号须不低于当前基准号且版本号不同。
+  - 没有满足条件的版本时不更新；脚本切换渠道时仍记录所选渠道。
+- 指定版本号（脚本 `--version`）与主控下发的 `UpdateAgent` 按给定版本执行，不受版本顺序限制。
+- 解析既有标签与版本号时不限定提交号位数。
 
 - Pull Request：只做检查与构建验证，不创建发布。
 - 推送 `main`：为有改动的组件发开发版。`agent/` 改动发节点端；`master/` 或 `web/` 改动发主控；`agent/protocol/` 与 `script/` 改动两者都发，节点端在前。
@@ -1690,7 +1687,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | C05 | 检查流水线 | §11.3 第 1 步与 PR 构建验证；§11.1 组件齐备与 `agent/protocol/VERSION`，§11.2 改动基线。验收：`agent/protocol/VERSION` 不是单行正整数时失败；组件部分齐备时失败并列出缺失项，全部缺失时只提示跳过；正式版选中的组件不齐备（正式版主控缺 `master/agent-release` 同样）时在创建草稿前失败；从未发布的组件视为有改动；当前提交是基线祖先时跳过该组件，两者互不为祖先时失败；只改动 `docs/` 或 `*.md` 时不发版；移出组件目录的重命名按删除加新增计入 | P1 | 进行中 |
 | C06 | 分组件发版 | §11.1–§11.3；只改节点端时只产生节点端发布；网页版本变化而主控版本未变时正式版失败；开发版主控的配套节点端版本按 §11.1 取值；同一 PR 的新运行取消旧运行，推送与正式版并发组互不取消，排队中被替换的推送由下一次运行按基线补发 | P1 | 进行中 |
 | C07 | 发布校验与清理 | §11.3 第 4–7 步；模拟构建失败后无残留草稿；连续开发版后节点端开发版保留最新 5 个，被保留的主控发布引用的更早节点端开发版另行保留（总数可超过 5）；主控开发版保留 1 个；主控发布说明缺失、重复或格式错误时清理失败；任一组件发布成功后执行清理，正式版发布后同样执行，清理任务使用独立并发组且不取消进行中的运行 | P1 | 进行中 |
-| C08 | 正式版配套检查 | 草稿创建前完成：正式版主控缺 `master/agent-release` 时失败；配套节点端版本等于同次发布的节点端正式版时通过；否则不存在、不是已发布的节点端正式版或协议版本与 `agent/protocol/VERSION` 不一致时失败；版本重复时失败 | P3 | 进行中 |
+| C08 | 正式版配套检查 | 草稿创建前完成：正式版主控缺 `master/agent-release` 时失败；配套节点端版本等于同次发布的节点端正式版时通过；否则不存在、不是已发布的节点端正式版或协议版本与 `agent/protocol/VERSION` 不一致时失败；版本重复（同名标签或同名 Release 已存在，含草稿）时失败 | P3 | 进行中 |
 
 ## 12. 部署与上线
 
@@ -1712,7 +1709,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 系统与架构 | Linux（systemd），`x86_64`、`aarch64` | Linux 同左；Windows 10、Windows Server 2016 起，`x86_64` |
 | 依赖 | Bash 4 及以上、`curl`、`tar`、`sha256sum` | Linux 同左，启用 TLS 时需系统证书库；Windows PowerShell 5.1 |
 | 权限 | root 安装；`init`、`migrate`、`serve` 均以 `pikalot` 用户执行（[scripts.md](scripts.md) §4.2） | 管理员或 root |
-| 资源 | 常驻内存目标 ≤ 200 MB；数据库目标 ≤ 2 GB；带迁移的升级另需不小于数据库文件总大小的空闲空间 | 常驻内存目标 ≤ 20 MB |
+| 磁盘 | 数据库大小随节点与监测目标数量增长；带迁移的升级另需不小于数据库文件总大小的空闲空间 | — |
 | 网络 | 节点能连到节点对接地址；主控能访问 NextTrace 与 GitHub Release | 能访问主控与 GitHub Release |
 
 ### 12.3 主控配置文件
@@ -1859,10 +1856,10 @@ CDN 规则按 [data-delivery.md](data-delivery.md) §3：`/data/` 遵循源站�
 | 端口与连接地址迁移 | M22、N05 | API32–API35 | 未开发 | 未开发 | 未开发 | 未上线 | 未上线 |
 | 系统设置 | A05 | API61、API62 | 未开发 | 未开发 | — | 未上线 | — |
 | 前台首页与详情 | F01、F02、F03、F09 | API01、API02、API20 | 未开发 | — | — | 未上线 | — |
-| 多语言与偏好 | F11、F12 | — | 未开发 | — | — | 未上线 | — |
-| HTTP、ICMP、TCPing 监测 | N06–N09、M07、A04 | API40–API43 | 未开发 | 未开发 | 未开发 | 未上线 | 未上线 |
-| 网络历史与网络页 | M03、F10 | API03、API21 | 未开发 | 未开发 | — | 未上线 | — |
-| 地区标签与节点搜索 | F07、F08 | — | 未开发 | — | — | 未上线 | — |
+| 多语言与偏好 | F11、F12 | — | 开发中 | — | — | 未上线 | — |
+| HTTP、ICMP、TCPing 监测 | N06–N09、M07、A04 | API40–API43 | 开发中 | 开发中 | 开发中 | 未上线 | 未上线 |
+| 网络历史与网络页 | M03、F10 | API03、API21 | 开发中 | 开发中 | — | 未上线 | — |
+| 地区标签与节点搜索 | F07、F08 | — | 开发中 | — | — | 未上线 | — |
 | 默认主题与基础主题 | H01–H03、U01–U04 | API01–API06、API19–API21 | 未开发 | 未开发 | — | 未上线 | — |
 | 主题设置与主题包 | H04、H05、A09 | API63–API70 | 未开发 | 未开发 | — | 未上线 | — |
 | 流量与到期 | T01–T07、T09、A07 | API04、API71–API74 | 未开发 | 未开发 | — | 未上线 | — |
@@ -1880,10 +1877,9 @@ CDN 规则按 [data-delivery.md](data-delivery.md) §3：`/data/` 遵循源站�
 | IP 变更通知 | M13 | API61、API62 | 未开发 | 未开发 | — | 未上线 | — |
 | 动态域名 | M14、A14 | API49 | 未开发 | 未开发 | — | 未上线 | — |
 | 内网穿透 | M15、N15、A14 | API50 | 未开发 | 未开发 | 未开发 | 未上线 | 未上线 |
-| 多用户 | M16、A15 | API51 | 未开发 | 未开发 | — | 未上线 | — |
 | API 令牌 | M18、A17 | API56–API58 | 未开发 | 未开发 | — | 未上线 | — |
 | MCP 接入 | M19 | API59、API60 | 未开发 | 未开发 | 未开发 | 未上线 | 未上线 |
 | 第三方登录 | M20、A06 | API15–API18 | 未开发 | 未开发 | — | 未上线 | — |
 | 资源历史 | M03、F09 | API22 | 未开发 | 未开发 | — | 未上线 | — |
-| 健康检查与升级回滚 | S04 | API07 | — | 未开发 | 未开发 | 未上线 | 未上线 |
+| 健康检查与升级回滚 | S04 | API07 | — | 开发中 | 开发中 | 未上线 | 未上线 |
 | 安装与管理脚本 | S01–S03、S06、S07 | API31 | — | 未开发 | 未开发 | 未上线 | 未上线 |

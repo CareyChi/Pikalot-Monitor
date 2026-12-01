@@ -5,35 +5,105 @@ pub mod listeners;
 mod maintenance;
 
 mod connection_settings;
+#[cfg(test)]
+mod d06_measure;
 mod data;
+mod ext_netcard;
+mod ext_traffic;
+pub(crate) mod extensions;
 mod geo;
 mod history_cache;
+mod monitoring;
+mod node_config;
 mod node_removal;
 mod node_upgrade;
+mod presence;
+mod probe_scheduler;
 mod rate_limit;
 mod realtime;
+mod relay;
+mod remote_node;
 mod server_management;
 mod snapshot;
 mod system_settings;
+mod theme;
 mod traffic;
+mod waf_management;
 
 use crate::Config;
 use axum::Router;
 use listeners::Listeners;
-use pikalot_core::storage::{migrations, Database, Result};
+use pikalot_core::storage::{Database, Result};
 use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
+use tracing::{
+    field::{Field, Visit},
+    Event, Subscriber,
+};
+use tracing_subscriber::{
+    filter::LevelFilter,
+    layer::{Context, SubscriberExt},
+    util::SubscriberInitExt,
+    Layer,
+};
 
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
 
+fn init_logging(level: tracing::Level) -> Result<()> {
+    tracing_subscriber::registry()
+        .with(LevelFilter::from_level(level))
+        .with(WebSocketLogFilter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(io::stderr),
+        )
+        .try_init()?;
+    Ok(())
+}
+
+struct WebSocketLogFilter;
+
+impl<S: Subscriber> Layer<S> for WebSocketLogFilter {
+    fn event_enabled(&self, event: &Event<'_>, _: Context<'_, S>) -> bool {
+        let target = event.metadata().target();
+        if target == "log" {
+            // tracing-log 将桥接事件的原始目标保存为 log.target。
+            let mut target = WebSocketLogTarget::default();
+            event.record(&mut target);
+            !target.excluded
+        } else {
+            !is_websocket_log_target(target)
+        }
+    }
+}
+
+fn is_websocket_log_target(target: &str) -> bool {
+    matches!(
+        target.split("::").next(),
+        Some("tungstenite" | "tokio_tungstenite")
+    )
+}
+
+#[derive(Default)]
+struct WebSocketLogTarget {
+    excluded: bool,
+}
+
+impl Visit for WebSocketLogTarget {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "log.target" {
+            self.excluded = is_websocket_log_target(value);
+        }
+    }
+
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+}
+
 #[tokio::main]
 pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_max_level(config.log_level.parse::<tracing::Level>()?)
-        .with_ansi(false)
-        .with_writer(io::stderr)
-        .try_init()?;
+    init_logging(config.log_level.parse()?)?;
 
     let shutdown = ShutdownSignal::new()?;
     match path.metadata() {
@@ -44,9 +114,9 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     let database = Arc::new(Database::open(path)?);
-    let auth = account::AuthContext::new(database.clone());
-    let login_tasks = auth.login_tasks();
     let agent_hub = agent::AgentHub::new(database.clone());
+    let auth = account::AuthContext::new(database.clone()).with_relays(agent_hub.relays().clone());
+    let login_tasks = auth.login_tasks();
     let startup_ms = agent_hub.now_ms();
     let listeners = Listeners::new();
     let mut maintenance_stop = None;
@@ -54,6 +124,9 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     let mut geo_stop = None;
     let mut snapshot_stop = None;
     let mut node_upgrade_stop = None;
+    let mut probe_stop = None;
+    let mut extension_cleanup = None;
+    let mut netcard_stop = None;
     let mut node_removal_handle: Option<node_removal::NodeRemovalService> = None;
     let mut connection_migration_handle: Option<connection_settings::ConnectionMigrationService> =
         None;
@@ -67,7 +140,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     }
 
     let startup_and_serve = async {
-        database.migrate(vec![migrations::core()]).await?;
+        database.migrate(extensions::migration_groups()).await?;
         agent_hub.load_from_db().await?;
         let traffic_recorder =
             Arc::new(traffic::TrafficRecorder::load_from_db(&database, startup_ms).await?);
@@ -109,6 +182,11 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         database
             .cleanup_p1(|| chrono::Utc::now().timestamp_millis())
             .await?;
+        extensions::clean_orphans(&database).await?;
+        theme::cleanup_imports(database.data_dir()).await?;
+        ext_traffic::cleanup(&database, startup_ms, &CancellationToken::new()).await?;
+        let ext_traffic = Arc::new(ext_traffic::TrafficRecorder::load_from_db(&database).await?);
+        agent_hub.register_metrics_sink(ext_traffic.clone());
         let stop = CancellationToken::new();
         let (geo, worker) = geo::GeoService::start(database.clone(), stop.clone());
         geo_stop = Some((stop, worker));
@@ -134,6 +212,25 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         );
         agent_hub.register_migration_handler(connection_migration.handler());
         connection_migration_handle = Some(connection_migration.clone());
+        let monitoring_events = pikalot_core::monitoring::MonitoringEvents::default();
+        let stop = CancellationToken::new();
+        let worker = extensions::start_cleanup(database.clone(), &monitoring_events, stop.clone());
+        extension_cleanup = Some((stop, worker));
+        let stop = CancellationToken::new();
+        let probe_cleanup = probe_scheduler::ProbeCleanup::default();
+        agent_hub.register_probe_cleanup(probe_cleanup.clone());
+        let cleanup_worker = probe_cleanup.start(database.clone(), agent_hub.clone(), stop.clone());
+        let worker = probe_scheduler::start(
+            database.clone(),
+            agent_hub.clone(),
+            &monitoring_events,
+            config.avg_ping_count,
+            stop.clone(),
+        );
+        probe_stop = Some((stop, worker, cleanup_worker));
+        let stop = CancellationToken::new();
+        let (netcard, worker) = ext_netcard::NetcardService::start(database.clone(), stop.clone());
+        netcard_stop = Some((stop, worker));
         let router = routes(
             auth.clone(),
             agent_hub.clone(),
@@ -143,8 +240,14 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             node_upgrade.clone(),
             node_removal,
             connection_migration,
+            monitoring_events,
+            probe_cleanup,
         );
-        listeners.set_router(router);
+        listeners.set_router(
+            router
+                .layer(axum::Extension(netcard))
+                .layer(axum::Extension(ext_traffic)),
+        );
         listeners.open_port(port)?;
         tracing::info!(port, "面板开始监听");
         for old_port in old_ports {
@@ -172,6 +275,8 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     };
 
     auth.stop_login_admission();
+    drop(auth);
+    agent_hub.relays().stop();
     let deadline = Instant::now() + SHUTDOWN_LIMIT;
     let cleanup = async {
         if let Some((stop, _)) = &maintenance_stop {
@@ -189,9 +294,22 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         if let Some((stop, _)) = &node_upgrade_stop {
             stop.cancel();
         }
+        if let Some((stop, _, _)) = &probe_stop {
+            stop.cancel();
+        }
+        if let Some((stop, _)) = &netcard_stop {
+            stop.cancel();
+        }
         let listeners_result = listeners.shutdown().await;
         login_tasks.wait().await;
         agent_hub.shutdown().await;
+        let extension_result = match extension_cleanup {
+            Some((stop, worker)) => {
+                stop.cancel();
+                worker.await.map_err(Into::into)
+            }
+            None => Ok(()),
+        };
         if let Some(migration) = connection_migration_handle.take() {
             migration.shutdown().await;
         }
@@ -199,6 +317,17 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             removal.shutdown().await;
         }
         let upgrade_result = match node_upgrade_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
+        let probe_result = match probe_stop {
+            Some((_, worker, cleanup)) => {
+                let result = worker.await.map_err(Into::into);
+                result.and(cleanup.await.map_err(Into::into))
+            }
+            None => Ok(()),
+        };
+        let netcard_result = match netcard_stop {
             Some((_, worker)) => worker.await.map_err(Into::into),
             None => Ok(()),
         };
@@ -226,6 +355,9 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         let close_result = database.close().await;
         listeners_result
             .and(upgrade_result)
+            .and(probe_result)
+            .and(netcard_result)
+            .and(extension_result)
             .and(snapshot_result)
             .and(geo_result)
             .and(flush_result)
@@ -252,25 +384,39 @@ fn routes(
     node_upgrade: node_upgrade::NodeUpgradeService,
     node_removal: node_removal::NodeRemovalService,
     connection_migration: connection_settings::ConnectionMigrationService,
+    monitoring_events: pikalot_core::monitoring::MonitoringEvents,
+    probe_cleanup: probe_scheduler::ProbeCleanup,
 ) -> Router {
     let mut router = http::routes();
     for mount in [
         account::mount,
         agent::mount,
+        relay::mount,
         realtime::mount,
         server_management::mount,
+        node_config::mount,
         node_upgrade::mount,
         node_removal::mount,
         connection_settings::mount,
         system_settings::mount,
+        theme::mount,
+        monitoring::mount,
+        extensions::mount,
+        ext_traffic::mount,
+        ext_netcard::mount,
         data::mount,
+        presence::mount,
+        waf_management::mount,
     ] {
         router = mount(router);
     }
     http::finish(
         router
+            .layer(axum::Extension(monitoring_events))
+            .layer(axum::Extension(probe_cleanup))
             .layer(axum::Extension(agent_hub))
             .layer(axum::Extension(geo))
+            .layer(axum::Extension(snapshot_store.presence().clone()))
             .layer(axum::Extension(snapshot_store))
             .layer(axum::Extension(node_upgrade))
             .layer(axum::Extension(node_removal))
@@ -332,5 +478,96 @@ impl ShutdownSignal {
         #[cfg(windows)]
         let signal = self.interrupt.recv().await;
         signal.ok_or_else(|| io::Error::other("停机信号通道关闭"))
+    }
+}
+
+#[cfg(test)]
+mod logging_tests {
+    #[test]
+    fn websocket_payloads_are_excluded_from_trace_logs() {
+        use futures_util::{SinkExt, StreamExt};
+        use std::io::Cursor;
+        use tokio_tungstenite::tungstenite::{
+            protocol::{
+                frame::{
+                    coding::{Data, OpCode},
+                    Frame,
+                },
+                Role,
+            },
+            Message, WebSocket,
+        };
+        use tokio_tungstenite::WebSocketStream;
+
+        const CHILD: &str = "PIKALOT_WEBSOCKET_LOG_TEST_CHILD";
+        const PAYLOAD: &str = "relay-test-bridged-payload-marker";
+        const SOCKET_PAYLOAD: &str = "relay-test-private-frame-marker";
+        const CONTROL: &str = "relay-test-normal-trace-marker";
+
+        // 全局日志桥只在单独的测试进程安装。
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::logging_tests::websocket_payloads_are_excluded_from_trace_logs",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let log = String::from_utf8_lossy(&output.stderr);
+            assert!(log.contains(CONTROL), "未捕获普通 trace 日志");
+            let received = log.lines().find(|line| {
+                line.contains("tungstenite::protocol: Received message") && line.contains(PAYLOAD)
+            });
+            assert!(
+                !log.contains(PAYLOAD),
+                "stderr 含 PAYLOAD 载荷标记，协议日志为 {received:?}"
+            );
+            assert!(
+                !log.contains(SOCKET_PAYLOAD),
+                "stderr 含 WebSocket 转发帧载荷"
+            );
+            assert!(
+                !log.contains("tokio_tungstenite::"),
+                "真实帧收发产生了 tokio-tungstenite 桥接日志"
+            );
+            return;
+        }
+
+        super::init_logging(tracing::Level::TRACE).unwrap();
+        tracing::trace!(CONTROL);
+
+        // 同步读取直接触发 tungstenite::protocol 中的 log::trace!。
+        let mut bytes = Vec::new();
+        Frame::message(PAYLOAD.as_bytes(), OpCode::Data(Data::Text), true)
+            .format(&mut bytes)
+            .unwrap();
+        let mut socket = WebSocket::from_raw_socket(Cursor::new(bytes), Role::Client, None);
+        assert_eq!(socket.read().unwrap(), Message::Text(PAYLOAD.into()));
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (sender, receiver) = tokio::io::duplex(4096);
+                let mut sender = WebSocketStream::from_raw_socket(sender, Role::Client, None).await;
+                let mut receiver =
+                    WebSocketStream::from_raw_socket(receiver, Role::Server, None).await;
+                sender
+                    .send(Message::Text(SOCKET_PAYLOAD.into()))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    receiver.next().await.unwrap().unwrap(),
+                    Message::Text(SOCKET_PAYLOAD.into())
+                );
+            });
     }
 }

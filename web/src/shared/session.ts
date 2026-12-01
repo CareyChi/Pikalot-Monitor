@@ -1,13 +1,14 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  ApiError,
   createHttpClient,
   isApiError,
   type HttpClient,
   type HttpClientOptions,
 } from './http'
 
-export type UserRole = 'admin' | 'member'
+export type UserRole = 'admin'
 
 export interface SessionUser {
   id: number
@@ -76,7 +77,6 @@ export const useSessionStore = defineStore('session', () => {
   const listeners = new Set<IdentityChangeListener>()
 
   const isAuthenticated = computed(() => user.value !== null)
-  const isAdmin = computed(() => user.value?.role === 'admin')
 
   function getCsrfToken(): string | null {
     return csrfToken
@@ -134,7 +134,15 @@ export const useSessionStore = defineStore('session', () => {
     return previous
   }
 
-  function applySessionResponse(data: SessionResponse, reason: 'init' | 'login'): SessionUser {
+  async function applySessionResponse(
+    data: SessionResponse,
+    reason: 'init' | 'login',
+  ): Promise<SessionUser | null> {
+    if (data.user?.role !== 'admin' || !(data.expires_at > Date.now())) {
+      await handleUnauthorized('public')
+      return null
+    }
+
     const previous = user.value
     unauthorizedCleared = false
     unauthorizedRedirectStarted = false
@@ -143,11 +151,7 @@ export const useSessionStore = defineStore('session', () => {
     csrfToken = data.csrf_token
     initialized.value = true
     startRefreshTimer()
-    if (
-      reason === 'login' ||
-      previous?.id !== data.user.id ||
-      previous?.role !== data.user.role
-    ) {
+    if (reason === 'login' || previous?.id !== data.user.id) {
       notifyIdentityChange(previous, data.user, reason)
     }
     return data.user
@@ -179,7 +183,7 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  /** 启动时读取当前会话（API10）；401 视为未登录游客 */
+  /** 启动时读取当前管理员会话（API10） */
   async function fetchSession(): Promise<SessionUser | null> {
     loading.value = true
     try {
@@ -187,7 +191,7 @@ export const useSessionStore = defineStore('session', () => {
       const data = await client.get<SessionResponse>('/api/v1/session', {
         onUnauthorized: false,
       })
-      return applySessionResponse(data, 'init')
+      return await applySessionResponse(data, 'init')
     } catch (error) {
       if (isApiError(error) && error.status === 401) {
         const previous = clearSessionState()
@@ -224,7 +228,11 @@ export const useSessionStore = defineStore('session', () => {
       const data = await client.post<SessionResponse>('/api/v1/session', credentials, {
         onUnauthorized: false,
       })
-      return applySessionResponse(data, 'login')
+      const admin = await applySessionResponse(data, 'login')
+      if (admin === null) {
+        throw new ApiError({ status: 401, code: 'LOGIN_FAILED', message: '登录失败' })
+      }
+      return admin
     } finally {
       loading.value = false
     }
@@ -291,7 +299,6 @@ export const useSessionStore = defineStore('session', () => {
     initialized,
     loading,
     isAuthenticated,
-    isAdmin,
     getCsrfToken,
     configure,
     onIdentityChange,

@@ -1,6 +1,7 @@
 use super::*;
 use pikalot_protocol::{
-    Metrics, ProbeTask, ProbeType, SwitchEndpoint, Uninstall, UpdateAgent, Welcome,
+    ConfigGet, ConfigSet, Metrics, OpenStream, ProbeTask, ProbeType, RunTask, StreamErrorCode,
+    StreamKind, SwitchEndpoint, TaskErrorCode, Uninstall, UpdateAgent, Welcome,
 };
 use std::{env, fs};
 use tokio::{
@@ -545,6 +546,7 @@ async fn sends_ping_and_disconnects_when_the_peer_is_silent() {
             local_protocol_version: 1,
             master_protocol_version: 1,
             sender: Arc::clone(&queue.sender),
+            settings: watch::Sender::new(config.node_config()),
         };
         let (event_sender, _events) = mpsc::unbounded_channel();
         let control = tokio::spawn(async move {
@@ -577,3 +579,535 @@ fn envelope_ignores_unknown_payloads_and_rejects_multiple_known_payloads() {
     assert!(decode(&[0xa2, 0x06, 0]).unwrap().is_none());
     assert!(decode(&[0x12, 0x02, 0x08, 0x01, 0x1a, 0x00]).is_err());
 }
+
+async fn get_config(peer: &mut Peer, request_id: u64) -> ConfigData {
+    send(peer, Payload::ConfigGet(ConfigGet { request_id })).await;
+    let Payload::ConfigData(result) = read(peer).await else {
+        panic!("预期 ConfigData");
+    };
+    assert_eq!(result.request_id, request_id);
+    result
+}
+
+async fn set_config(peer: &mut Peer, request_id: u64, config: NodeConfig) -> ConfigSetResult {
+    send(
+        peer,
+        Payload::ConfigSet(ConfigSet {
+            request_id,
+            config: Some(config),
+        }),
+    )
+    .await;
+    let Payload::ConfigSetResult(result) = read(peer).await else {
+        panic!("预期 ConfigSetResult");
+    };
+    assert_eq!(result.request_id, request_id);
+    result
+}
+
+#[tokio::test]
+async fn config_set_is_live_and_preserved_across_endpoint_switch() {
+    timeout(Duration::from_secs(15), async {
+        let (listener, config, dir) = setup().await;
+        let path = dir.path().join("agent.toml");
+        let source = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            format!("{source}channel = 'stable'\ninsecure_tls = false\nextra = '保留'\n"),
+        )
+        .unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let agent = tokio::spawn(run(config, Handler(events_tx)));
+        let (mut peer, initial_hello, session) = accept_control(&listener, &mut events).await;
+        assert!(initial_hello.force_update_disabled && initial_hello.remote_uninstall_disabled);
+        let initial = get_config(&mut peer, 1).await;
+        assert!(initial.error.is_none() && initial.error_code.is_none());
+        let mut next = initial.config.unwrap();
+        assert_eq!(next.report_interval_secs, 3);
+        let mut settings = session.subscribe_config();
+
+        request_switch(&mut peer, &target, 1).await;
+        let mut probe = accept(&target).await;
+        let registration = hello(&mut probe).await;
+        assert!(registration.probe);
+
+        next.report_interval_secs = 1;
+        next.ip_report_period_secs = 30;
+        next.disk_allowlist = vec!["/fixture".into()];
+        next.nic_allowlist = [("fixture0".into(), true), ("fixture1".into(), false)].into();
+        next.disable_auto_update = true;
+        next.disable_command_execute = true;
+        next.disable_nat = true;
+        next.disable_probe = true;
+        next.disable_force_update = false;
+        next.disable_remote_uninstall = false;
+        next.temperature = true;
+        next.skip_connection_count = true;
+        next.skip_process_count = true;
+        next.debug = true;
+        let result = set_config(&mut peer, 2, next.clone()).await;
+        assert!(result.success && result.error.is_empty(), "{result:?}");
+        assert!(settings.has_changed().unwrap());
+        assert_eq!(*settings.borrow_and_update(), next);
+        assert_eq!(get_config(&mut peer, 3).await.config, Some(next.clone()));
+
+        let before = fs::read_to_string(&path).unwrap();
+        let mut invalid = next.clone();
+        invalid.ip_report_period_secs = 29;
+        invalid.disable_command_execute = false;
+        let result = set_config(&mut peer, 4, invalid).await;
+        assert!(!result.success && !result.error.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert!(!settings.has_changed().unwrap());
+
+        send(
+            &mut peer,
+            Payload::RunTask(RunTask {
+                run_id: 5,
+                command: "fixture".into(),
+            }),
+        )
+        .await;
+        let Payload::TaskResult(result) = read(&mut peer).await else {
+            panic!("预期 TaskResult");
+        };
+        assert_eq!(result.run_id, 5);
+        assert_eq!(
+            result.error_code,
+            Some(TaskErrorCode::TaskErrorDisabled as i32)
+        );
+        for kind in [StreamKind::Terminal, StreamKind::File, StreamKind::Nat] {
+            send(
+                &mut peer,
+                Payload::OpenStream(OpenStream {
+                    token: "fixture".into(),
+                    kind: kind as i32,
+                    cols: (kind == StreamKind::Terminal).then_some(80),
+                    rows: (kind == StreamKind::Terminal).then_some(24),
+                    local_address: (kind == StreamKind::Nat).then(|| "example.com:80".into()),
+                }),
+            )
+            .await;
+            let Payload::StreamError(result) = read(&mut peer).await else {
+                panic!("预期 StreamError");
+            };
+            assert_eq!(result.code, StreamErrorCode::StreamErrorDisabled as i32);
+        }
+        send(
+            &mut peer,
+            Payload::ProbeTask(ProbeTask {
+                task_id: 6,
+                service_id: 7,
+                r#type: ProbeType::Tcp as i32,
+                target: "example.com:80".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        let Payload::ProbeResult(result) = read(&mut peer).await else {
+            panic!("预期 ProbeResult");
+        };
+        assert_eq!(result.task_id, 6);
+        assert!(!result.success && result.error == "已禁用");
+
+        send(
+            &mut probe,
+            Payload::Welcome(Welcome {
+                protocol_version: registration.protocol_version,
+            }),
+        )
+        .await;
+        assert!(endpoint_result(&mut peer).await.success);
+        let (mut peer, reconnected, reconnected_session) =
+            accept_control(&target, &mut events).await;
+        assert!(!reconnected.force_update_disabled && !reconnected.remote_uninstall_disabled);
+        next.report_interval_secs = 2;
+        next.disable_force_update = true;
+        next.disable_remote_uninstall = true;
+        assert!(set_config(&mut peer, 8, next.clone()).await.success);
+        assert_eq!(session.node_config(), next);
+        let mut lifecycle_handler = crate::Agent::default();
+        assert!(lifecycle_handler.message(
+            &reconnected_session,
+            Payload::UpdateAgent(UpdateAgent {
+                version: "9.9.9".into(),
+            }),
+        ));
+        let Payload::UpdateResult(result) = read(&mut peer).await else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(
+            result.status,
+            pikalot_protocol::UpdateStatus::Disabled as i32
+        );
+        assert!(lifecycle_handler.message(
+            &reconnected_session,
+            Payload::Uninstall(Uninstall { request_id: 9 }),
+        ));
+        let Payload::UninstallResult(result) = read(&mut peer).await else {
+            panic!("预期 UninstallResult");
+        };
+        assert_eq!(result.status, UninstallStatus::Disabled as i32);
+
+        let document: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            document["server"].as_str().unwrap(),
+            target.local_addr().unwrap().to_string()
+        );
+        assert_eq!(document["tls"].as_bool(), Some(false));
+        assert_eq!(document["uuid"].as_str(), Some(UUID));
+        assert_eq!(document["secret"].as_str(), Some("fixture-secret"));
+        assert_eq!(document["channel"].as_str(), Some("stable"));
+        assert_eq!(document["insecure_tls"].as_bool(), Some(false));
+        assert_eq!(document["extra"].as_str(), Some("保留"));
+        assert_eq!(document["report_interval_secs"].as_integer(), Some(2));
+        assert_eq!(document["disk_allowlist"][0].as_str(), Some("/fixture"));
+        assert_eq!(document["nic_allowlist"]["fixture1"].as_bool(), Some(false));
+        agent.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn config_errors_keep_live_settings() {
+    timeout(Duration::from_secs(10), async {
+        let (listener, config, dir) = setup().await;
+        let path = dir.path().join("agent.toml");
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let agent = tokio::spawn(run(config, Handler(events_tx)));
+        let (mut peer, _, session) = accept_control(&listener, &mut events).await;
+        let initial = session.node_config();
+        let mut next = initial.clone();
+        next.report_interval_secs = 1;
+        next.debug = true;
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+            let before = fs::read_to_string(&path).unwrap();
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&path)
+                .unwrap();
+            let result = set_config(&mut peer, 1, next.clone()).await;
+            assert!(!result.success && !result.error.is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            assert_eq!(session.node_config(), initial);
+            drop(lock);
+        }
+
+        fs::remove_file(&path).unwrap();
+        let original_error = fs::read_to_string(&path).unwrap_err().to_string();
+        let failed = get_config(&mut peer, 2).await;
+        assert_eq!(
+            failed.error_code,
+            Some(ConfigErrorCode::ConfigErrorFailed as i32)
+        );
+        assert_eq!(failed.error.as_deref(), Some(original_error.as_str()));
+        assert!(failed.config.is_none());
+        let failed = set_config(&mut peer, 3, next).await;
+        assert!(!failed.success);
+        assert_eq!(failed.error, original_error);
+        assert_eq!(session.node_config(), initial);
+        assert!(!path.exists());
+        agent.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn live_metrics_use_the_new_period_and_allowlists() {
+    timeout(Duration::from_secs(15), async {
+        let (listener, mut config, _dir) = setup().await;
+        config.report_interval_secs = 4;
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let agent = tokio::spawn(run(config, Handler(events_tx)));
+        let (mut peer, _, session) = accept_control(&listener, &mut events).await;
+        let (_temperature, samples) = watch::channel(Some(42.0));
+        let reporting = tokio::spawn(crate::reporting::report_metrics(session.clone(), samples));
+        assert!(matches!(read(&mut peer).await, Payload::HostInfo(_)));
+
+        let mut next = session.node_config();
+        next.report_interval_secs = 1;
+        next.disk_allowlist = vec!["/missing-fixture-mount".into()];
+        next.nic_allowlist = [("missing-fixture-interface".into(), true)].into();
+        next.skip_connection_count = true;
+        next.skip_process_count = true;
+        send(
+            &mut peer,
+            Payload::ConfigSet(ConfigSet {
+                request_id: 1,
+                config: Some(next),
+            }),
+        )
+        .await;
+        timeout(Duration::from_secs(3), async {
+            let (mut saved, mut sampled) = (false, false);
+            while !saved || !sampled {
+                match read(&mut peer).await {
+                    Payload::ConfigSetResult(result) => {
+                        assert!(result.success, "{}", result.error);
+                        saved = true;
+                    }
+                    Payload::HostInfo(host) => assert_eq!(host.disk_total, 0),
+                    Payload::Metrics(metrics) => {
+                        assert_eq!(metrics.disk_used, 0);
+                        assert_eq!(metrics.net_up_total, 0);
+                        assert_eq!(metrics.net_down_total, 0);
+                        assert_eq!(metrics.net_up_speed, 0.0);
+                        assert_eq!(metrics.net_down_speed, 0.0);
+                        assert!(metrics.process_count.is_none());
+                        assert!(metrics.tcp_count.is_none() && metrics.udp_count.is_none());
+                        assert!(metrics.temperature.is_none());
+                        sampled = true;
+                    }
+                    other => panic!("非预期指标上报消息：{other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        reporting.abort();
+        agent.abort();
+    })
+    .await
+    .unwrap();
+}
+
+async fn open_file_stream(control: &mut Peer, token: &str) {
+    send(
+        control,
+        Payload::OpenStream(OpenStream {
+            token: token.into(),
+            kind: StreamKind::File as i32,
+            ..Default::default()
+        }),
+    )
+    .await;
+}
+
+async fn send_file_request(peer: &mut Peer, op: &str, path: &std::path::Path, size: Option<u64>) {
+    let path = path.to_str().unwrap().replace('\\', "\\\\");
+    let size = size.map_or_else(String::new, |size| format!(r#","size":{size}"#));
+    peer.send(Message::Text(
+        format!(r#"{{"op":"{op}","path":"{path}"{size}}}"#).into(),
+    ))
+    .await
+    .unwrap();
+}
+
+async fn file_text(peer: &mut Peer) -> String {
+    let Message::Text(text) = peer.next().await.unwrap().unwrap() else {
+        panic!("预期文件协议文本帧");
+    };
+    text.to_string()
+}
+
+async fn file_chunk(peer: &mut Peer, bytes: Vec<u8>) {
+    peer.send(Message::Binary(bytes.into())).await.unwrap();
+}
+
+#[tokio::test]
+async fn file_stream_rejects_disabled_and_reports_handshake_failure() {
+    timeout(Duration::from_secs(5), async {
+        let (listener, mut config, _dir) = setup().await;
+        config.disable_command_execute = true;
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (stop, shutdown) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(tx), shutdown));
+        let (mut control, _, session) = accept_control(&listener, &mut events).await;
+        open_file_stream(&mut control, "disabled_token").await;
+        let Payload::StreamError(error) = read(&mut control).await else {
+            panic!("预期 StreamError");
+        };
+        assert_eq!(error.token, "disabled_token");
+        assert_eq!(error.code, StreamErrorCode::StreamErrorDisabled as i32);
+        assert!(timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err());
+
+        let mut config = session.node_config();
+        config.disable_command_execute = false;
+        assert!(set_config(&mut control, 1, config).await.success);
+        open_file_stream(&mut control, "failed-token").await;
+        drop(listener.accept().await.unwrap());
+        let Payload::StreamError(error) = read(&mut control).await else {
+            panic!("预期 StreamError");
+        };
+        assert_eq!(error.token, "failed-token");
+        assert_eq!(error.code, StreamErrorCode::StreamErrorFailed as i32);
+        assert!(!error.detail.is_empty());
+
+        stop.send(true).unwrap();
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::result_large_err)] // 握手回调的错误类型由 tungstenite 定义。
+async fn file_stream_lists_and_downloads_in_order() {
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::handshake::server::{Request, Response},
+    };
+
+    timeout(Duration::from_secs(10), async {
+        let (listener, config, dir) = setup().await;
+        let subdir = dir.path().join("directory");
+        let file = dir.path().join("示例.bin");
+        let mut expected = vec![0x4d; 1024 * 1024];
+        expected.extend_from_slice("尾部".as_bytes());
+        fs::create_dir(&subdir).unwrap();
+        fs::write(&file, &expected).unwrap();
+        #[cfg(windows)]
+        let links = [
+            std::os::windows::fs::symlink_dir(&subdir, dir.path().join("dir-link")).is_ok(),
+            std::os::windows::fs::symlink_file(&file, dir.path().join("file-link")).is_ok(),
+            std::os::windows::fs::symlink_file(
+                dir.path().join("missing"),
+                dir.path().join("dangling"),
+            )
+            .is_ok(),
+        ];
+        #[cfg(unix)]
+        let links = [
+            std::os::unix::fs::symlink(&subdir, dir.path().join("dir-link")).is_ok(),
+            std::os::unix::fs::symlink(&file, dir.path().join("file-link")).is_ok(),
+            std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("dangling"))
+                .is_ok(),
+        ];
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (stop, shutdown) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(tx), shutdown));
+        let (mut control, _, _) = accept_control(&listener, &mut events).await;
+        open_file_stream(&mut control, "file-token_1").await;
+        let mut peer = accept_hdr_async(
+            listener.accept().await.unwrap().0,
+            |request: &Request, response: Response| {
+                assert_eq!(request.method(), "GET");
+                assert_eq!(request.uri().path(), "/agent/v1/stream/file-token_1");
+                Ok(response)
+            },
+        )
+        .await
+        .unwrap();
+
+        send_file_request(&mut peer, "list", dir.path(), None).await;
+        let list = file_text(&mut peer).await;
+        let path = dir.path().to_str().unwrap().replace('\\', "\\\\");
+        assert!(list.starts_with(&format!(r#"{{"type":"list","path":"{path}","entries":["#)));
+        assert!(list.contains(r#"{"name":"directory","type":"dir"}"#));
+        assert!(list.contains(r#"{"name":"示例.bin","type":"file"}"#));
+        for (exists, entry) in links.into_iter().zip([
+            r#"{"name":"dir-link","type":"dir"}"#,
+            r#"{"name":"file-link","type":"file"}"#,
+            r#"{"name":"dangling","type":"file"}"#,
+        ]) {
+            if exists {
+                assert!(list.contains(entry), "{list}");
+            }
+        }
+
+        send_file_request(&mut peer, "download", &file, None).await;
+        assert_eq!(
+            file_text(&mut peer).await,
+            format!(r#"{{"type":"download_begin","size":{}}}"#, expected.len())
+        );
+        for chunk in expected.chunks(1024 * 1024) {
+            let Message::Binary(bytes) = peer.next().await.unwrap().unwrap() else {
+                panic!("预期下载二进制帧");
+            };
+            assert_eq!(bytes.as_ref(), chunk);
+        }
+        assert_eq!(file_text(&mut peer).await, r#"{"type":"done"}"#);
+
+        send_file_request(&mut peer, "download", &dir.path().join("missing"), None).await;
+        assert!(file_text(&mut peer)
+            .await
+            .starts_with(r#"{"type":"error","detail":"#));
+
+        stop.send(true).unwrap();
+        agent.await.unwrap();
+        assert!(matches!(
+            peer.next().await,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn file_stream_uploads_and_recovers_after_failure() {
+    timeout(Duration::from_secs(10), async {
+        let (listener, config, dir) = setup().await;
+        let file = dir.path().join("upload.bin");
+        fs::write(&file, "旧文件内容").unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (stop, shutdown) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(tx), shutdown));
+        let (mut control, _, session) = accept_control(&listener, &mut events).await;
+        open_file_stream(&mut control, "upload-token").await;
+        let mut peer = accept(&listener).await;
+
+        send_file_request(&mut peer, "upload", &file, Some(4)).await;
+        file_chunk(&mut peer, vec![1, 2]).await;
+        file_chunk(&mut peer, vec![3, 4]).await;
+        assert_eq!(file_text(&mut peer).await, r#"{"type":"done"}"#);
+        assert_eq!(fs::read(&file).unwrap(), [1, 2, 3, 4]);
+
+        send_file_request(&mut peer, "upload", &file, Some(1)).await;
+        file_chunk(&mut peer, vec![5, 6]).await;
+        assert!(file_text(&mut peer).await.contains("上传数据超过声明大小"));
+        file_chunk(&mut peer, vec![7]).await;
+
+        send_file_request(&mut peer, "upload", dir.path(), Some(1)).await;
+        assert!(file_text(&mut peer)
+            .await
+            .starts_with(r#"{"type":"error","detail":"#));
+        file_chunk(&mut peer, vec![8]).await;
+
+        send_file_request(&mut peer, "upload", &file, Some(1)).await;
+        send_file_request(&mut peer, "list", dir.path(), None).await;
+        assert!(file_text(&mut peer).await.contains("上传期间收到文本帧"));
+        file_chunk(&mut peer, vec![9]).await;
+
+        send_file_request(&mut peer, "upload", &file, Some(0)).await;
+        assert_eq!(file_text(&mut peer).await, r#"{"type":"done"}"#);
+        assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+
+        session
+            .send(Payload::UninstallResult(
+                pikalot_protocol::UninstallResult {
+                    request_id: 1,
+                    status: UninstallStatus::Accepted as i32,
+                    error: String::new(),
+                },
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read(&mut control).await,
+            Payload::UninstallResult(_)
+        ));
+        assert!(matches!(
+            peer.next().await,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+        stop.send(true).unwrap();
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[path = "terminal/tests.rs"]
+mod terminal;

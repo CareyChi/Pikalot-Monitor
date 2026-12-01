@@ -66,6 +66,13 @@ pub struct Database {
 }
 
 impl Database {
+    pub fn data_dir(&self) -> &Path {
+        self.path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+
     /// 在服务装配时为主库创建一个写线程，业务模块共享此实例。
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut connection = open_writable(&path)?;

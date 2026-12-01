@@ -1,5 +1,5 @@
 use super::{Database, Result};
-use rusqlite::{params, ErrorCode, Transaction};
+use rusqlite::{params, ErrorCode, OptionalExtension, Transaction};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -8,11 +8,31 @@ use std::sync::{
 const DAY_MS: i64 = 86_400_000;
 const BATCH_SIZE: u16 = 5_000;
 
+const PROBE_BEFORE: &str = "DELETE FROM probe_records WHERE (node_id, ts, service_id) IN (
+    SELECT node_id, ts, service_id FROM probe_records WHERE node_id = ?1 AND ts < ?2
+    ORDER BY ts, service_id LIMIT ?3
+)";
+const PROBE_NODE: &str = "DELETE FROM probe_records WHERE (node_id, ts, service_id) IN (
+    SELECT node_id, ts, service_id FROM probe_records WHERE node_id = ?1
+    ORDER BY ts, service_id LIMIT ?2
+)";
+const PROBE_SERVICE: &str = "DELETE FROM probe_records WHERE (node_id, ts, service_id) IN (
+    SELECT node_id, ts, service_id FROM probe_records INDEXED BY idx_probe_service
+    WHERE service_id = ?1 ORDER BY node_id, ts LIMIT ?2
+)";
+const NEXT_PROBE_NODE: &str =
+    "SELECT node_id FROM probe_records WHERE node_id > ?1 ORDER BY node_id LIMIT 1";
+const NEXT_PROBE_SERVICE: &str = "SELECT service_id FROM probe_records INDEXED BY idx_probe_service
+    WHERE service_id > ?1 ORDER BY service_id LIMIT 1";
+
 #[derive(Clone, Copy)]
 enum Expired {
     Sessions(i64),
     WafRecords(i64),
     TransferRecords { node_id: i64, before: i64 },
+    ProbeBefore { node_id: i64, before: i64 },
+    ProbeNode(i64),
+    ProbeService(i64),
 }
 
 impl Expired {
@@ -38,6 +58,15 @@ impl Expired {
                 )",
                 params![node_id, before, BATCH_SIZE],
             ),
+            Self::ProbeBefore { node_id, before } => {
+                transaction.execute(PROBE_BEFORE, params![node_id, before, BATCH_SIZE])
+            }
+            Self::ProbeNode(node_id) => {
+                transaction.execute(PROBE_NODE, params![node_id, BATCH_SIZE])
+            }
+            Self::ProbeService(service_id) => {
+                transaction.execute(PROBE_SERVICE, params![service_id, BATCH_SIZE])
+            }
         }
     }
 }
@@ -45,7 +74,9 @@ impl Expired {
 impl Database {
     /// 供主控启动时与本机时间 03:30 的后台任务调用。时钟返回 UTC 毫秒。
     pub async fn cleanup_p1(&self, now_ms: impl FnOnce() -> i64) -> Result<()> {
-        self.cleanup_p1_until(now_ms, || false).await
+        let now = now_ms();
+        self.cleanup_p1_until(|| now, || false).await?;
+        self.cleanup_probes_until(now, || false).await
     }
 
     /// 定时清理收到停机信号后，在当前批次提交后停止。
@@ -54,8 +85,6 @@ impl Database {
         now_ms: impl FnOnce() -> i64,
         stopped: impl Fn() -> bool + Clone + Send + Sync + 'static,
     ) -> Result<()> {
-        use rusqlite::OptionalExtension;
-
         let now = now_ms();
         self.delete_expired(Expired::Sessions(now), &stopped)
             .await?;
@@ -80,6 +109,59 @@ impl Database {
             self.delete_expired(Expired::TransferRecords { node_id, before }, &stopped)
                 .await?;
             last_id = node_id;
+        }
+        Ok(())
+    }
+
+    /// 启动时和每日维护时，通过索引逐个定位有记录的节点和服务。
+    pub async fn cleanup_probes_until(
+        &self,
+        now_ms: i64,
+        stopped: impl Fn() -> bool + Clone + Send + Sync + 'static,
+    ) -> Result<()> {
+        // 节点与服务 ID 不复用。删除中断时，剩余记录仍可在下次维护时找到。
+        for (by_node, next_sql, exists_sql) in [
+            (
+                true,
+                NEXT_PROBE_NODE,
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?1)",
+            ),
+            (
+                false,
+                NEXT_PROBE_SERVICE,
+                "SELECT EXISTS(SELECT 1 FROM services WHERE id = ?1)",
+            ),
+        ] {
+            let mut last_id = 0;
+            while !stopped() {
+                let next = self
+                    .read(move |connection| {
+                        let id = connection
+                            .query_row(next_sql, [last_id], |row| row.get(0))
+                            .optional()?;
+                        if let Some(id) = id {
+                            let exists: bool =
+                                connection.query_row(exists_sql, [id], |row| row.get(0))?;
+                            return Ok(Some((id, exists)));
+                        }
+                        Ok(None)
+                    })
+                    .await?;
+                let Some((id, exists)) = next else { break };
+                let expired = match (by_node, exists) {
+                    (true, true) => Some(Expired::ProbeBefore {
+                        node_id: id,
+                        before: now_ms - 30 * DAY_MS,
+                    }),
+                    (true, false) => Some(Expired::ProbeNode(id)),
+                    (false, false) => Some(Expired::ProbeService(id)),
+                    (false, true) => None,
+                };
+                if let Some(expired) = expired {
+                    self.delete_expired(expired, &stopped).await?;
+                }
+                last_id = id;
+            }
         }
         Ok(())
     }
@@ -148,6 +230,296 @@ mod tests {
         MAIN_DB_FILENAME,
     };
     use std::{future::Future, task::Context, time::Duration};
+
+    fn probe_plan(
+        connection: &rusqlite::Connection,
+        sql: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Vec<String> {
+        connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(args, |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn probe_cleanup_resumes_after_reopen_and_preserves_live_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(MAIN_DB_FILENAME);
+        let connection = migrated_database(&path);
+        connection
+            .execute_batch(&format!("{TEST_USER}; {TEST_NODE};"))
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO nodes(uuid, owner_id, name) VALUES ('fixture-2', 1, 'fixture');
+             INSERT INTO services(owner_id, name, target, server_ids, created_at, updated_at)
+             VALUES (1, 'keep', 'example.com', '[1,2]', 0, 0),
+                    (1, 'delete', 'example.com', '[]', 0, 0);",
+            )
+            .unwrap();
+        let cutoff = 70 * DAY_MS;
+        connection
+            .execute(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ?1)
+             INSERT INTO probe_records
+             SELECT 1, ?2-n, 1, 1.0 FROM seq UNION ALL
+             SELECT 1, ?2+n, 2, 1.0 FROM seq UNION ALL
+             SELECT 2, ?2+n, 1, 1.0 FROM seq UNION ALL
+             SELECT 1, ?2, 1, 1.0 UNION ALL SELECT 1, ?2+1, 1, 1.0",
+                params![BATCH_SIZE + 2, cutoff],
+            )
+            .unwrap();
+        connection
+            .execute_batch("DELETE FROM services WHERE id = 2; DELETE FROM nodes WHERE id = 2;")
+            .unwrap();
+        drop(connection);
+
+        let database = Database::open(path.clone()).unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = stopped.clone();
+        database
+            .call_writer(move |connection| {
+                let mut batches = 0;
+                connection.commit_hook(Some(move || {
+                    batches += 1;
+                    // 超期记录和已删除节点各两批，随后提交服务清空的第一批。
+                    if batches == 5 {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    false
+                }))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        database
+            .cleanup_probes_until(cutoff + 30 * DAY_MS, move || {
+                stopped.load(Ordering::Relaxed)
+            })
+            .await
+            .unwrap();
+        let count = database
+            .read(|connection| {
+                Ok(connection.query_row(
+                    "SELECT count(*) FROM probe_records WHERE service_id = 2",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+        database.close().await.unwrap();
+
+        let database = Database::open(path.clone()).unwrap();
+        database
+            .cleanup_probes_until(cutoff + 30 * DAY_MS, || false)
+            .await
+            .unwrap();
+        database.close().await.unwrap();
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let mut query = connection
+            .prepare("SELECT node_id, ts, service_id FROM probe_records ORDER BY ts")
+            .unwrap();
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rows, [(1, cutoff, 1), (1, cutoff + 1, 1)]);
+        let coverage: String = connection
+            .query_row("SELECT server_ids FROM services WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(coverage, "[1,2]");
+    }
+
+    #[test]
+    fn probe_cleanup_uses_indexed_searches() {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = migrated_database(&directory.path().join(MAIN_DB_FILENAME));
+        for (sql, args) in [
+            (
+                PROBE_BEFORE,
+                &[&1 as &dyn rusqlite::ToSql, &0, &BATCH_SIZE][..],
+            ),
+            (PROBE_NODE, &[&1 as &dyn rusqlite::ToSql, &BATCH_SIZE][..]),
+            (
+                PROBE_SERVICE,
+                &[&1 as &dyn rusqlite::ToSql, &BATCH_SIZE][..],
+            ),
+            (NEXT_PROBE_NODE, &[&0 as &dyn rusqlite::ToSql][..]),
+            (NEXT_PROBE_SERVICE, &[&0 as &dyn rusqlite::ToSql][..]),
+        ] {
+            let plan = probe_plan(&connection, sql, args);
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("SEARCH probe_records")),
+                "{plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|step| step.contains("SCAN probe_records")),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "M03 参考规模取证"]
+    async fn measure_probe_reference_scale() {
+        use std::time::Instant;
+
+        const REFERENCE_ROWS: i64 = 25 * 20 * 30 * 24 * 60;
+        const MINUTE_MS: i64 = 60_000;
+        const START_MS: i64 = 1_800_000_000_000;
+        let rows = std::env::var("PIKALOT_PROBE_MEASURE_ROWS")
+            .map_or(REFERENCE_ROWS, |value| value.parse::<i64>().unwrap());
+        assert!((1..=REFERENCE_ROWS).contains(&rows));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(MAIN_DB_FILENAME);
+        let mut connection = migrated_database(&path);
+        connection.execute(TEST_USER, []).unwrap();
+        connection.execute_batch(
+            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<25)
+             INSERT INTO nodes(id, uuid, owner_id, name) SELECT n, printf('fixture-%d', n), 1, 'fixture' FROM seq;
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<20)
+             INSERT INTO services(id, owner_id, name, target, hidden_for_guest, created_at, updated_at)
+             SELECT n, 1, 'fixture', 'example.com', n%2, 0, 0 FROM seq;"
+        ).unwrap();
+        let started = Instant::now();
+        for offset in (0..rows).step_by(50_000) {
+            connection.execute(
+                "WITH RECURSIVE seq(n) AS (SELECT ?1 UNION ALL SELECT n+1 FROM seq WHERE n+1<?2)
+                 INSERT INTO probe_records
+                 SELECT n/20%25+1, ?3+n/500*60000, n%20+1, (n%2500)/10.0 FROM seq",
+                params![offset, (offset+50_000).min(rows), START_MS],
+            ).unwrap();
+        }
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        println!(
+            "write rows={rows} bytes={bytes} elapsed={:?}",
+            started.elapsed()
+        );
+
+        let end = START_MS + ((rows - 1) / 500 + 1) * MINUTE_MS;
+        let history = "SELECT p.ts, p.service_id, p.latency_ms FROM probe_records p
+            JOIN services s ON s.id = p.service_id
+            WHERE p.node_id = ?1 AND p.ts >= ?2 AND p.ts < ?3
+            AND (?4 OR NOT s.hidden_for_guest) ORDER BY p.ts, p.service_id";
+        for (api, days, include_hidden) in [
+            ("API03", 1, false),
+            ("API21", 1, true),
+            ("API21", 7, true),
+            ("API21", 30, true),
+        ] {
+            let args: &[&dyn rusqlite::ToSql] =
+                &[&1, &(end - days * DAY_MS), &end, &include_hidden];
+            let plan = probe_plan(&connection, history, args);
+            let started = Instant::now();
+            let mut statement = connection.prepare(history).unwrap();
+            let mut results = statement.query(args).unwrap();
+            let mut count = 0;
+            while let Some(row) = results.next().unwrap() {
+                std::hint::black_box((
+                    row.get::<_, i64>(0).unwrap(),
+                    row.get::<_, i64>(1).unwrap(),
+                    row.get::<_, f64>(2).unwrap(),
+                ));
+                count += 1;
+            }
+            println!(
+                "{api} {days}d plan={plan:?} rows={count} elapsed={:?}",
+                started.elapsed()
+            );
+        }
+
+        for (label, sql, args) in [
+            (
+                "next node",
+                NEXT_PROBE_NODE,
+                &[&0 as &dyn rusqlite::ToSql][..],
+            ),
+            (
+                "next service",
+                NEXT_PROBE_SERVICE,
+                &[&0 as &dyn rusqlite::ToSql][..],
+            ),
+            (
+                "retention",
+                PROBE_BEFORE,
+                &[
+                    &1 as &dyn rusqlite::ToSql,
+                    &(START_MS + DAY_MS),
+                    &BATCH_SIZE,
+                ][..],
+            ),
+            (
+                "deleted node",
+                PROBE_NODE,
+                &[&2 as &dyn rusqlite::ToSql, &BATCH_SIZE][..],
+            ),
+            (
+                "deleted service",
+                PROBE_SERVICE,
+                &[&1 as &dyn rusqlite::ToSql, &BATCH_SIZE][..],
+            ),
+        ] {
+            let plan = probe_plan(&connection, sql, args);
+            let started = Instant::now();
+            let count = if sql.starts_with("DELETE") {
+                let transaction = connection.transaction().unwrap();
+                let count = transaction.execute(sql, args).unwrap();
+                transaction.commit().unwrap();
+                count
+            } else {
+                usize::from(
+                    connection
+                        .query_row(sql, args, |row| row.get::<_, i64>(0))
+                        .optional()
+                        .unwrap()
+                        .is_some(),
+                )
+            };
+            println!(
+                "{label} plan={plan:?} rows={count} elapsed={:?}",
+                started.elapsed()
+            );
+        }
+        connection
+            .execute_batch("DELETE FROM nodes WHERE id = 2; DELETE FROM services WHERE id = 1;")
+            .unwrap();
+        drop(connection);
+        let started = Instant::now();
+        let database = Database::open(path.clone()).unwrap();
+        database
+            .cleanup_probes_until(end + DAY_MS, || false)
+            .await
+            .unwrap();
+        database.close().await.unwrap();
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let bytes = std::fs::metadata(path).unwrap().len();
+        println!(
+            "after cleanup bytes={bytes} elapsed={:?}",
+            started.elapsed()
+        );
+    }
 
     #[tokio::test]
     async fn cleanup_commits_current_batch_and_stops_after_cancellation() {

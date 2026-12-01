@@ -864,7 +864,7 @@ function Select-AgentReleaseFromList {
             if ($rel.draft -eq $true) { continue }
             if ($rel.prerelease -eq $true) { continue }
             $tag = [string]$rel.tag_name
-            if ($tag -match '^agent-v(\d+)\.(\d+)\.(\d+)$') {
+            if ($tag -cmatch '^agent-v(\d+)\.(\d+)\.(\d+)$') {
                 $ver = New-Object System.Version([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
                 if ($null -eq $bestVer -or $ver.CompareTo($bestVer) -gt 0) {
                     $bestVer = $ver
@@ -883,24 +883,21 @@ function Select-AgentReleaseFromList {
     }
     else {
         $best = $null
+        $bestVer = $null
         $bestTime = [DateTimeOffset]::MinValue
         foreach ($rel in $Releases) {
             if ($null -eq $rel) { continue }
             if ($rel.draft -eq $true) { continue }
             if ($rel.prerelease -ne $true) { continue }
             $tag = [string]$rel.tag_name
-            if ($tag -match '^agent-v\d+\.\d+\.\d+(\+[0-9a-fA-F]+)?$') {
-                $timeStr = if (-not [string]::IsNullOrWhiteSpace([string]$rel.published_at)) {
-                    [string]$rel.published_at
-                }
-                else {
-                    [string]$rel.created_at
-                }
+            if ($tag -cmatch '^agent-v(\d+\.\d+\.\d+)\+[0-9a-fA-F]+$') {
+                $ver = [version]$Matches[1]
                 $parsedTime = [DateTimeOffset]::MinValue
-                if (-not [DateTimeOffset]::TryParse($timeStr, [ref]$parsedTime)) {
+                if (-not [DateTimeOffset]::TryParse([string]$rel.published_at, [ref]$parsedTime)) {
                     continue
                 }
-                if ($null -eq $best -or $parsedTime -gt $bestTime) {
+                if ($null -eq $best -or $ver -gt $bestVer -or ($ver -eq $bestVer -and $parsedTime -gt $bestTime)) {
+                    $bestVer = $ver
                     $bestTime = $parsedTime
                     $best = $rel
                 }
@@ -931,7 +928,8 @@ function Get-ReleaseDownloadUrl {
 function Resolve-TargetAgentVersion {
     param(
         [string]$RequestedVersion,
-        [string]$Channel = 'stable'
+        [string]$Channel = 'stable',
+        [string]$CurrentVersion
     )
     if (-not [string]::IsNullOrWhiteSpace($RequestedVersion)) {
         return $RequestedVersion.Trim()
@@ -943,11 +941,29 @@ function Resolve-TargetAgentVersion {
         'Accept'     = 'application/vnd.github+json'
     }
     $url = "$($script:RepoApiBase)/releases?per_page=100"
-    $resp = Invoke-RestMethod -Uri $url -Headers $headers -Method Get
-    $releases = if ($null -eq $resp) { @() } elseif ($resp -is [System.Array]) { $resp } else { @($resp) }
+    $releases = New-Object System.Collections.Generic.List[object]
+    $page = 1
+    do {
+        $pageUrl = if ($page -eq 1) { $url } else { "$url&page=$page" }
+        $response = Invoke-RestMethod -Uri $pageUrl -Headers $headers -Method Get
+        $entries = @($response)
+        foreach ($entry in $entries) {
+            $releases.Add($entry)
+        }
+        $page++
+    } while ($entries.Count -ge 100)
     $selected = Select-AgentReleaseFromList -Releases $releases -Channel $Channel
     if ($null -eq $selected) {
+        if ($CurrentVersion) { return $null }
         throw "未在渠道 $Channel 中找到可用的节点端发布版本。"
+    }
+    if ($CurrentVersion) {
+        $currentBase = [version]($CurrentVersion.Split('+')[0])
+        $targetBase = [version]($selected.Version.Split('+')[0])
+        if ($targetBase -lt $currentBase -or
+            ($targetBase -eq $currentBase -and ($CurrentVersion -notlike '*+*' -or $CurrentVersion -ceq $selected.Version))) {
+            return $null
+        }
     }
     return $selected.Version
 }
@@ -1783,6 +1799,19 @@ function Invoke-AgentInstall {
     }
 }
 
+function Save-AgentUpgradeChannel {
+    param(
+        [string]$Path,
+        [System.Collections.IDictionary]$Config,
+        [string]$Channel
+    )
+    if ($Config['channel'] -ne $Channel) {
+        $Config['channel'] = $Channel
+        Write-Utf8NoBomFile -Path $Path -Content (ConvertTo-AgentToml -Config $Config)
+        Set-RestrictedAcl -Path $Path
+    }
+}
+
 function Invoke-AgentUpgrade {
     param([System.Collections.IDictionary]$Options)
     $paths = Get-PikalotPaths
@@ -1810,13 +1839,37 @@ function Invoke-AgentUpgrade {
         }
     }
 
+    $requestedVersion = [string]$Options['Version']
+    $currentVersion = ''
+    if ([string]::IsNullOrWhiteSpace($requestedVersion)) {
+        $currentVersion = Get-AgentBinaryVersion -ExePath $paths.ExePath
+        if ($currentVersion -notmatch '^\d+\.\d+\.\d+(\+[0-9a-fA-F]+)?$') {
+            Write-PikalotError '无法读取已安装版本。'
+            return $script:ExitFailed
+        }
+    }
     $targetVersion = ''
     try {
-        $targetVersion = Resolve-TargetAgentVersion -RequestedVersion ([string]$Options['Version']) -Channel $channel
+        $targetVersion = Resolve-TargetAgentVersion -RequestedVersion $requestedVersion -Channel $channel -CurrentVersion $currentVersion
     }
     catch {
         Write-PikalotError "解析目标版本失败: $($_.Exception.Message)"
         return $script:ExitFailed
+    }
+
+    if (-not $targetVersion) {
+        try {
+            if ($null -eq $existingConfig) {
+                throw "配置文件不存在：$($paths.ConfigFile)"
+            }
+            Save-AgentUpgradeChannel -Path $paths.ConfigFile -Config $existingConfig -Channel $channel
+        }
+        catch {
+            Write-PikalotError "写入升级渠道失败: $($_.Exception.Message)"
+            return $script:ExitFailed
+        }
+        Write-PikalotInfo "节点端已是最新版本（当前 v$currentVersion）。"
+        return $script:ExitOk
     }
 
     $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pikalot-upgrade-" + [guid]::NewGuid().ToString('N'))
@@ -1853,13 +1906,18 @@ function Invoke-AgentUpgrade {
 
             # 启动后观察 30 秒，期间进程退出视为启动失败并回滚
             Write-PikalotInfo "正在等待 $($script:StartupCheckSeconds) 秒以确认新版本稳定运行..."
+            $serviceFilter = "Name = '$($script:ServiceName)'"
+            $curSvc = Get-CimInstance -ClassName Win32_Service -Filter $serviceFilter
+            if ($null -eq $curSvc -or $curSvc.State -ne 'Running' -or $curSvc.ProcessId -eq 0) {
+                throw '节点端新版本启动后没有运行中的服务进程。'
+            }
+            $pidAtStart = $curSvc.ProcessId
             for ($sec = 0; $sec -lt $script:StartupCheckSeconds; $sec++) {
                 Start-Sleep -Seconds 1
-                $curSvc = Get-AgentServiceObject
-                if ($null -eq $curSvc -or $curSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
+                $curSvc = Get-CimInstance -ClassName Win32_Service -Filter $serviceFilter
+                if ($null -eq $curSvc -or $curSvc.State -ne 'Running' -or $curSvc.ProcessId -ne $pidAtStart) {
                     $startFailed = $true
-                    $stateDesc = if ($null -eq $curSvc) { '不存在' } else { [string]$curSvc.Status }
-                    $failureReason = "新版本在 $($sec + 1) 秒内退出（当前状态: $stateDesc）。"
+                    $failureReason = "新版本在 $($sec + 1) 秒内退出。"
                     break
                 }
             }
@@ -1871,17 +1929,17 @@ function Invoke-AgentUpgrade {
 
         if ($startFailed) {
             Write-PikalotError "新版本启动失败：$failureReason 正在回滚旧版本..."
-            try { Stop-AgentServiceWait -TimeoutSeconds 30 } catch { $null = $_ }
-            if (Test-Path -LiteralPath $paths.ExePath) {
-                Remove-Item -LiteralPath $paths.ExePath -Force -ErrorAction SilentlyContinue
-            }
-            Move-Item -LiteralPath $backupExe -Destination $paths.ExePath -Force
             try {
+                Stop-AgentServiceWait -TimeoutSeconds 30
+                if (Test-Path -LiteralPath $paths.ExePath) {
+                    Remove-Item -LiteralPath $paths.ExePath -Force
+                }
+                Move-Item -LiteralPath $backupExe -Destination $paths.ExePath -Force
                 Start-AgentServiceWait -TimeoutSeconds 30
                 Write-PikalotError "已回滚并重新启动旧版本。请检查日志目录: $($paths.LogsDir)"
             }
             catch {
-                Write-PikalotError "已换回旧版本，但重新启动旧版本失败: $($_.Exception.Message)。请检查日志目录: $($paths.LogsDir)"
+                Write-PikalotError "回滚失败: $($_.Exception.Message)。请检查日志目录: $($paths.LogsDir)"
             }
             return $script:ExitFailed
         }
@@ -1890,10 +1948,8 @@ function Invoke-AgentUpgrade {
         if (Test-Path -LiteralPath $backupExe) {
             Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
         }
-        if ($null -ne $existingConfig -and $existingConfig['channel'] -ne $channel) {
-            $existingConfig['channel'] = $channel
-            Write-Utf8NoBomFile -Path $paths.ConfigFile -Content (ConvertTo-AgentToml -Config $existingConfig)
-            Set-RestrictedAcl -Path $paths.ConfigFile
+        if ($null -ne $existingConfig) {
+            Save-AgentUpgradeChannel -Path $paths.ConfigFile -Config $existingConfig -Channel $channel
         }
 
         Write-PikalotInfo "节点端已成功升级到 v$targetVersion。"

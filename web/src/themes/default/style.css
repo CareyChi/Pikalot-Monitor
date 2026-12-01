@@ -1,8 +1,69 @@
 /* 默认主题样式（限定在宿主 .pk-theme 根节点内，依据 docs/ui.md §2、§3.3 与 docs/themes.md §1） */
 
+.pk-theme,
+.pk-theme .pk-default-card,
+.pk-theme .pk-default-overview {
+  --pk-background: var(--pk-default-light-background, hsl(var(--pk-background-hsl)));
+  --pk-foreground: var(--pk-default-light-foreground, hsl(var(--pk-foreground-hsl)));
+  --pk-default-foreground-hsl: var(--pk-default-light-foreground-hsl, var(--pk-foreground-hsl));
+  --pk-card: var(--pk-default-light-card, hsl(var(--pk-card-hsl)));
+  --pk-muted: var(--pk-default-light-muted, hsl(var(--pk-muted-hsl)));
+  --pk-muted-foreground: var(
+    --pk-default-light-muted-foreground,
+    hsl(var(--pk-muted-foreground-hsl))
+  );
+  --pk-border: var(--pk-default-light-border, hsl(var(--pk-border-hsl)));
+  --pk-card-ring: var(--pk-default-light-border, #e7e5e4);
+  --pk-primary: var(--pk-default-light-primary, hsl(var(--pk-primary-hsl)));
+  --pk-divider: hsl(var(--pk-default-foreground-hsl) / 0.14);
+}
+
+[data-theme='dark'] .pk-theme,
+.dark .pk-theme,
+[data-theme='dark'] .pk-theme .pk-default-card,
+.dark .pk-theme .pk-default-card,
+[data-theme='dark'] .pk-theme .pk-default-overview,
+.dark .pk-theme .pk-default-overview {
+  --pk-background: var(--pk-default-dark-background, hsl(var(--pk-background-hsl)));
+  --pk-foreground: var(--pk-default-dark-foreground, hsl(var(--pk-foreground-hsl)));
+  --pk-default-foreground-hsl: var(--pk-default-dark-foreground-hsl, var(--pk-foreground-hsl));
+  --pk-card: var(--pk-default-dark-card, hsl(var(--pk-card-hsl)));
+  --pk-muted: var(--pk-default-dark-muted, hsl(var(--pk-muted-hsl)));
+  --pk-muted-foreground: var(
+    --pk-default-dark-muted-foreground,
+    hsl(var(--pk-muted-foreground-hsl))
+  );
+  --pk-border: var(--pk-default-dark-border, hsl(var(--pk-border-hsl)));
+  --pk-card-ring: var(--pk-default-dark-border, #292524);
+  --pk-primary: var(--pk-default-dark-primary, hsl(var(--pk-primary-hsl)));
+  --pk-divider: hsl(var(--pk-default-foreground-hsl) / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme,
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-card,
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-overview {
+    --pk-background: var(--pk-default-dark-background, hsl(var(--pk-background-hsl)));
+    --pk-foreground: var(--pk-default-dark-foreground, hsl(var(--pk-foreground-hsl)));
+    --pk-default-foreground-hsl: var(--pk-default-dark-foreground-hsl, var(--pk-foreground-hsl));
+    --pk-card: var(--pk-default-dark-card, hsl(var(--pk-card-hsl)));
+    --pk-muted: var(--pk-default-dark-muted, hsl(var(--pk-muted-hsl)));
+    --pk-muted-foreground: var(
+      --pk-default-dark-muted-foreground,
+      hsl(var(--pk-muted-foreground-hsl))
+    );
+    --pk-border: var(--pk-default-dark-border, hsl(var(--pk-border-hsl)));
+    --pk-card-ring: var(--pk-default-dark-border, #292524);
+    --pk-primary: var(--pk-default-dark-primary, hsl(var(--pk-primary-hsl)));
+    --pk-divider: hsl(var(--pk-default-foreground-hsl) / 0.14);
+  }
+}
+
 .pk-theme .pk-default-card {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
   min-height: 60px;
   padding: 12px 16px;
   border-radius: var(--pk-card-radius);
@@ -20,6 +81,55 @@
   column-gap: 10px;
   width: 100%;
   min-height: 36px;
+}
+
+.pk-theme .pk-default-card__row--cols-none {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pk-theme .pk-default-card__row--cols-m {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.pk-theme .pk-default-card__row--cols-n {
+  grid-template-columns: minmax(0, 0.83fr) minmax(132px, 1.27fr);
+}
+
+.pk-theme .pk-default-card__row--cols-mn {
+  grid-template-columns: minmax(0, 0.83fr) auto minmax(132px, 1.27fr);
+}
+
+.pk-theme .pk-default-card__row--cols-nm {
+  grid-template-columns: minmax(0, 0.83fr) minmax(132px, 1.27fr) auto;
+}
+
+.pk-theme .pk-default-card__row--with-billing .pk-default-card__name-col {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.pk-theme .pk-default-card__row--with-billing .pk-default-billing {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.pk-theme .pk-default-card__row--with-billing .pk-default-card__row-block {
+  grid-row: 1 / span 2;
+}
+
+.pk-theme .pk-default-card__extra-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.pk-theme .pk-default-card__extra-row > .pk-default-net:first-child {
+  border-left: 0;
+  padding-left: 0;
 }
 
 .pk-theme .pk-default-card__name-col {
@@ -137,14 +247,412 @@
   color: var(--pk-foreground);
 }
 
+/* 卡片网络信息区块（docs/ui.md §3.3、docs/extensions.md §3.3、docs/themes.md §1） */
+.pk-theme .pk-default-net {
+  display: grid;
+  grid-template-columns: repeat(var(--pk-net-cols, 3), minmax(0, 1fr));
+  column-gap: 6px;
+  align-items: center;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 1px solid var(--pk-divider);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-theme .pk-default-net--blocked {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pk-theme .pk-default-net__blocked {
+  color: var(--pk-status-red);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-net__group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.pk-theme .pk-default-net__carrier {
+  max-width: 100%;
+  color: var(--pk-muted-foreground);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pk-theme .pk-default-net__val {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.35em;
+  color: var(--pk-foreground);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-net__placeholder {
+  display: inline-block;
+  width: 2.5em;
+  height: 0.45em;
+  border-radius: 1em;
+  background-color: currentColor;
+  opacity: 0.17;
+}
+
+/* 卡片流量与到期区块（docs/ui.md §3.3、docs/extensions.md §2.3、docs/themes.md §1） */
+.pk-theme .pk-default-traffic {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-theme .pk-default-traffic__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pk-theme .pk-default-traffic__title-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pk-theme .pk-default-traffic__title {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--pk-foreground);
+}
+
+.pk-theme .pk-default-traffic__pct--exhausted {
+  color: var(--pk-status-red);
+}
+
+.pk-theme .pk-default-traffic__tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background-color: rgba(128, 128, 128, 0.18);
+  color: var(--pk-foreground);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-traffic__remain {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--pk-foreground);
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-traffic__remain--exhausted {
+  color: var(--pk-status-red);
+}
+
+.pk-theme .pk-default-traffic__track {
+  width: 100%;
+  height: 5px;
+  border-radius: 4px;
+  background-color: rgba(128, 128, 128, 0.25);
+  border: 1px solid transparent;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.pk-theme .pk-default-traffic__track--placeholder {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.pk-theme .pk-default-traffic__track--exhausted {
+  border-color: var(--pk-status-red);
+}
+
+.pk-theme .pk-default-traffic__fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+
+.pk-theme .pk-default-traffic__fill--green {
+  background-color: var(--pk-status-green);
+}
+
+.pk-theme .pk-default-traffic__fill--amber {
+  background-color: var(--pk-status-amber);
+}
+
+.pk-theme .pk-default-traffic__fill--red {
+  background-color: var(--pk-status-red);
+}
+
+.pk-theme .pk-default-traffic__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  line-height: 1.4;
+  color: hsl(var(--pk-default-foreground-hsl, var(--pk-foreground-hsl)) / 0.75);
+}
+
+.pk-theme .pk-default-traffic__usage {
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-traffic__expiry {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.pk-theme .pk-default-traffic__expiry--urgent {
+  color: var(--pk-status-red);
+  font-weight: 700;
+}
+
+.pk-theme .pk-default-traffic__expiry-space {
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.pk-theme .pk-default-traffic__expiry-divider {
+  display: inline-block;
+  width: 1px;
+  height: 11px;
+  margin: 0 4px;
+  background-color: var(--pk-divider);
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 卡片计费与套餐区块（docs/ui.md §3.3、docs/themes.md §1、docs/api.md API23） */
+.pk-theme .pk-default-billing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 4px;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-theme .pk-default-billing__amount,
+.pk-theme .pk-default-billing__status {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.pk-theme .pk-default-billing__amount--free {
+  color: var(--pk-status-green);
+  font-weight: 600;
+}
+
+.pk-theme .pk-default-billing__amount--payg {
+  color: var(--pk-badge-pink, #db2777);
+  font-weight: 600;
+}
+
+.pk-theme .pk-default-billing__amount--price,
+.pk-theme .pk-default-billing__status {
+  color: var(--pk-muted-foreground);
+}
+
+.pk-theme .pk-default-billing__status--danger {
+  color: var(--pk-status-red);
+  font-weight: 600;
+}
+
+.pk-theme .pk-default-billing__track {
+  display: block;
+  width: 70px;
+  height: 3px;
+  margin-top: 1px;
+  border-radius: 9999px;
+  background-color: rgba(128, 128, 128, 0.25);
+  overflow: hidden;
+}
+
+.pk-theme .pk-default-billing__fill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+}
+
+.pk-theme .pk-default-billing__fill--red {
+  background-color: var(--pk-status-red);
+}
+
+.pk-theme .pk-default-billing__fill--orange {
+  background-color: var(--pk-status-orange);
+}
+
+.pk-theme .pk-default-billing__fill--green {
+  background-color: var(--pk-status-green);
+}
+
+.pk-theme .pk-default-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.pk-theme .pk-default-plan__tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pk-theme .pk-default-plan__tag--blue {
+  color: #2563eb;
+  background-color: rgba(37, 99, 235, 0.14);
+}
+
+.pk-theme .pk-default-plan__tag--green {
+  color: #16a34a;
+  background-color: rgba(34, 197, 94, 0.14);
+}
+
+.pk-theme .pk-default-plan__tag--purple {
+  color: #7c3aed;
+  background-color: rgba(124, 58, 237, 0.14);
+}
+
+.pk-theme .pk-default-plan__tag--pink {
+  color: #db2777;
+  background-color: rgba(219, 39, 119, 0.14);
+}
+
+.pk-theme .pk-default-plan__tag--gray {
+  color: var(--pk-muted-foreground);
+  background-color: rgba(128, 128, 128, 0.16);
+}
+
+[data-theme='dark'] .pk-theme .pk-default-plan__tag--blue,
+.dark .pk-theme .pk-default-plan__tag--blue {
+  color: #60a5fa;
+  background-color: rgba(96, 165, 250, 0.18);
+}
+
+[data-theme='dark'] .pk-theme .pk-default-plan__tag--green,
+.dark .pk-theme .pk-default-plan__tag--green {
+  color: #4ade80;
+  background-color: rgba(74, 222, 128, 0.18);
+}
+
+[data-theme='dark'] .pk-theme .pk-default-plan__tag--purple,
+.dark .pk-theme .pk-default-plan__tag--purple {
+  color: #c084fc;
+  background-color: rgba(192, 132, 252, 0.18);
+}
+
+[data-theme='dark'] .pk-theme .pk-default-plan__tag--pink,
+.dark .pk-theme .pk-default-plan__tag--pink {
+  color: #f472b6;
+  background-color: rgba(244, 114, 182, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--blue {
+    color: #60a5fa;
+    background-color: rgba(96, 165, 250, 0.18);
+  }
+
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--green {
+    color: #4ade80;
+    background-color: rgba(74, 222, 128, 0.18);
+  }
+
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--purple {
+    color: #c084fc;
+    background-color: rgba(192, 132, 252, 0.18);
+  }
+
+  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--pink {
+    color: #f472b6;
+    background-color: rgba(244, 114, 182, 0.18);
+  }
+}
+
 @media (max-width: 1023px) {
   .pk-theme .pk-default-card {
     min-height: 56px;
+    padding: 12px 12px;
   }
 
   .pk-theme .pk-default-card__row {
     min-height: 32px;
     column-gap: 8px;
+  }
+
+  .pk-theme .pk-default-card__row--cols-none {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pk-theme .pk-default-card__row--cols-m,
+  .pk-theme .pk-default-card__row--cols-n {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .pk-theme .pk-default-card__row--cols-mn,
+  .pk-theme .pk-default-card__row--cols-nm {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .pk-theme .pk-default-card__row--with-billing .pk-default-card__row-block {
+    grid-row: 1;
+  }
+
+  .pk-theme .pk-default-card__row--with-billing .pk-default-billing {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 2px;
+    margin-top: 6px;
   }
 
   .pk-theme .pk-default-card__metrics {
@@ -159,6 +667,16 @@
 
   .pk-theme .pk-default-card__metric-val--speed {
     width: 7ch;
+  }
+
+  .pk-theme .pk-default-net {
+    padding-left: 8px;
+    column-gap: 5px;
+    font-size: 9px;
+  }
+
+  .pk-theme .pk-default-net__group {
+    min-width: 4.5ch;
   }
 }
 
@@ -300,5 +818,71 @@
     flex-direction: column;
     align-items: flex-start;
     gap: var(--pk-space-1, 4px);
+  }
+}
+
+/* 默认主题：首页国家/地区标签与搜索框（docs/ui.md §3.2、docs/themes.md §1） */
+.pk-theme {
+  --pk-default-region-bg: #f5f5f4;
+  --pk-default-region-active-bg: #ffffff;
+  --pk-default-region-active-fg: #000000;
+  --pk-default-region-active-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05),
+    0 4px 6px -4px rgba(0, 0, 0, 0.05);
+  --pk-default-region-fg: #a6a09b;
+  --pk-default-region-hover-fg: #0c0a09;
+}
+
+[data-theme='dark'] .pk-theme,
+.dark .pk-theme {
+  --pk-default-region-bg: #292524;
+  --pk-default-region-active-bg: #44403b;
+  --pk-default-region-active-fg: #ffffff;
+  --pk-default-region-active-shadow: 0 10px 15px -3px rgba(255, 255, 255, 0.05),
+    0 4px 6px -4px rgba(255, 255, 255, 0.05);
+  --pk-default-region-fg: #79716b;
+  --pk-default-region-hover-fg: #fafaf9;
+}
+
+.pk-theme .pk-search {
+  height: 42px;
+  border-color: var(--pk-card-ring);
+  background-color: var(--pk-card);
+  box-shadow: var(--pk-card-shadow);
+}
+
+.pk-theme .pk-region-tabs {
+  padding: 3px;
+  gap: 4px;
+  border-radius: 50px;
+  background-color: var(--pk-default-region-bg);
+}
+
+.pk-theme .pk-region-tabs__indicator {
+  border-radius: 46px;
+  background-color: var(--pk-default-region-active-bg);
+  box-shadow: var(--pk-default-region-active-shadow);
+}
+
+.pk-theme .pk-region-tab {
+  border-radius: 24px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--pk-default-region-fg);
+  transition: color 500ms ease-in-out;
+}
+
+.pk-theme .pk-region-tab:hover:not(.pk-region-tab--active) {
+  color: var(--pk-default-region-hover-fg);
+}
+
+.pk-theme .pk-region-tab--active {
+  color: var(--pk-default-region-active-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pk-theme .pk-region-tabs__indicator,
+  .pk-theme .pk-region-tab {
+    transition: none;
   }
 }

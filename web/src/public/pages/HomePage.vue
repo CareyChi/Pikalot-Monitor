@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PkEmpty, PkSpinner } from '../../ui'
+import HomeFilterBar from '../components/HomeFilterBar.vue'
+import { filterHomeNodes } from '../components/nodeFilter'
 import { usePublicHost } from '../themeHost'
 import ThemeNodeCard from '../ThemeNodeCard.vue'
 
@@ -12,19 +14,16 @@ defineOptions({
 const { t } = useI18n()
 const host = usePublicHost()
 
-const filteredNodes = computed(() => {
-  const list = host.nodes.value
-  const currentFilter = host.filter.value
-  if (currentFilter === 'online') {
-    return list.filter((node) => node.online)
-  }
-  if (currentFilter === 'offline') {
-    return list.filter((node) => !node.online)
-  }
-  return list
-})
+const filteredNodes = computed(() =>
+  filterHomeNodes(host.nodes.value, {
+    filter: host.filter.value,
+    region: host.selectedRegion.value,
+    searchQuery: host.searchQuery.value,
+  }),
+)
 
 const emptyText = computed(() => {
+  if (host.searchQuery.value !== '') return t('public.home.emptySearch')
   if (host.filter.value === 'online') return t('public.home.emptyOnline')
   if (host.filter.value === 'offline') return t('public.home.emptyOffline')
   return t('public.home.empty')
@@ -44,7 +43,7 @@ const emptyText = computed(() => {
     </section>
 
     <section
-      v-else-if="!host.metaReady.value"
+      v-else-if="!host.metaReady.value || host.themeStatus.value === 'loading'"
       class="pk-home__status"
       role="status"
       aria-live="polite"
@@ -63,6 +62,8 @@ const emptyText = computed(() => {
         :is="host.slots.value.Overview"
         :summary="host.summary.value"
       />
+
+      <HomeFilterBar />
 
       <section
         v-if="filteredNodes.length > 0"

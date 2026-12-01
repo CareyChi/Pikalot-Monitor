@@ -4,6 +4,7 @@ import { DEFAULT_TIMEOUT_MS } from '../shared/http'
 import {
   mapHistoryData,
   mapHostMeta,
+  mapHostThemeMeta,
   mapNetcardExtension,
   mapNodes,
   mapTrafficExtension,
@@ -12,6 +13,7 @@ import {
   type HistoryApiResponse,
   type HistoryRange,
   type HostSiteMeta,
+  type HostThemeMeta,
   type LiveApiResponse,
   type NetcardApiResponse,
   type PublicMetaApiResponse,
@@ -29,7 +31,7 @@ import type {
   TrafficData,
 } from './types'
 
-export type { HostSiteMeta, ThemeHostMeta }
+export type { HostSiteMeta, HostThemeMeta, ThemeHostMeta }
 
 /** loadNodes 单次拉取结果 */
 export type LoadNodesResult = 'ok' | 'stale' | 'error' | 'aborted'
@@ -40,12 +42,15 @@ export interface ThemeHostContext {
   readonly locale: Readonly<Ref<Locale>>
   readonly nodes: Readonly<Ref<NodeView[]>>
   readonly hostMeta: Readonly<Ref<ThemeHostMeta>>
+  readonly hostTheme: Readonly<Ref<HostThemeMeta | null>>
+  readonly hostExtensions: Readonly<Ref<readonly ExtensionModule[]>>
   ensureNodesLoaded(): void
   getExtension<M extends ExtensionModule>(module: M, nodeId: number): Readonly<Ref<ExtensionState<M>>>
   getNodeHistory(nodeId: number, range: HistoryRange): Readonly<Ref<HistoryState>>
   loadNodes(): Promise<LoadNodesResult>
   refreshExtensions(): Promise<void>
   hasPendingExtensions(): boolean
+  setDeclaredExtensions(extensions: ReadonlyArray<ExtensionModule>): void
   setMode(mode: SessionMode): void
   setSettings(settings: ThemeSettings): void
 }
@@ -75,10 +80,17 @@ interface ExtensionStore<T> {
   used: boolean
 }
 
+const HISTORY_CACHE_TTL_MS = 60_000
+
 interface HistoryEntry {
+  cacheKey: string
   nodeId: number
   range: HistoryRange
   state: Ref<HistoryState>
+  expiresAt: number | null
+  expireTimer: ReturnType<typeof setTimeout> | null
+  requestSeq: number
+  inFlight: boolean
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -166,6 +178,8 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
   const localeRef = options.locale ?? i18nLocale
   const nodesRef = ref<NodeView[]>([])
   const hostMetaRef = ref<ThemeHostMeta>(createEmptyHostMeta())
+  const hostThemeRef = ref<HostThemeMeta | null>(null)
+  const hostExtensionsRef = ref<ExtensionModule[]>([])
 
   const trafficStore = ref<ExtensionStore<TrafficData>>({
     status: declared.has('traffic') ? 'loading' : 'absent',
@@ -179,6 +193,7 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
   })
 
   const historyEntries = new Map<string, HistoryEntry>()
+  const trackedHistoryEntries = new Set<WeakRef<HistoryEntry>>()
 
   function handleUnauthorized(mode: SessionMode, version: number): boolean {
     if (mode !== 'auth' || version !== modeVersion || currentMode !== 'auth') {
@@ -248,9 +263,11 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
 
     let mapped: NodeView[]
     let hostMeta: ThemeHostMeta
+    let hostThemeData: { theme: HostThemeMeta; extensions: ExtensionModule[] }
     try {
       mapped = mapNodes(live, meta, mode)
       hostMeta = mapHostMeta(live, meta, mode)
+      hostThemeData = mapHostThemeMeta(meta, mode)
     } catch {
       return 'error'
     }
@@ -265,6 +282,8 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     nodesRef.value = mapped
     settingsRef.value = meta.theme.settings
     hostMetaRef.value = hostMeta
+    hostThemeRef.value = hostThemeData.theme
+    hostExtensionsRef.value = hostThemeData.extensions
     return 'ok'
   }
 
@@ -399,12 +418,40 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     })
   }
 
+  function clearHistoryExpireTimer(entry: HistoryEntry): void {
+    if (entry.expireTimer !== null) {
+      clearTimeout(entry.expireTimer)
+      entry.expireTimer = null
+    }
+  }
+
+  function scheduleHistoryExpire(entry: HistoryEntry): void {
+    clearHistoryExpireTimer(entry)
+    entry.expiresAt = Date.now() + HISTORY_CACHE_TTL_MS
+    if (historyEntries.get(entry.cacheKey) !== entry) return
+    entry.expireTimer = setTimeout(() => {
+      entry.expireTimer = null
+      if (historyEntries.get(entry.cacheKey) === entry) {
+        historyEntries.delete(entry.cacheKey)
+      }
+    }, HISTORY_CACHE_TTL_MS)
+  }
+
   function fetchHistoryEntry(entry: HistoryEntry): void {
+    clearHistoryExpireTimer(entry)
+    entry.expiresAt = null
+    const reqSeq = (entry.requestSeq += 1)
+
     if (currentMode === 'guest' && entry.range !== '1d') {
+      entry.inFlight = false
       entry.state.value = { status: 'error', data: null }
+      if (historyEntries.get(entry.cacheKey) === entry) {
+        historyEntries.delete(entry.cacheKey)
+      }
       return
     }
 
+    entry.inFlight = true
     entry.state.value = { status: 'loading', data: null }
     const version = modeVersion
     const mode = currentMode
@@ -415,16 +462,24 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     const unwrapData = mode === 'auth'
 
     void fetchJson<HistoryApiResponse>(fetcher, url, unwrapData).then((res) => {
-      if (version !== modeVersion) return
+      if (version !== modeVersion || reqSeq !== entry.requestSeq) return
+      entry.inFlight = false
       if (!res.ok) {
         if (res.status === 401 && handleUnauthorized(mode, version)) return
         entry.state.value = { status: 'error', data: null }
+        if (historyEntries.get(entry.cacheKey) === entry) {
+          historyEntries.delete(entry.cacheKey)
+        }
         return
       }
       try {
         entry.state.value = { status: 'ready', data: mapHistoryData(res.data) }
+        scheduleHistoryExpire(entry)
       } catch {
         entry.state.value = { status: 'error', data: null }
+        if (historyEntries.get(entry.cacheKey) === entry) {
+          historyEntries.delete(entry.cacheKey)
+        }
       }
     })
   }
@@ -433,15 +488,25 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     const cacheKey = `${nodeId}:${range}`
     const existing = historyEntries.get(cacheKey)
     if (existing) {
-      return computed(() => existing.state.value)
+      if (existing.inFlight || (existing.expiresAt !== null && Date.now() < existing.expiresAt)) {
+        return computed(() => existing.state.value)
+      }
+      clearHistoryExpireTimer(existing)
+      historyEntries.delete(cacheKey)
     }
 
     const entry: HistoryEntry = {
+      cacheKey,
       nodeId,
       range,
       state: ref<HistoryState>({ status: 'loading', data: null }),
+      expiresAt: null,
+      expireTimer: null,
+      requestSeq: 0,
+      inFlight: false,
     }
     historyEntries.set(cacheKey, entry)
+    trackedHistoryEntries.add(new WeakRef(entry))
     fetchHistoryEntry(entry)
 
     return computed(() => entry.state.value)
@@ -458,6 +523,8 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     cachedMetaHash = null
     nodesRef.value = []
     hostMetaRef.value = createEmptyHostMeta()
+    hostThemeRef.value = null
+    hostExtensionsRef.value = []
 
     const hadTraffic = trafficStore.value.used
     const hadNetcard = netcardStore.value.used
@@ -473,8 +540,25 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
       used: hadNetcard,
     }
 
+    const liveEntries: HistoryEntry[] = []
+    for (const refEntry of trackedHistoryEntries) {
+      const entry = refEntry.deref()
+      if (!entry) {
+        trackedHistoryEntries.delete(refEntry)
+        continue
+      }
+      liveEntries.push(entry)
+    }
+
     for (const entry of historyEntries.values()) {
+      clearHistoryExpireTimer(entry)
+    }
+    historyEntries.clear()
+
+    for (const entry of liveEntries) {
+      clearHistoryExpireTimer(entry)
       entry.state.value = { status: 'loading', data: null }
+      historyEntries.set(entry.cacheKey, entry)
       fetchHistoryEntry(entry)
     }
 
@@ -491,6 +575,36 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     }
   }
 
+  function setDeclaredExtensions(extensions: ReadonlyArray<ExtensionModule>): void {
+    const next = new Set<ExtensionModule>(extensions)
+    if (next.size === declared.size && Array.from(next).every((item) => declared.has(item))) {
+      return
+    }
+    const hadTraffic = declared.has('traffic')
+    const hadNetcard = declared.has('netcard')
+    declared.clear()
+    for (const item of next) {
+      declared.add(item)
+    }
+
+    if (hadTraffic !== declared.has('traffic')) {
+      extensionRequestSeq.traffic += 1
+      trafficStore.value = {
+        status: declared.has('traffic') ? 'loading' : 'absent',
+        byNode: new Map(),
+        used: false,
+      }
+    }
+    if (hadNetcard !== declared.has('netcard')) {
+      extensionRequestSeq.netcard += 1
+      netcardStore.value = {
+        status: declared.has('netcard') ? 'loading' : 'absent',
+        byNode: new Map(),
+        used: false,
+      }
+    }
+  }
+
   function setSettings(settings: ThemeSettings): void {
     settingsRef.value = settings
   }
@@ -500,13 +614,77 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     locale: localeRef,
     nodes: readonly(nodesRef) as Readonly<Ref<NodeView[]>>,
     hostMeta: readonly(hostMetaRef) as Readonly<Ref<ThemeHostMeta>>,
+    hostTheme: readonly(hostThemeRef) as Readonly<Ref<HostThemeMeta | null>>,
+    hostExtensions: readonly(hostExtensionsRef) as Readonly<Ref<readonly ExtensionModule[]>>,
     ensureNodesLoaded,
     getExtension,
     getNodeHistory,
     loadNodes,
     refreshExtensions,
     hasPendingExtensions,
+    setDeclaredExtensions,
     setMode,
     setSettings,
+  }
+}
+
+/** 创建静态（无网络请求）主题宿主上下文的选项，供后台样例预览使用 */
+export interface StaticThemeHostOptions {
+  readonly settings: Readonly<Ref<ThemeSettings>>
+  readonly nodes: Readonly<Ref<NodeView[]>>
+  readonly declaredExtensions: Readonly<Ref<ReadonlyArray<ExtensionModule>>>
+  readonly trafficByNode: Readonly<Ref<ReadonlyMap<number, ExtensionState<'traffic'>>>>
+  readonly netcardByNode: Readonly<Ref<ReadonlyMap<number, ExtensionState<'netcard'>>>>
+  readonly locale?: Readonly<Ref<Locale>>
+}
+
+/** 创建不发出任何网络请求的静态主题宿主上下文，主题经同一套 SDK 接口读取虚构数据 */
+export function createStaticThemeHostContext(options: StaticThemeHostOptions): ThemeHostContext {
+  const localeRef = options.locale ?? i18nLocale
+  const hostMetaRef = readonly(ref<ThemeHostMeta>(createEmptyHostMeta())) as Readonly<Ref<ThemeHostMeta>>
+  const hostThemeRef = readonly(ref<HostThemeMeta | null>(null)) as Readonly<Ref<HostThemeMeta | null>>
+  const historyErrorState = readonly(
+    ref<HistoryState>({ status: 'error', data: null }),
+  ) as Readonly<Ref<HistoryState>>
+
+  function getExtension<M extends ExtensionModule>(
+    module: M,
+    nodeId: number,
+  ): Readonly<Ref<ExtensionState<M>>> {
+    return computed<ExtensionState<M>>(() => {
+      if (!options.declaredExtensions.value.includes(module)) {
+        return { status: 'absent', data: null }
+      }
+      if (module === 'traffic') {
+        const state = options.trafficByNode.value.get(nodeId)
+        return (state ?? { status: 'ready', data: null }) as ExtensionState<M>
+      }
+      const state = options.netcardByNode.value.get(nodeId)
+      return (state ?? { status: 'ready', data: null }) as ExtensionState<M>
+    })
+  }
+
+  return {
+    settings: options.settings,
+    locale: localeRef,
+    nodes: options.nodes,
+    hostMeta: hostMetaRef,
+    hostTheme: hostThemeRef,
+    hostExtensions: options.declaredExtensions,
+    ensureNodesLoaded() {},
+    getExtension,
+    getNodeHistory() {
+      return historyErrorState
+    },
+    async loadNodes() {
+      return 'ok'
+    },
+    async refreshExtensions() {},
+    hasPendingExtensions() {
+      return false
+    },
+    setDeclaredExtensions() {},
+    setMode() {},
+    setSettings() {},
   }
 }

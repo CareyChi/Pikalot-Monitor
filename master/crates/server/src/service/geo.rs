@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -47,6 +47,7 @@ struct Pending {
 pub(super) struct GeoService {
     queue: mpsc::UnboundedSender<i64>,
     pending: Arc<Mutex<HashMap<i64, Pending>>>,
+    missing_nexttrace_warned: Arc<AtomicBool>,
 }
 
 impl GeoService {
@@ -82,6 +83,7 @@ impl GeoService {
         let service = Self {
             queue,
             pending: Default::default(),
+            missing_nexttrace_warned: Default::default(),
         };
         let worker = service.clone();
         let task = tokio::spawn(async move {
@@ -185,7 +187,17 @@ impl GeoService {
             }
         }
         let result = match target.ip {
-            Some(ip) => lookup(database, id, ip, limit, query).await,
+            Some(ip) => {
+                lookup(
+                    database,
+                    id,
+                    ip,
+                    limit,
+                    query,
+                    &self.missing_nexttrace_warned,
+                )
+                .await
+            }
             None => Err(RefreshError::MissingIp),
         };
         self.finish(id, revision, target.ip, result);
@@ -215,6 +227,7 @@ async fn lookup<F>(
     ip: IpAddr,
     limit: Duration,
     query: &impl Fn(IpAddr) -> F,
+    missing_nexttrace_warned: &AtomicBool,
 ) -> Refresh
 where
     F: Future<Output = io::Result<String>>,
@@ -222,7 +235,9 @@ where
     let region_detected = match timeout(limit, query(ip)).await {
         Ok(Ok(output)) => parse_region(&output).ok_or(RefreshError::Upstream)?,
         Ok(Err(error)) => {
-            tracing::warn!(node_id = id, %error, "NextTrace 查询失败");
+            if should_warn(&error, missing_nexttrace_warned) {
+                tracing::warn!(node_id = id, %error, "NextTrace 查询失败");
+            }
             return Err(RefreshError::Upstream);
         }
         Err(_) => {
@@ -269,6 +284,38 @@ fn parse_region(output: &str) -> Option<Option<&'static str>> {
 }
 
 static OUTPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+struct MissingNextTrace(io::Error);
+
+impl std::fmt::Display for MissingNextTrace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for MissingNextTrace {}
+
+fn should_warn(error: &io::Error, warned: &AtomicBool) -> bool {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<MissingNextTrace>())
+    {
+        !warned.swap(true, Ordering::Relaxed)
+    } else {
+        true
+    }
+}
+
+fn classify_spawn_error(executable: &std::path::Path, error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::NotFound
+        && matches!(fs::symlink_metadata(executable), Err(ref e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        io::Error::new(io::ErrorKind::NotFound, MissingNextTrace(error))
+    } else {
+        error
+    }
+}
 
 struct OutputFile(PathBuf);
 
@@ -320,7 +367,7 @@ async fn nexttrace(ip: IpAddr) -> io::Result<String> {
     // 使用普通文件收集输出，取消时没有等待子孙进程关闭管道的读任务。
     let stdout = options.open(&path)?;
     let output = OutputFile(path);
-    let mut command = Command::new(executable);
+    let mut command = Command::new(&executable);
     command
         .args(["-C", "--nali", "-g", "cn"])
         .arg(ip.to_string())
@@ -332,7 +379,11 @@ async fn nexttrace(ip: IpAddr) -> io::Result<String> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = LookupChild(command.spawn()?);
+    let mut child = LookupChild(
+        command
+            .spawn()
+            .map_err(|error| classify_spawn_error(&executable, error))?,
+    );
     let status = loop {
         if let Some(status) = child.0.try_wait()? {
             break status;
@@ -394,6 +445,43 @@ mod tests {
         node::update_public_ip(db, id, Some(ip.into()), None, false, 1)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_nexttrace_warns_once_and_keeps_returning_error() {
+        let (dir, db) = database().await;
+        let missing = dir.path().join("missing-nexttrace");
+        let warned = AtomicBool::new(false);
+        let error = classify_spawn_error(&missing, io::ErrorKind::NotFound.into());
+        assert!(should_warn(&error, &warned));
+        assert!(!should_warn(&error, &warned));
+        let other = classify_spawn_error(dir.path(), io::ErrorKind::NotFound.into());
+        assert!(should_warn(&other, &warned));
+        let permission = classify_spawn_error(&missing, io::ErrorKind::PermissionDenied.into());
+        assert!(should_warn(&permission, &warned));
+
+        let warned = AtomicBool::new(false);
+        let query = |_| async {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                MissingNextTrace(io::ErrorKind::NotFound.into()),
+            ))
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                lookup(
+                    &db,
+                    1,
+                    "192.0.2.1".parse().unwrap(),
+                    LOOKUP_LIMIT,
+                    &query,
+                    &warned
+                )
+                .await,
+                Err(RefreshError::Upstream)
+            );
+        }
+        assert!(warned.load(Ordering::Relaxed));
     }
 
     async fn next_call(calls: &mut mpsc::UnboundedReceiver<IpAddr>) -> IpAddr {

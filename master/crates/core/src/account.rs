@@ -121,7 +121,7 @@ pub fn hash_token(token: &str) -> String {
     hex
 }
 
-fn random_token_hex() -> Result<String> {
+pub fn random_token_hex() -> Result<String> {
     let mut bytes = [0u8; 32];
     OsRng.try_fill_bytes(&mut bytes)?;
     let mut hex = String::with_capacity(64);
@@ -165,7 +165,7 @@ async fn verify_login_credentials<G>(
         .read(move |connection| {
             Ok(connection
                 .query_row(
-                    "SELECT id, password_hash, reject_password
+                    "SELECT id, password_hash, reject_password OR role <> 'admin'
                      FROM users
                      WHERE username = ?1",
                     [lookup_username],
@@ -248,12 +248,11 @@ async fn commit_login_session(
             let Some((username, current_hash, role, reject_password)) = row else {
                 return Ok(Err(LoginError::Failed { user_id: None }));
             };
-            if reject_password || current_hash != expected_hash {
+            if role != Role::Admin.as_str() || reject_password || current_hash != expected_hash {
                 return Ok(Err(LoginError::Failed {
                     user_id: Some(user_id),
                 }));
             }
-            let role = Role::parse(&role)?;
             transaction.execute(
                 "INSERT INTO sessions (token_hash, user_id, csrf_token, ip, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -263,12 +262,12 @@ async fn commit_login_session(
                 "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
                 params![now_ms, user_id],
             )?;
-            Ok(Ok((username, role)))
+            Ok(Ok(username))
         })
         .await
         .map_err(LoginError::Internal)?;
 
-    let (username, role) = committed?;
+    let username = committed?;
     Ok(CreatedSession {
         token,
         session: SessionInfo {
@@ -276,7 +275,7 @@ async fn commit_login_session(
             user: SessionUser {
                 id: user_id,
                 username,
-                role,
+                role: Role::Admin,
             },
             csrf_token,
             ip,
@@ -311,7 +310,7 @@ pub async fn login_with_permit<G>(
     commit_login_session(database, verified, client_ip, now_ms).await
 }
 
-/// 按会话令牌查询并校验有效期与来源 IP。
+/// 按会话令牌查询管理员会话，并校验有效期与来源 IP。
 pub async fn authenticate_session(
     database: &Database,
     token: &str,
@@ -322,12 +321,12 @@ pub async fn authenticate_session(
     let lookup_hash = token_hash.clone();
     let row = database
         .read(move |connection| {
-            let record = connection
+            Ok(connection
                 .query_row(
-                    "SELECT s.user_id, s.csrf_token, s.ip, s.expires_at, u.username, u.role
+                    "SELECT s.user_id, s.csrf_token, s.ip, s.expires_at, u.username
                      FROM sessions s
                      JOIN users u ON u.id = s.user_id
-                     WHERE s.token_hash = ?1",
+                     WHERE s.token_hash = ?1 AND u.role = 'admin'",
                     [lookup_hash],
                     |row| {
                         Ok((
@@ -336,26 +335,14 @@ pub async fn authenticate_session(
                             row.get::<_, String>(2)?,
                             row.get::<_, i64>(3)?,
                             row.get::<_, String>(4)?,
-                            row.get::<_, String>(5)?,
                         ))
                     },
                 )
-                .optional()?;
-            match record {
-                Some((user_id, csrf_token, ip, expires_at, username, role)) => Ok(Some((
-                    user_id,
-                    csrf_token,
-                    ip,
-                    expires_at,
-                    username,
-                    Role::parse(&role)?,
-                ))),
-                None => Ok(None),
-            }
+                .optional()?)
         })
         .await?;
 
-    let Some((user_id, csrf_token, ip, expires_at, username, role)) = row else {
+    let Some((user_id, csrf_token, ip, expires_at, username)) = row else {
         return Ok(SessionLookup::InvalidOrExpired);
     };
     if expires_at <= now_ms {
@@ -369,7 +356,7 @@ pub async fn authenticate_session(
         user: SessionUser {
             id: user_id,
             username,
-            role,
+            role: Role::Admin,
         },
         csrf_token,
         ip,
@@ -398,13 +385,48 @@ pub async fn refresh_session(
     Ok((updated == 1).then_some(new_expires_at))
 }
 
+/// 只读检查指定管理员登录会话，返回当前到期时间。
+pub async fn admin_session_expiry(
+    database: &Database,
+    token_hash: String,
+    user_id: i64,
+) -> Result<Option<i64>> {
+    database
+        .read(move |connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1 AND u.id = ?2 AND u.role = 'admin'",
+                    params![token_hash, user_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await
+}
+
 /// 删除当前会话。
 pub async fn delete_session(database: &Database, token_hash: &str) -> Result<()> {
+    delete_session_with_completion(database, token_hash, || {}).await
+}
+
+pub async fn delete_session_with_completion(
+    database: &Database,
+    token_hash: &str,
+    revoked: impl FnOnce() + Send + 'static,
+) -> Result<()> {
     let token_hash = token_hash.to_owned();
     database
-        .write(move |transaction| {
-            transaction.execute("DELETE FROM sessions WHERE token_hash = ?1", [token_hash])?;
-            Ok(())
+        .write_with_completion(move |transaction| {
+            let result = transaction
+                .execute("DELETE FROM sessions WHERE token_hash = ?1", [token_hash])
+                .map(|_| ())
+                .map_err(Into::into);
+            (result, move |committed| {
+                if committed {
+                    revoked();
+                }
+            })
         })
         .await
 }
@@ -529,9 +551,18 @@ async fn prepare_profile_update(
     })
 }
 
+#[cfg(test)]
 async fn commit_profile_update(
     database: &Database,
     prepared: PreparedProfileUpdate,
+) -> std::result::Result<(), ProfileUpdateError> {
+    commit_profile_update_with_completion(database, prepared, || {}).await
+}
+
+async fn commit_profile_update_with_completion(
+    database: &Database,
+    prepared: PreparedProfileUpdate,
+    revoked: impl FnOnce() + Send + 'static,
 ) -> std::result::Result<(), ProfileUpdateError> {
     let PreparedProfileUpdate {
         user_id,
@@ -542,60 +573,70 @@ async fn commit_profile_update(
     } = prepared;
 
     let result = database
-        .write(move |transaction| {
-            let current = transaction
-                .query_row(
-                    "SELECT username, password_hash, reject_password
+        .write_with_completion(move |transaction| {
+            let update = || {
+                let current = transaction
+                    .query_row(
+                        "SELECT username, password_hash, reject_password
                      FROM users
                      WHERE id = ?1",
-                    [user_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, bool>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let Some((latest_username, latest_password_hash, latest_reject_password)) = current
-            else {
-                return Ok(Err(WriteProfileConflict::UserNotFound));
-            };
-            if latest_password_hash != verified_password_hash {
-                return Ok(Err(WriteProfileConflict::InvalidOldPassword));
-            }
+                        [user_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, bool>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((latest_username, latest_password_hash, latest_reject_password)) = current
+                else {
+                    return Ok(Err(WriteProfileConflict::UserNotFound));
+                };
+                if latest_password_hash != verified_password_hash {
+                    return Ok(Err(WriteProfileConflict::InvalidOldPassword));
+                }
 
-            let next_username = username.unwrap_or(latest_username);
-            let next_reject_password = reject_password.unwrap_or(latest_reject_password);
+                let next_username = username.unwrap_or(latest_username);
+                let next_reject_password = reject_password.unwrap_or(latest_reject_password);
 
-            let updated = match new_password_hash {
-                Some(password_hash) => transaction.execute(
-                    "UPDATE users
+                let updated = match new_password_hash {
+                    Some(password_hash) => transaction.execute(
+                        "UPDATE users
                      SET username = ?1, password_hash = ?2, reject_password = ?3
                      WHERE id = ?4",
-                    params![next_username, password_hash, next_reject_password, user_id],
-                ),
-                None => transaction.execute(
-                    "UPDATE users
+                        params![next_username, password_hash, next_reject_password, user_id],
+                    ),
+                    None => transaction.execute(
+                        "UPDATE users
                      SET username = ?1, reject_password = ?2
                      WHERE id = ?3",
-                    params![next_username, next_reject_password, user_id],
-                ),
+                        params![next_username, next_reject_password, user_id],
+                    ),
+                };
+                match updated {
+                    Ok(0) => Ok(Err(WriteProfileConflict::UserNotFound)),
+                    Ok(_) => {
+                        transaction
+                            .execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
+                        Ok(Ok(()))
+                    }
+                    Err(rusqlite::Error::SqliteFailure(error, _))
+                        if error.code == SqliteErrorCode::ConstraintViolation =>
+                    {
+                        Ok(Err(WriteProfileConflict::UsernameConflict))
+                    }
+                    Err(error) => Err(error.into()),
+                }
             };
-            match updated {
-                Ok(0) => Ok(Err(WriteProfileConflict::UserNotFound)),
-                Ok(_) => {
-                    transaction.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
-                    Ok(Ok(()))
+            let result = update();
+            let changed = matches!(result, Ok(Ok(())));
+            (result, move |committed| {
+                if committed && changed {
+                    revoked();
                 }
-                Err(rusqlite::Error::SqliteFailure(error, _))
-                    if error.code == SqliteErrorCode::ConstraintViolation =>
-                {
-                    Ok(Err(WriteProfileConflict::UsernameConflict))
-                }
-                Err(error) => Err(error.into()),
-            }
+            })
         })
         .await
         .map_err(ProfileUpdateError::Internal)?;
@@ -618,8 +659,17 @@ pub async fn update_profile(
     user_id: i64,
     update: ProfileUpdate,
 ) -> std::result::Result<(), ProfileUpdateError> {
+    update_profile_with_completion(database, user_id, update, || {}).await
+}
+
+pub async fn update_profile_with_completion(
+    database: &Database,
+    user_id: i64,
+    update: ProfileUpdate,
+    revoked: impl FnOnce() + Send + 'static,
+) -> std::result::Result<(), ProfileUpdateError> {
     let prepared = prepare_profile_update(database, user_id, update).await?;
-    commit_profile_update(database, prepared).await
+    commit_profile_update_with_completion(database, prepared, revoked).await
 }
 
 enum WriteProfileConflict {
@@ -661,15 +711,15 @@ mod tests {
             (
                 "session_auth",
                 "EXPLAIN QUERY PLAN
-                 SELECT s.user_id, s.csrf_token, s.ip, s.expires_at, u.username, u.role
+                 SELECT s.user_id, s.csrf_token, s.ip, s.expires_at, u.username
                  FROM sessions s
                  JOIN users u ON u.id = s.user_id
-                 WHERE s.token_hash = ?1",
+                 WHERE s.token_hash = ?1 AND u.role = 'admin'",
             ),
             (
                 "user_by_username",
                 "EXPLAIN QUERY PLAN
-                 SELECT id, username, password_hash, role, reject_password
+                 SELECT id, password_hash, reject_password OR role <> 'admin'
                  FROM users
                  WHERE username = ?1",
             ),
@@ -710,6 +760,56 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async { db.close().await.unwrap() });
+    }
+
+    #[test]
+    fn legacy_member_cannot_log_in_or_authenticate_existing_session() {
+        let (_dir, _path, db) = setup_db();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let now = 1_700_000_000_000i64;
+                let ip = "192.0.2.10";
+                let token = "legacy-member-session";
+                let member_id = db
+                    .write(move |tx| {
+                        tx.execute(
+                            "INSERT INTO users (username, password_hash, role, agent_secret)
+                             SELECT 'legacy', password_hash, 'member', ?1
+                             FROM users WHERE username = 'admin'",
+                            ["legacy-agent-secret"],
+                        )?;
+                        let member_id = tx.last_insert_rowid();
+                        tx.execute(
+                            "INSERT INTO sessions (token_hash, user_id, csrf_token, ip, expires_at)
+                             VALUES (?1, ?2, 'legacy-csrf', ?3, ?4)",
+                            params![hash_token(token), member_id, ip, now + SESSION_TTL_MS],
+                        )?;
+                        Ok(member_id)
+                    })
+                    .await
+                    .unwrap();
+
+                assert!(matches!(
+                    login(&db, "legacy", "secret123", ip, now).await,
+                    Err(LoginError::Failed { user_id: Some(id) }) if id == member_id
+                ));
+                assert_eq!(
+                    authenticate_session(&db, token, ip, now).await.unwrap(),
+                    SessionLookup::InvalidOrExpired
+                );
+                assert_eq!(session_count(&db, member_id).await, 1);
+
+                let admin = login(&db, "admin", "secret123", ip, now).await.unwrap();
+                assert_eq!(
+                    authenticate_session(&db, &admin.token, ip, now)
+                        .await
+                        .unwrap(),
+                    SessionLookup::Valid(admin.session)
+                );
+                db.close().await.unwrap();
+            });
     }
 
     #[test]
