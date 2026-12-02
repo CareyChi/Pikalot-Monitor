@@ -258,8 +258,12 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         let worker = extensions::start_cleanup(database.clone(), &monitoring_events, stop.clone());
         extension_cleanup = Some((stop, worker));
         let stop = CancellationToken::new();
-        let (netcard, worker) =
-            ext_netcard::NetcardService::start(database.clone(), &monitoring_events, stop.clone());
+        let (netcard, worker) = ext_netcard::NetcardService::start(
+            database.clone(),
+            &monitoring_events,
+            snapshot_store.netcard_open(),
+            stop.clone(),
+        );
         netcard_stop = Some((stop, worker));
         let outbound = outbound::Outbound::new()?;
         let oauth = oauth::OAuth::new(config.oauth2.clone(), outbound.clone())?;

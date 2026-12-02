@@ -9,6 +9,7 @@ interface UpdateStatus {
   channel: string
   available: boolean
   automatic: boolean
+  automatic_state: string
   state: string
 }
 interface VersionCheck {
@@ -24,12 +25,14 @@ const checked = ref<VersionCheck>()
 const busy = ref(false)
 const error = ref('')
 const checkboxKey = ref(0)
-const updating = computed(() => ['pending', 'running'].includes(status.value?.state ?? ''))
+const automaticChanging = computed(() => ['pending', 'running'].includes(status.value?.automatic_state ?? ''))
+const updating = computed(() => automaticChanging.value || ['pending', 'running'].includes(status.value?.state ?? ''))
 let timer: ReturnType<typeof setInterval> | undefined
 
 async function load(): Promise<void> {
   try {
     status.value = await http.get<UpdateStatus>(endpoint)
+    error.value = ''
   } catch (e) {
     if (!updating.value) error.value = e instanceof Error ? e.message : String(e)
   }
@@ -58,8 +61,10 @@ function setAutomatic(automatic: boolean): void {
     try {
       status.value = await http.patch<UpdateStatus>(endpoint, { automatic })
     } catch (e) {
-      checkboxKey.value += 1
+      await load()
       throw e
+    } finally {
+      checkboxKey.value += 1
     }
   })
 }
@@ -74,7 +79,7 @@ function update(): void {
 
 onMounted(() => {
   void load()
-  timer = setInterval(() => { if (updating.value) void load() }, 3000)
+  timer = setInterval(() => { if (updating.value && !busy.value) void load() }, 3000)
 })
 onUnmounted(() => clearInterval(timer))
 </script>
@@ -92,6 +97,9 @@ onUnmounted(() => clearInterval(timer))
         @update:model-value="setAutomatic"
       />
       <p v-if="!status.available">{{ t('settings.update.unavailable') }}</p>
+      <p v-if="automaticChanging || status.automatic_state === 'failed'">
+        {{ t('settings.update.automaticStates.' + status.automatic_state) }}
+      </p>
       <p v-if="status.state !== 'idle'">{{ t('settings.update.states.' + status.state) }}</p>
       <div class="master-update__actions">
         <PkButton variant="outline" :disabled="busy || updating" @click="check">
@@ -105,7 +113,7 @@ onUnmounted(() => clearInterval(timer))
         {{ checked.latest ? t(checked.update_available ? 'settings.update.newVersion' : 'settings.update.latest', { version: checked.latest }) : t('settings.update.noRelease') }}
       </p>
     </template>
-    <p v-else>{{ t('settings.update.loading') }}</p>
+    <p v-else-if="!error">{{ t('settings.update.loading') }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
   </section>
 </template>

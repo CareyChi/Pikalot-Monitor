@@ -1319,22 +1319,42 @@ EOF
     mv -fT -- "$MASTER_UPDATE_DIR/timer.sh.new" "$MASTER_UPDATE_DIR/timer.sh" || return 1
     cat > "$MASTER_UPDATE_DIR/run.sh.new" <<'EOF' || return 1
 #!/bin/bash
+# auto-request-protocol: claim-v1
 set -eu
 cd /opt/pikalot/master-update
+finish_timer() {
+    printf '%s\n' "$1" > timer-result.new
+    mv -fT -- timer-result.new timer-result
+    rm -f -- "$2"
+}
+
+if [[ "${1-}" == cleanup ]]; then
+    for mode in on off; do
+        claim="auto-$mode.claimed"
+        if [[ -e "$claim" || -L "$claim" ]]; then
+            finish_timer failed "$claim"
+        fi
+    done
+    exit 0
+fi
+
 timer_result=0
 handled_timer=0
 for mode in on off; do
     request="requests/auto-$mode"
+    claim="auto-$mode.claimed"
     if [[ ! -e "$request" && ! -L "$request" ]]; then continue; fi
+    if ! mv -T -- "$request" "$claim"; then
+        if [[ ! -e "$request" && ! -L "$request" ]]; then continue; fi
+        exit 1
+    fi
     handled_timer=1
     if /bin/bash ./timer.sh "$mode"; then
-        printf '%s\n' "$mode" > timer-result.new
+        finish_timer "$mode" "$claim"
     else
-        printf 'failed\n' > timer-result.new
+        finish_timer failed "$claim"
         timer_result=1
     fi
-    mv -fT -- timer-result.new timer-result
-    rm -f -- "$request"
 done
 if [[ ! -e requests/update ]] && (( handled_timer == 1 )); then exit "$timer_result"; fi
 if [[ ! -e requests/update && ! -f automatic ]]; then exit 0; fi
@@ -1358,6 +1378,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/bin/bash ${MASTER_UPDATE_DIR}/run.sh
+ExecStopPost=/bin/bash ${MASTER_UPDATE_DIR}/run.sh cleanup
 TimeoutStartSec=30min
 EOF
     cat > "$MASTER_UPDATE_UNIT.path" <<EOF || return 1

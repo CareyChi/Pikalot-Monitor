@@ -232,7 +232,7 @@
 
 按钮组从左到右：批量删除（红）、强制升级（深色）、批量配置（黄 `#d08700`）、“安装命令”（蓝 `#1447e6`，带复制图标与文字，宽约 120 px）为下拉菜单，两项：Linux、Windows；点击复制对应命令，复制成功后图标变为勾选。表格外有 1 px 圆角描边。
 
-列：选择框、ID（单元格显示为“ID(权重)”）、名称、操作（编辑、“…”菜单、删除）、IP（IPv4 与 IPv6 以 `/` 连接）、当前对接（域名或 IP 与端口，节点上报的原值，域名不解析）、版本、启用 DDNS、对游客隐藏、备注（图标按钮）、UUID（复制按钮）。行按权重从高到低排列。节点能力声明不支持大包时（如 Windows 节点），该节点名称下方显示小字标注“该节点不支持大包，实际使用小包”（英文界面：This node does not support large packets, small packets are used）。版本列在版本号下方用小字标注节点状态：节点开启“禁用强制更新”时显示“已禁用强制更新”（英文 Forced update disabled）；协议版本与主控不一致时显示“待升级”（英文 Update pending），开启了禁用项的改为显示“需手动升级”（英文 Manual update required）；更新失败与卸载失败的原因按记录的错误显示（[dev-master.md](dev-master.md) §8.2）：有 `detail` 时显示其原文；无 `detail` 时按 `code` 显示固定文字，`NODE_TIMEOUT` 为“节点 10 秒内未返回”（英文 The node did not respond within 10 seconds），`NODE_DISABLED` 为“节点本机禁用了该操作”（英文 The operation is disabled on the node），`UPSTREAM_FAILED` 为“节点返回失败”（英文 The node reported a failure）。节点开启“禁用远程卸载”时显示“已禁用远程卸载”（英文 Remote uninstall disabled）；待卸载时显示“待卸载”（英文 Uninstall pending）；卸载失败、超时或被禁用时显示记录的原因（dev-master.md M24）。
+列：选择框、ID（单元格显示为“ID(权重)”）、名称、操作（编辑、“…”菜单、删除）、所属用户、IP（IPv4 与 IPv6 以 `/` 连接）、当前对接（域名或 IP 与端口，节点上报的原值，域名不解析）、版本、启用 DDNS、对游客隐藏、备注（图标按钮）、UUID（复制按钮）。行按权重从高到低排列。节点能力声明不支持大包时（如 Windows 节点），该节点名称下方显示小字标注“该节点不支持大包，实际使用小包”（英文界面：This node does not support large packets, small packets are used）。版本列在版本号下方用小字标注节点状态：节点开启“禁用强制更新”时显示“已禁用强制更新”（英文 Forced update disabled）；协议版本与主控不一致时显示“待升级”（英文 Update pending），开启了禁用项的改为显示“需手动升级”（英文 Manual update required）；更新失败与卸载失败的原因按记录的错误显示（[dev-master.md](dev-master.md) §8.2）：有 `detail` 时显示其原文；无 `detail` 时按 `code` 显示固定文字，`NODE_TIMEOUT` 为“节点 10 秒内未返回”（英文 The node did not respond within 10 seconds），`NODE_DISABLED` 为“节点本机禁用了该操作”（英文 The operation is disabled on the node），`UPSTREAM_FAILED` 为“节点返回失败”（英文 The node reported a failure）。节点开启“禁用远程卸载”时显示“已禁用远程卸载”（英文 Remote uninstall disabled）；待卸载时显示“待卸载”（英文 Uninstall pending）；卸载失败、超时或被禁用时显示记录的原因（dev-master.md M24）。
 
 “…”菜单为圆角浮层，三项各带图标：终端、配置、安装命令。
 
@@ -259,7 +259,7 @@
 
 #### 服务
 
-按钮组：批量删除、新增。列：选择框、ID（“ID(权重)”）、名称、操作（编辑、删除）、目标、覆盖范围（覆盖全部、忽略全部）、特定服务器（节点 ID 列表）、类型、间隔、通知组 ID、触发、告警时要触发的任务、恢复后要触发的任务。
+按钮组：批量删除、新增。列：选择框、ID（“ID(权重)”）、名称、操作（编辑、删除）、目标、运营商、IP 地址类型、覆盖范围（覆盖全部、忽略全部）、特定服务器（节点 ID 列表）、类型、间隔、通知组 ID、触发、告警时要触发的任务、恢复后要触发的任务。
 
 弹窗“创建服务”“编辑服务”（提交按钮为“提交”）：
 

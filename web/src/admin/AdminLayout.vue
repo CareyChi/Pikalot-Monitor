@@ -5,6 +5,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { ChevronDown, Menu, X } from '@lucide/vue'
 import { useSessionStore } from '../shared'
 import { PkButton, PkDropdownMenu } from '../ui'
+import { formatApiError } from './errors'
 import AdminBrand from './components/AdminBrand.vue'
 import AdminThemeToggle from './components/AdminThemeToggle.vue'
 import { useAdminClock } from './clock'
@@ -30,6 +31,7 @@ const currentTime = useAdminClock()
 
 const drawerOpen = ref(false)
 const loggingOut = ref(false)
+const logoutError = ref('')
 const panelVersion = ref<string | null>(null)
 let metaAbortController: AbortController | null = null
 
@@ -99,9 +101,12 @@ function toggleDrawer() {
 async function handleLogout() {
   if (loggingOut.value) return
   loggingOut.value = true
+  logoutError.value = ''
   try {
     await session.logout()
     await router.replace({ name: 'login' })
+  } catch (error) {
+    logoutError.value = formatApiError(error).message
   } finally {
     loggingOut.value = false
   }
@@ -191,6 +196,14 @@ defineExpose({
             </PkButton>
           </div>
         </div>
+
+        <p
+          v-if="logoutError"
+          role="alert"
+          class="pk-admin-link"
+        >
+          {{ logoutError }}
+        </p>
 
         <div class="pk-admin-header__middle">
           <div class="pk-admin-header__welcome">

@@ -112,7 +112,7 @@ export function getNetcardOperatorLabelKey(key: NetcardOperatorKey): string {
  * 按固定三网顺序（ct、cu、cm）规范化分组：
  * - 已有旧组按运营商代码或名称规范化并保留手选 service_ids（去重保序）
  * - 缺失的运营商组初始化为空映射
- * - 非三网遗留组原样保留在 legacy 中，保存时写回，不丢弃
+ * - 非三网遗留组保留在 legacy 中，待管理员明确处理后才能保存
  */
 export function normalizeNetcardGroups(groups: NetcardGroup[]): {
   fixed: Array<{ key: NetcardOperatorKey; name: string; service_ids: number[] }>
@@ -230,20 +230,11 @@ export function buildNetcardSettingsPayload(form: NetcardFormState): NetcardSett
     }
   }
 
-  const fixedGroups: NetcardGroup[] = form.groups.map((group) => ({
-    key: group.key,
-    name: group.name,
-    service_ids: [...group.service_ids],
-  }))
-  const legacyGroups: NetcardGroup[] = form.legacy_groups.map((group) => ({
-    key: group.key,
-    name: group.name,
-    service_ids: [...group.service_ids],
-  }))
+  const { fixed: fixedGroups } = normalizeNetcardGroups(form.groups)
 
   return {
     auto_by_operator: form.auto_by_operator,
-    groups: [...fixedGroups, ...legacyGroups],
+    groups: fixedGroups,
     window_start: form.window_start.trim(),
     window_hours: parseWindowHours(form.window_hours) ?? 12,
     reference_service_id: referenceServiceId,
@@ -340,6 +331,11 @@ export function createNetcardController(deps: NetcardControllerDeps) {
   async function save(): Promise<boolean> {
     formError.value = ''
     fieldErrors.value = {}
+
+    if (form.legacy_groups.length > 0) {
+      formError.value = deps.t?.('settings.netcard.legacyNotice') ?? '请先处理无法归类的旧分组'
+      return false
+    }
 
     if (deps.t) {
       const validationErrors = validateNetcardForm(form, deps.t)

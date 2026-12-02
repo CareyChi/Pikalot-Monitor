@@ -5,7 +5,6 @@ import { Pencil, Plus, Trash2 } from '@lucide/vue'
 import {
   PkButton,
   PkCheckbox,
-  PkEmpty,
   PkTable,
   PkToast,
 } from '../../ui'
@@ -163,8 +162,10 @@ defineExpose({
       tabindex="0"
       bordered
       :loading="controller.loading.value"
+      :empty="!controller.loading.value && controller.services.value.length === 0"
+      :empty-text="t('services.empty')"
     >
-      <thead>
+      <template #head>
         <tr>
           <th class="pk-col-check">
             <PkCheckbox
@@ -210,91 +211,83 @@ defineExpose({
             {{ t('services.columns.recoverTasks') }}
           </th>
         </tr>
-      </thead>
+      </template>
 
-      <tbody>
-        <tr v-if="!controller.loading.value && controller.services.value.length === 0">
-          <td colspan="15">
-            <PkEmpty :text="t('services.empty')" />
-          </td>
-        </tr>
-
-        <tr
-          v-for="service in controller.services.value"
-          :key="service.id"
-        >
-          <td class="pk-col-check">
-            <PkCheckbox
-              :model-value="controller.isSelected(service.id)"
-              :aria-label="t('services.columns.selectRow', { name: service.name })"
-              @update:model-value="(checked) => controller.toggleSelect(service.id, checked)"
-            />
-          </td>
-          <td class="pk-col-id pk-cell-nowrap">
-            {{ service.id }}({{ service.weight }})
-          </td>
-          <td class="pk-col-name">
-            <div class="pk-cell-name">
-              {{ service.name }}
-            </div>
-          </td>
-          <td class="pk-col-actions">
-            <div class="pk-row-actions">
-              <PkButton
-                variant="outline"
-                icon-only
-                size="sm"
-                :aria-label="t('services.actions.edit')"
-                @click="openEdit(service)"
-              >
-                <Pencil
-                  :size="14"
-                  aria-hidden="true"
-                />
-              </PkButton>
-              <PkButton
-                variant="danger"
-                icon-only
-                size="sm"
-                :aria-label="t('services.actions.delete')"
-                @click="openDeleteSingle(service)"
-              >
-                <Trash2
-                  :size="14"
-                  aria-hidden="true"
-                />
-              </PkButton>
-            </div>
-          </td>
-          <td class="pk-col-target">
-            <div class="pk-cell-target">
-              {{ service.target }}
-            </div>
-          </td>
-          <td class="pk-cell-nowrap">{{ t(`services.operators.${service.operator}`) }}</td>
-          <td class="pk-cell-nowrap">{{ service.ip_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</td>
-          <td class="pk-col-cover pk-cell-nowrap">
-            {{ serviceCoverLabel(service) }}
-          </td>
-          <td class="pk-col-servers">
-            <span class="pk-cell-servers">{{ formatServerIdsList(service.server_ids) }}</span>
-          </td>
-          <td class="pk-col-type pk-cell-nowrap">
-            {{ serviceTypeLabel(service) }}
-          </td>
-          <td class="pk-col-interval pk-cell-nowrap">
-            {{ service.interval_secs }}
-          </td>
-          <td>{{ service.notification_group_id ?? '—' }}</td>
-          <td>{{ t(service.enable_trigger_tasks ? 'notifications.yes' : 'notifications.no') }}</td>
-          <td class="pk-col-servers">
-            {{ formatServerIdsList(service.failure_task_ids) }}
-          </td>
-          <td class="pk-col-servers">
-            {{ formatServerIdsList(service.recover_task_ids) }}
-          </td>
-        </tr>
-      </tbody>
+      <tr
+        v-for="service in controller.services.value"
+        :key="service.id"
+      >
+        <td class="pk-col-check">
+          <PkCheckbox
+            :model-value="controller.isSelected(service.id)"
+            :aria-label="t('services.columns.selectRow', { name: service.name })"
+            @update:model-value="(checked) => controller.toggleSelect(service.id, checked)"
+          />
+        </td>
+        <td class="pk-col-id pk-cell-nowrap">
+          {{ service.id }}({{ service.weight }})
+        </td>
+        <td class="pk-col-name">
+          <div class="pk-cell-name">
+            {{ service.name }}
+          </div>
+        </td>
+        <td class="pk-col-actions">
+          <div class="pk-row-actions">
+            <PkButton
+              variant="outline"
+              icon-only
+              size="sm"
+              :aria-label="t('services.actions.edit')"
+              @click="openEdit(service)"
+            >
+              <Pencil
+                :size="14"
+                aria-hidden="true"
+              />
+            </PkButton>
+            <PkButton
+              variant="danger"
+              icon-only
+              size="sm"
+              :aria-label="t('services.actions.delete')"
+              @click="openDeleteSingle(service)"
+            >
+              <Trash2
+                :size="14"
+                aria-hidden="true"
+              />
+            </PkButton>
+          </div>
+        </td>
+        <td class="pk-col-target">
+          <div class="pk-cell-target">
+            {{ service.target }}
+          </div>
+        </td>
+        <td class="pk-cell-nowrap">{{ t(`services.operators.${service.operator}`) }}</td>
+        <td class="pk-cell-nowrap">{{ service.ip_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</td>
+        <td class="pk-col-cover pk-cell-nowrap">
+          {{ serviceCoverLabel(service) }}
+        </td>
+        <td class="pk-col-servers">
+          <span class="pk-cell-servers">{{ formatServerIdsList(service.server_ids) }}</span>
+        </td>
+        <td class="pk-col-type pk-cell-nowrap">
+          {{ serviceTypeLabel(service) }}
+        </td>
+        <td class="pk-col-interval pk-cell-nowrap">
+          {{ service.interval_secs }}
+        </td>
+        <td>{{ service.notification_group_id ?? '—' }}</td>
+        <td>{{ t(service.enable_trigger_tasks ? 'notifications.yes' : 'notifications.no') }}</td>
+        <td class="pk-col-servers">
+          {{ formatServerIdsList(service.failure_task_ids) }}
+        </td>
+        <td class="pk-col-servers">
+          {{ formatServerIdsList(service.recover_task_ids) }}
+        </td>
+      </tr>
     </PkTable>
 
     <ServiceFormDialog

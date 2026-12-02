@@ -378,6 +378,22 @@ EOF
                 [[ -f "$fixture/opt/master-update/timer.sh" && -f "$fixture/opt/master-update/run.sh" ]]
                 if [[ "$scenario" == success ]]; then
                     [[ "$(cat "$db")" == 'migrated DB' && "$(cat "$history")" == 'migrated DB' ]]
+                    local update_dir="$fixture/opt/master-update"
+                    touch "$update_dir/requests/auto-on"
+                    bash "$update_dir/run.sh"
+                    [[ "$(cat "$update_dir/timer-result")" == on ]]
+                    [[ ! -e "$update_dir/requests/auto-on" && ! -e "$update_dir/auto-on.claimed" ]]
+                    [[ -f "$fixture/pikalot-master-update.timer.active" && -f "$update_dir/automatic" ]]
+                    touch "$update_dir/requests/auto-off"
+                    bash "$update_dir/run.sh"
+                    [[ "$(cat "$update_dir/timer-result")" == off ]]
+                    [[ ! -e "$update_dir/requests/auto-off" && ! -e "$update_dir/auto-off.claimed" ]]
+                    [[ ! -e "$fixture/pikalot-master-update.timer.active" && ! -e "$update_dir/automatic" ]]
+                    touch "$update_dir/auto-on.claimed" "$update_dir/requests/auto-off"
+                    bash "$update_dir/run.sh" cleanup
+                    [[ "$(cat "$update_dir/timer-result")" == failed ]]
+                    [[ ! -e "$update_dir/auto-on.claimed" && -e "$update_dir/requests/auto-off" ]]
+                    rm -- "$update_dir/requests/auto-off"
                 fi
             fi
             ;;

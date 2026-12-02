@@ -185,6 +185,29 @@ defineExpose({
         {{ controller.formError.value }}
       </p>
 
+      <div
+        v-if="controller.form.legacy_groups.length"
+        class="pk-netcard-notice"
+        role="alert"
+      >
+        <div class="pk-netcard-notice__text">
+          <p>{{ t('settings.netcard.legacyNotice') }}</p>
+          <div
+            v-for="(group, index) in controller.form.legacy_groups"
+            :key="index"
+          >
+            <span>{{ group.name }} ({{ group.key }}): {{ group.service_ids.join(', ') }}</span>
+            <PkButton
+              variant="outline"
+              size="sm"
+              @click="controller.form.legacy_groups.splice(index, 1)"
+            >
+              {{ t('settings.netcard.removeLegacy') }}
+            </PkButton>
+          </div>
+        </div>
+      </div>
+
       <div class="pk-netcard-section">
         <div class="pk-netcard-field">
           <PkSwitch
@@ -302,7 +325,7 @@ defineExpose({
         <PkButton
           variant="primary"
           type="submit"
-          :disabled="controller.saving.value"
+          :disabled="controller.saving.value || controller.form.legacy_groups.length > 0"
         >
           {{
             controller.saving.value

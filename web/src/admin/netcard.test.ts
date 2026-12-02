@@ -266,12 +266,13 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(buildNetcardSettingsPayload(controller.form).reference_service_id).toBe(20)
   })
 
-  test('读取旧设置并保存时规范化旧组名、保留已有手选服务映射且不丢弃遗留组', async () => {
+  test('旧组规范化去重，未处理的遗留映射阻止保存', async () => {
     const legacySettings: NetcardSettings = {
       auto_by_operator: false,
       groups: [
         { key: 'unicom', name: 'China Unicom', service_ids: [12] },
-        { key: 'telecom', name: '中国电信', service_ids: [11] },
+        { key: 'telecom', name: '中国电信', service_ids: [11, 11] },
+        { key: 'ct', name: '电信', service_ids: [11] },
         { key: 'custom-hk', name: '香港专线', service_ids: [20] },
       ],
       window_start: '14:00',
@@ -295,15 +296,21 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
       { key: 'cm', name: '移动', service_ids: [] },
     ])
 
-    const saved = await controller.save()
-    expect(saved).toBe(true)
+    expect(controller.form.legacy_groups).toEqual([
+      { key: 'custom-hk', name: '香港专线', service_ids: [20] },
+    ])
+    expect(await controller.save()).toBe(false)
+    expect(controller.formError.value).toBeTruthy()
+    expect(put).not.toHaveBeenCalled()
+    controller.form.groups[0]!.service_ids.push(20)
+    controller.form.legacy_groups.splice(0, 1)
+    expect(await controller.save()).toBe(true)
     expect(put).toHaveBeenCalledWith('/api/v1/ext/netcard/settings', {
       auto_by_operator: false,
       groups: [
-        { key: 'ct', name: '电信', service_ids: [11] },
+        { key: 'ct', name: '电信', service_ids: [11, 20] },
         { key: 'cu', name: '联通', service_ids: [12] },
         { key: 'cm', name: '移动', service_ids: [] },
-        { key: 'custom-hk', name: '香港专线', service_ids: [20] },
       ],
       window_start: '14:00',
       window_hours: 12,

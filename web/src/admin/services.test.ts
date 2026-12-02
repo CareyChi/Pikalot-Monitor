@@ -531,6 +531,8 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
     })
     const emptyHtml = await renderToString(emptyApp)
     expect(emptyHtml).toContain('暂无服务监控')
+    expect(emptyHtml).toMatch(/<thead\b[^>]*>(?:<!--[\s\S]*?-->)?<tr\b/)
+    expect(emptyHtml).not.toMatch(/<tbody\b/)
     expect(emptyHtml).not.toContain('role="alert"')
 
     mockPageHttp.get
@@ -555,6 +557,11 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
     expect(listHtml).toContain('https://status.example.com/health')
     expect(listHtml).toContain('1(10)')
     expect(listHtml).toContain('覆盖全部')
+
+    expect(listHtml).toMatch(/<thead\b[^>]*>(?:<!--[\s\S]*?-->)?<tr\b/)
+    expect(listHtml).toMatch(/<tbody\b[^>]*>(?:<!--[\s\S]*?-->)*<tr\b/)
+    expect(listHtml.match(/<thead\b/g)).toHaveLength(1)
+    expect(listHtml.match(/<tbody\b/g)).toHaveLength(1)
 
     const headers = [...listHtml.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) =>
       m[1]!.replace(/<[^>]+>/g, '').trim(),

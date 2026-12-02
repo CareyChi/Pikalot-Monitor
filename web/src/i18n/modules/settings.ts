@@ -119,6 +119,8 @@ export default defineLocaleMessages('settings', {
       noMatchingServices: '没有匹配的监测服务',
       referenceNone: '无',
       themeUnusedNotice: '当前主题不展示此数据',
+      legacyNotice: '以下旧分组无法归入三网。请将需要保留的监测服务手动加入对应运营商分组，再确认移除旧映射。',
+      removeLegacy: '确认移除旧映射',
       module: {
         label: '启用卡片网络信息模块',
         disabledStatus: '已停用，现有配置已保留',
@@ -327,6 +329,7 @@ export default defineLocaleMessages('settings', {
       unavailable: '升级服务未安装，请先通过管理脚本升级主控。',
       loading: '正在读取更新状态...', newVersion: '发现新版本 v{version}',
       latest: '当前渠道无更新（最新 v{version}）', noRelease: '当前渠道暂无发布版本',
+      automaticStates: { pending: '等待设置自动更新', running: '正在设置自动更新', failed: '自动更新定时器设置失败' },
       states: { pending: '等待升级', running: '正在升级', succeeded: '上次更新检查或升级成功', failed: '上次升级失败，请查看主控升级服务日志' },
     },
     loadFailed: '加载系统设置失败',
@@ -524,6 +527,8 @@ export default defineLocaleMessages('settings', {
       noMatchingServices: 'No matching monitors',
       referenceNone: 'None',
       themeUnusedNotice: 'Current theme does not display this data',
+      legacyNotice: 'These legacy groups cannot be mapped to the three carriers. Add any monitors you want to retain to a carrier group, then confirm removal of each legacy mapping.',
+      removeLegacy: 'Confirm removal of legacy mapping',
       module: {
         label: 'Enable Card Network Info module',
         disabledStatus: 'Disabled, existing configuration is preserved',
@@ -732,6 +737,7 @@ export default defineLocaleMessages('settings', {
       unavailable: 'The update service is not installed. Upgrade the master using the management script first.',
       loading: 'Loading update status...', newVersion: 'New version v{version} available',
       latest: 'No update on this channel (latest v{version})', noRelease: 'No release on this channel',
+      automaticStates: { pending: 'Automatic update change pending', running: 'Applying automatic update change', failed: 'Failed to configure the automatic update timer' },
       states: { pending: 'Update pending', running: 'Updating', succeeded: 'Last update check or upgrade succeeded', failed: 'Last update failed; see the master update service log' },
     },
     loadFailed: 'Failed to load system settings',

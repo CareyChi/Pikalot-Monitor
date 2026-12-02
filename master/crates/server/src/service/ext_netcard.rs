@@ -15,9 +15,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{broadcast, Notify},
+    sync::{broadcast, watch, Notify},
     task::JoinHandle,
-    time::{self, Instant, MissedTickBehavior},
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -108,6 +108,10 @@ struct StoredGroup {
 }
 
 fn load_settings(conn: &Connection) -> StorageResult<Settings> {
+    load_settings_with_legacy(conn, false)
+}
+
+fn load_settings_with_legacy(conn: &Connection, include_legacy: bool) -> StorageResult<Settings> {
     let (groups, window_start, window_hours, reference_service_id, auto_by_operator) = conn
         .query_row(
             "SELECT groups, window_start, window_hours, reference_service_id, auto_by_operator
@@ -123,7 +127,7 @@ fn load_settings(conn: &Connection) -> StorageResult<Settings> {
                 ))
             },
         )?;
-    let groups = serde_json::from_str::<Vec<StoredGroup>>(&groups)?
+    let groups: Vec<Group> = serde_json::from_str::<Vec<StoredGroup>>(&groups)?
         .into_iter()
         .map(
             |StoredGroup {
@@ -137,9 +141,15 @@ fn load_settings(conn: &Connection) -> StorageResult<Settings> {
             },
         )
         .collect();
+    let mut normalized = normalize_groups(groups.clone());
+    if include_legacy {
+        normalized.extend(groups.into_iter().filter(|group| {
+            operator_key(&group.key).is_none() && operator_key(&group.name).is_none()
+        }));
+    }
     let settings = Settings {
         auto_by_operator,
-        groups: normalize_groups(groups),
+        groups: normalized,
         window_start,
         window_hours,
         reference_service_id,
@@ -229,7 +239,9 @@ pub(super) struct NetcardService {
 
 impl NetcardService {
     pub(super) async fn settings(&self) -> StorageResult<Settings> {
-        self.database.read(load_settings).await
+        self.database
+            .read(|conn| load_settings_with_legacy(conn, true))
+            .await
     }
 
     pub(super) async fn save_settings(&self, settings: Settings) -> StorageResult<()> {
@@ -264,6 +276,7 @@ impl NetcardService {
     pub(super) fn start(
         database: Arc<Database>,
         events: &MonitoringEvents,
+        open: watch::Receiver<bool>,
         stop: CancellationToken,
     ) -> (Self, JoinHandle<()>) {
         let service = Self {
@@ -273,59 +286,69 @@ impl NetcardService {
             refresh: Arc::default(),
         };
         let events = events.subscribe();
-        let worker = tokio::spawn(service.clone().run(events, stop));
+        let worker = tokio::spawn(service.clone().run(events, open, stop));
         (service, worker)
     }
 
-    async fn run(self, mut events: broadcast::Receiver<MonitoringEvent>, stop: CancellationToken) {
-        let mut poll = time::interval(Duration::from_secs(1));
-        poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    async fn run(
+        self,
+        mut events: broadcast::Receiver<MonitoringEvent>,
+        mut open: watch::Receiver<bool>,
+        stop: CancellationToken,
+    ) {
         let mut next = Instant::now();
         loop {
-            let force = tokio::select! {
+            if !*open.borrow() {
+                *self.cache.write().unwrap() = None;
+                *self.public_cache.lock().unwrap() = None;
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break,
+                    changed = open.changed() => {
+                        if changed.is_err() { break; }
+                        events = events.resubscribe();
+                        next = Instant::now();
+                    }
+                }
+                continue;
+            }
+            tokio::select! {
                 biased;
                 () = stop.cancelled() => break,
-                () = self.refresh.notified() => true,
+                changed = open.changed() => {
+                    if changed.is_err() { break; }
+                    next = Instant::now();
+                    continue;
+                }
+                () = self.refresh.notified() => {},
                 event = events.recv() => match event {
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {},
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                _ = poll.tick() => false,
-            };
+                () = time::sleep_until(next) => {},
+            }
             let started = Instant::now();
-            let due = force || started >= next;
             let result = self
                 .database
                 .read(move |conn| {
                     let tx = conn.unchecked_transaction()?;
                     if !is_open(&tx)? {
-                        return Ok(Refresh::Closed);
-                    }
-                    if !due {
-                        return Ok(Refresh::Current);
+                        return Ok(None);
                     }
                     let settings = load_settings(&tx)?;
                     let now_ms = chrono::Utc::now().timestamp_millis();
-                    Ok(Refresh::Computed(compute_summaries(&tx, settings, now_ms)?))
+                    Ok(Some(compute_summaries(&tx, settings, now_ms)?))
                 })
                 .await;
             match result {
-                Ok(Refresh::Closed) => {
-                    *self.cache.write().unwrap() = None;
-                    next = started;
-                }
-                Ok(Refresh::Current) => {}
-                Ok(Refresh::Computed(summaries)) => {
-                    *self.cache.write().unwrap() = Some(summaries);
-                    next = started + Duration::from_secs(120);
+                Ok(summaries) => {
+                    *self.cache.write().unwrap() = summaries;
                 }
                 Err(error) => {
                     tracing::error!(%error, "卡片网络信息刷新失败");
-                    if due {
-                        next = started + Duration::from_secs(120);
-                    }
                 }
             }
+            next = started + Duration::from_secs(120);
         }
     }
 }
@@ -379,12 +402,6 @@ fn is_open(conn: &Connection) -> StorageResult<bool> {
     Ok(extensions::open_modules(conn, manifest.as_ref())?
         .iter()
         .any(|name| name == "netcard"))
-}
-
-enum Refresh {
-    Closed,
-    Current,
-    Computed(Summaries),
 }
 
 #[cfg(test)]

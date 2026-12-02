@@ -265,6 +265,7 @@ describe('后台外壳导航权限与渲染', () => {
       lastGeneralPath: string | null
       switchSection: (section: 'general' | 'system') => Promise<void>
       handleLogout: () => Promise<void>
+      logoutError: string
     }
 
     async function mountLayoutAt(initialPath: string) {
@@ -314,9 +315,14 @@ describe('后台外壳导航权限与渲染', () => {
     await fromSettings.vm.switchSection('general')
     expect(fromSettings.router.currentRoute.value.path).toBe('/admin/servers')
 
-    // 3. 登出行为沿用 session.logout 并跳转到 login
+    // 3. 登出失败时保留当前会话和路由，成功后跳转到 login
+    vi.mocked(fromSettings.session.logout).mockRejectedValueOnce(new Error('logout failed'))
     await fromSettings.vm.handleLogout()
-    expect(fromSettings.session.logout).toHaveBeenCalledTimes(1)
+    expect(fromSettings.vm.logoutError).toBe('logout failed')
+    expect(fromSettings.router.currentRoute.value.path).toBe('/admin/servers')
+    expect(fromSettings.session.user).not.toBeNull()
+    await fromSettings.vm.handleLogout()
+    expect(fromSettings.session.logout).toHaveBeenCalledTimes(2)
     expect(fromSettings.router.currentRoute.value.name).toBe('login')
   })
 

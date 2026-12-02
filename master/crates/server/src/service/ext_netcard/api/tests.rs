@@ -222,6 +222,34 @@ async fn settings_require_admin_validate_paths_and_notify_after_save() {
     );
     let saved = fixture.service.settings().await.unwrap();
     assert_eq!(saved.groups[0].service_ids, [1]);
+
+    fixture
+        .service
+        .database
+        .write(|tx| {
+            tx.execute(
+                "UPDATE ext_netcard_settings SET groups = ?1 WHERE id = 1",
+                [json!([
+                    {"key": "telecom", "name": "old", "service_ids": [1, 1]},
+                    {"key": "custom", "name": "legacy", "service_ids": [1]}
+                ])
+                .to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let read = request(SETTINGS, Some(&fixture.admin));
+    let result = response_json(fixture.send(read.body(Body::empty()).unwrap()).await).await;
+    assert_eq!(
+        result["data"]["groups"],
+        json!([
+            {"key": "ct", "name": "电信", "service_ids": [1]},
+            {"key": "cu", "name": "联通", "service_ids": []},
+            {"key": "cm", "name": "移动", "service_ids": []},
+            {"key": "custom", "name": "legacy", "service_ids": [1]}
+        ])
+    );
 }
 
 #[tokio::test]
@@ -250,8 +278,13 @@ async fn service_classification_change_refreshes_automatic_groups() {
 
     let events = MonitoringEvents::default();
     let stop = CancellationToken::new();
-    let (service, worker) =
-        NetcardService::start(fixture.service.database.clone(), &events, stop.clone());
+    let (open, state) = tokio::sync::watch::channel(true);
+    let (service, worker) = NetcardService::start(
+        fixture.service.database.clone(),
+        &events,
+        state,
+        stop.clone(),
+    );
     let initial = wait_for_summary(&service).await;
     assert!(!initial.nodes[&1].groups.contains_key("ct"));
 
@@ -288,6 +321,17 @@ async fn service_classification_change_refreshes_automatic_groups() {
     .await
     .unwrap();
     assert!(!Arc::ptr_eq(&initial, &refreshed));
+    open.send_replace(false);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while service.latest(false).is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    open.send_replace(true);
+    let reopened = wait_for_summary(&service).await;
+    assert_eq!(reopened.nodes[&1].groups["ct"].latency_ms, Some(50.0));
 
     stop.cancel();
     worker.await.unwrap();

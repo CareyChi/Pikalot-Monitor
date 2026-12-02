@@ -11,6 +11,8 @@ const ROOT: &str = "/opt/pikalot/master-update";
 const REQUEST: &str = "/opt/pikalot/master-update/requests/update";
 const AUTO_ON: &str = "/opt/pikalot/master-update/requests/auto-on";
 const AUTO_OFF: &str = "/opt/pikalot/master-update/requests/auto-off";
+const AUTO_ON_CLAIMED: &str = "/opt/pikalot/master-update/auto-on.claimed";
+const AUTO_OFF_CLAIMED: &str = "/opt/pikalot/master-update/auto-off.claimed";
 const AUTO_RESULT: &str = "/opt/pikalot/master-update/timer-result";
 const STATUS: &str = "/opt/pikalot/master-update/status";
 const UPDATE_PATH: &str = "pikalot-master-update.path";
@@ -37,6 +39,7 @@ struct UpdateStatus {
     channel: String,
     available: bool,
     automatic: bool,
+    automatic_state: &'static str,
     state: String,
 }
 
@@ -69,7 +72,8 @@ async fn unit_has(unit: &'static str, properties: &'static [&str]) -> bool {
 
 async fn supported() -> bool {
     if !Path::new(ROOT).join("manager.sh").is_file()
-        || !Path::new(ROOT).join("run.sh").is_file()
+        || !fs::read_to_string(Path::new(ROOT).join("run.sh"))
+            .is_ok_and(|script| script.contains("# auto-request-protocol: claim-v1"))
         || !Path::new(ROOT).join("timer.sh").is_file()
         || !Path::new(ROOT).join("requests").is_dir()
     {
@@ -100,7 +104,22 @@ async fn state() -> String {
     state
 }
 
+fn automatic_state() -> &'static str {
+    if Path::new(AUTO_ON).exists() || Path::new(AUTO_OFF).exists() {
+        "pending"
+    } else if Path::new(AUTO_ON_CLAIMED).exists() || Path::new(AUTO_OFF_CLAIMED).exists() {
+        "running"
+    } else {
+        match fs::read_to_string(AUTO_RESULT).as_deref().map(str::trim) {
+            Ok("on" | "off") => "succeeded",
+            Ok("failed") => "failed",
+            _ => "idle",
+        }
+    }
+}
+
 async fn current(channel: UpdateChannel) -> UpdateStatus {
+    let automatic_state = automatic_state();
     let (available, automatic, state) = tokio::join!(
         supported(),
         unit_has(
@@ -118,6 +137,7 @@ async fn current(channel: UpdateChannel) -> UpdateStatus {
         channel: channel.0,
         available,
         automatic,
+        automatic_state,
         state,
     }
 }
@@ -163,14 +183,29 @@ async fn set_auto(
         (AUTO_OFF, "off")
     };
     create_request(request, auto_busy)?;
-    let result = time::timeout(Duration::from_secs(10), async {
-        while request_pending(request)? {
+    let mut queued = QueuedAutoRequest(Some(Path::new(request)));
+    let completion = time::timeout(Duration::from_secs(10), async {
+        while auto_pending()? {
             time::sleep(Duration::from_millis(100)).await;
         }
-        fs::read_to_string(AUTO_RESULT).map_err(io_error)
+        Ok::<(), ApiError>(())
     })
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed, "自动更新定时器设置超时"))??;
+    .await;
+    match completion {
+        Ok(result) => result?,
+        Err(_) => {
+            if queued.cancel()? {
+                return Err(ApiError::new(
+                    ErrorCode::UpstreamFailed,
+                    "自动更新定时器设置超时",
+                ));
+            }
+            if auto_pending()? {
+                return Ok(ok_data(current(channel).await));
+            }
+        }
+    }
+    let result = fs::read_to_string(AUTO_RESULT).map_err(io_error)?;
     if result.trim() == expected {
         let status = current(channel).await;
         if status.available
@@ -199,7 +234,35 @@ fn request_pending(path: impl AsRef<Path>) -> Result<bool, ApiError> {
 }
 
 fn auto_pending() -> Result<bool, ApiError> {
-    Ok(request_pending(AUTO_ON)? || request_pending(AUTO_OFF)?)
+    Ok(request_pending(AUTO_ON)?
+        || request_pending(AUTO_OFF)?
+        || request_pending(AUTO_ON_CLAIMED)?
+        || request_pending(AUTO_OFF_CLAIMED)?)
+}
+
+fn cancel_queued(path: impl AsRef<Path>) -> Result<bool, ApiError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+struct QueuedAutoRequest(Option<&'static Path>);
+
+impl QueuedAutoRequest {
+    fn cancel(&mut self) -> Result<bool, ApiError> {
+        let Some(path) = self.0.take() else {
+            return Ok(false);
+        };
+        cancel_queued(path)
+    }
+}
+
+impl Drop for QueuedAutoRequest {
+    fn drop(&mut self) {
+        let _ = self.cancel();
+    }
 }
 
 fn create_request(path: &str, conflict: fn() -> ApiError) -> Result<(), ApiError> {
@@ -322,6 +385,20 @@ async fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_only_cancels_unclaimed_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let queued = dir.path().join("auto-on");
+        let claimed = dir.path().join("auto-on.claimed");
+        fs::write(&queued, []).unwrap();
+        assert!(matches!(cancel_queued(&queued), Ok(true)));
+        assert!(!queued.exists());
+        fs::write(&queued, []).unwrap();
+        fs::rename(&queued, &claimed).unwrap();
+        assert!(matches!(cancel_queued(&queued), Ok(false)));
+        assert!(claimed.exists());
+    }
 
     #[test]
     fn selects_master_release_by_channel_and_publication_time() {

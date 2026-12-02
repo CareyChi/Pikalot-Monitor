@@ -617,6 +617,7 @@ struct SnapshotStoreInner {
     generation_count: AtomicU64,
     public: RwLock<Arc<PublicSnapshot>>,
     refresh: tokio::sync::Mutex<()>,
+    netcard_open: tokio::sync::watch::Sender<bool>,
     public_net_cache: SingleflightCache<i64, Arc<EncodedBody>, HistoryLoadError>,
     auth_net_cache:
         SingleflightCache<AuthNetCacheKey, Arc<AuthNetHistoryPayload>, HistoryLoadError>,
@@ -693,6 +694,7 @@ impl SnapshotStore {
                 generation_count: AtomicU64::new(0),
                 public: RwLock::new(Arc::new(initial)),
                 refresh: tokio::sync::Mutex::new(()),
+                netcard_open: tokio::sync::watch::channel(false).0,
                 public_net_cache,
                 auth_net_cache,
             }),
@@ -710,6 +712,10 @@ impl SnapshotStore {
         HistoryCacheEvictor {
             inner: Arc::downgrade(&self.inner),
         }
+    }
+
+    pub(super) fn netcard_open(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.inner.netcard_open.subscribe()
     }
 
     pub(super) fn live_cache_control(&self) -> HeaderValue {
@@ -763,6 +769,7 @@ impl SnapshotStore {
         let online = self.inner.presence.count();
         let source = snapshot::load_public_snapshot_source(&self.inner.database).await?;
         let (theme, modules) = theme::current(&self.inner.database, false).await?;
+        let netcard_open = modules.iter().any(|name| name == "netcard");
         let states = self.inner.agent_hub.snapshot_states();
         let state_map: HashMap<i64, NodeLiveState> = states
             .into_iter()
@@ -835,6 +842,13 @@ impl SnapshotStore {
             *guard = next;
         }
         self.inner.generation_count.fetch_add(1, Ordering::Relaxed);
+        self.inner.netcard_open.send_if_modified(|open| {
+            if *open == netcard_open {
+                return false;
+            }
+            *open = netcard_open;
+            true
+        });
 
         for node_id in removed_from_public {
             self.evict_node_history(node_id);
