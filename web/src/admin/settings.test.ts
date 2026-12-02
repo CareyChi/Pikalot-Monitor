@@ -72,6 +72,11 @@ function makeSystemSettings(
     web_use_direct_ip: true,
     agent_real_ip_header: 'X-Real-IP',
     agent_use_direct_ip: true,
+    oauth2_callback_host: '',
+    reserved_hosts: [],
+    ddns_dns_servers: [],
+    ip_change_notify: { enabled: false, cover: 'exclude', server_ids: [], notification_group_id: null, show_full_ip: false },
+    mcp_enabled: false,
     ...overrides,
   }
 }
@@ -298,7 +303,7 @@ describe('纯函数校验与预填规则', () => {
 })
 
 describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', () => {
-  it('渲染加载态、加载失败态，以及加载成功后的本批 10 项字段且不显示后续批次字段', async () => {
+  it('渲染加载态、加载失败态及完整系统设置字段', async () => {
     const loadingHtml = await renderSettingsPageWithSetup()
     expect(loadingHtml).toContain('settings-page__state')
 
@@ -345,9 +350,8 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
     expect(loadedHtml).toContain('使用直连 IP')
     // 未切换主题时不显示主题样例预览
     expect(loadedHtml).not.toContain('pk-theme-preview')
-    // 后续批次字段不出现
-    expect(loadedHtml).not.toContain('OAuth2')
-    expect(loadedHtml).not.toContain('MCP')
+    expect(loadedHtml).toContain('OAuth2')
+    expect(loadedHtml).toContain('MCP')
     // 无迁移时不显示迁移区块
     expect(loadedHtml).not.toContain('连接设置迁移')
   })
@@ -446,7 +450,7 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
 })
 
 describe('保存路径、弹窗分支与端口监听失败处理', () => {
-  it('仅修改系统设置时只提交本批 9 字段给 PATCH /api/v1/settings，不调用连接接口且不弹窗', async () => {
+  it('仅修改系统设置时提交整页字段给 PATCH /api/v1/settings，不调用连接接口且不弹窗', async () => {
     const http = createMockHttp()
     const onToast = vi.fn()
     http.get
@@ -481,6 +485,11 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       web_use_direct_ip: true,
       agent_real_ip_header: 'X-Real-IP',
       agent_use_direct_ip: true,
+      oauth2_callback_host: '',
+      reserved_hosts: [],
+      ddns_dns_servers: [],
+      ip_change_notify: { enabled: false, cover: 'exclude', server_ids: [], notification_group_id: null, show_full_ip: false },
+      mcp_enabled: false,
     })
     expect(http.put).not.toHaveBeenCalled()
     expect(onToast).toHaveBeenCalledWith('保存成功', 'success')

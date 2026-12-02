@@ -1,5 +1,5 @@
 use super::{
-    account::{AuthContext, AuthUser},
+    account::{ApiAuth, AuthContext, TokenAccess},
     agent::{AgentHub, CommandError, NodeEvent},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
 };
@@ -326,7 +326,10 @@ impl NodeUpgradeService {
 }
 
 pub(super) fn mount(router: Router) -> Router {
-    router.route("/api/v1/servers/force-update", post(force_update))
+    router.route(
+        "/api/v1/servers/force-update",
+        post(force_update).layer(Extension(TokenAccess(&["pikalot:server:write"]))),
+    )
 }
 
 #[derive(Serialize)]
@@ -403,12 +406,13 @@ fn parse_ids(value: Value) -> Result<Vec<i64>, ApiError> {
 }
 
 async fn force_update(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(upgrade): Extension<NodeUpgradeService>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let ids = parse_ids(value)?;
+    auth.require_nodes(&ids)?;
     let targets = node::load_upgrade_targets(context.database(), ids, None)
         .await
         .map_err(|error| {

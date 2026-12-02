@@ -4,10 +4,10 @@ export interface AdminNavItem {
   name: string
   to: string
   labelKey: string
+  children?: AdminNavItem[]
 }
 
 /**
- * 返回本批（P1）已注册的后台主导航项。
  * 导航行不含系统设置（仅在用户菜单中，docs/ui.md §4.1）；抽屉菜单与导航行同源。
  */
 export function getAdminNavItems(): AdminNavItem[] {
@@ -22,10 +22,54 @@ export function getAdminNavItems(): AdminNavItem[] {
       to: '/admin/services',
       labelKey: 'admin.nav.services',
     },
+    {
+      name: 'admin-tasks',
+      to: '/admin/tasks',
+      labelKey: 'admin.nav.tasks',
+    },
+    {
+      name: 'admin-notifications',
+      to: '/admin/notifications',
+      labelKey: 'admin.nav.notifications',
+      children: [
+        {
+          name: 'admin-notifications',
+          to: '/admin/notifications',
+          labelKey: 'admin.nav.notifications',
+        },
+        {
+          name: 'admin-alert-rules',
+          to: '/admin/alert-rules',
+          labelKey: 'admin.nav.alertRules',
+        },
+      ],
+    },
+    {
+      name: 'admin-ddns',
+      to: '/admin/ddns',
+      labelKey: 'admin.nav.ddns',
+    },
+    {
+      name: 'admin-nat',
+      to: '/admin/nat',
+      labelKey: 'admin.nav.nat',
+    },
+    {
+      name: 'admin-groups',
+      to: '/admin/groups',
+      labelKey: 'admin.nav.groups',
+    },
   ]
 }
 
-export type SettingsTabKey = 'system' | 'traffic' | 'netcard' | 'themes' | 'online-users' | 'waf'
+export type SettingsTabKey =
+  | 'system'
+  | 'traffic'
+  | 'netcard'
+  | 'themes'
+  | 'online-users'
+  | 'waf'
+  | 'api-tokens'
 
 export interface SettingsTabItem {
   value: SettingsTabKey
@@ -68,6 +112,11 @@ export function getSettingsTabItems(): SettingsTabItem[] {
       value: 'waf',
       to: '/admin/settings/waf',
       labelKey: 'settings.tabs.waf',
+    },
+    {
+      value: 'api-tokens',
+      to: '/admin/settings/api-tokens',
+      labelKey: 'admin.nav.apiTokens',
     },
   ]
 }

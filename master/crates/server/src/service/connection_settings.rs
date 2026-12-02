@@ -1,5 +1,5 @@
 use super::{
-    account::AdminUser,
+    account::{ApiAuth, TokenAccess},
     agent::AgentHub,
     http::{ok_data, ApiError, ApiJson, ErrorCode},
     listeners::Listeners,
@@ -498,12 +498,17 @@ pub(super) fn mount(router: Router) -> Router {
     router
         .route(
             "/api/v1/settings/connection",
-            get(get_connection_settings).put(put_connection_settings),
+            get(get_connection_settings)
+                .put(put_connection_settings)
+                .layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
         )
-        .route("/api/v1/settings/connection/retry", post(retry_connection))
+        .route(
+            "/api/v1/settings/connection/retry",
+            post(retry_connection).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
         .route(
             "/api/v1/settings/connection/close-ports",
-            post(close_connection_ports),
+            post(close_connection_ports).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
         )
 }
 
@@ -796,7 +801,7 @@ fn parse_close_ports_request(value: Value) -> Result<Vec<u16>, ApiError> {
 
 /// API33 迁移状态：`GET /api/v1/settings/connection`
 async fn get_connection_settings(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(service): Extension<ConnectionMigrationService>,
 ) -> Result<Response, ApiError> {
     Ok(ok_data(service.get_status().await?))
@@ -804,7 +809,7 @@ async fn get_connection_settings(
 
 /// API32 保存连接设置：`PUT /api/v1/settings/connection`
 async fn put_connection_settings(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(service): Extension<ConnectionMigrationService>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
@@ -814,7 +819,7 @@ async fn put_connection_settings(
 
 /// API34 重试下发：`POST /api/v1/settings/connection/retry`
 async fn retry_connection(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(service): Extension<ConnectionMigrationService>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
@@ -825,7 +830,7 @@ async fn retry_connection(
 
 /// API35 关闭旧端口：`POST /api/v1/settings/connection/close-ports`
 async fn close_connection_ports(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(service): Extension<ConnectionMigrationService>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {

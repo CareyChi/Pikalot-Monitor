@@ -2,6 +2,7 @@ import { computed, reactive, ref } from 'vue'
 import type { Locale } from '../i18n'
 import { isApiError, type HttpClient } from '../shared'
 import type { ToastVariant } from '../ui'
+import { parseResourceIds } from './alertRules'
 import { formatApiError } from './errors'
 import {
   activateTheme,
@@ -20,6 +21,18 @@ export const MAX_DISPATCH_TIMEOUT_SECS = 3600
 
 export type ProbeMode = 'large' | 'small'
 
+export interface IpChangeNotifyConfig {
+  enabled: boolean
+  cover: 'include' | 'exclude'
+  server_ids: number[]
+  notification_group_id: number | null
+  show_full_ip: boolean
+}
+
+export interface IpChangeNotifyForm extends Omit<IpChangeNotifyConfig, 'server_ids'> {
+  server_ids: string
+}
+
 /** API61 读取系统设置（本批涉及字段） */
 export interface SystemSettingsResponse {
   site_name: string
@@ -33,6 +46,11 @@ export interface SystemSettingsResponse {
   web_use_direct_ip: boolean
   agent_real_ip_header: string
   agent_use_direct_ip: boolean
+  oauth2_callback_host: string
+  reserved_hosts: string[]
+  ddns_dns_servers: string[]
+  ip_change_notify: IpChangeNotifyConfig
+  mcp_enabled: boolean
 }
 
 /** API62 修改系统设置（本批提交字段） */
@@ -101,6 +119,11 @@ export interface SettingsFormState {
   web_use_direct_ip: boolean
   agent_real_ip_header: string
   agent_use_direct_ip: boolean
+  oauth2_callback_host: string
+  reserved_hosts: string
+  ddns_dns_servers: string
+  ip_change_notify: IpChangeNotifyForm
+  mcp_enabled: boolean
 }
 
 export interface ConnectionDialogConfirmPayload {
@@ -223,6 +246,59 @@ function normalizeProbeMode(value: string): ProbeMode {
   return value === 'small' ? 'small' : 'large'
 }
 
+export function normalizeSettingHostname(value: string): string | null {
+  const host = value.trim().toLowerCase().replace(/\.$/, '')
+  if (!host || host.length > 253 || !/[a-z]/.test(host.split('.').at(-1) ?? '')) return null
+  return host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ? host : null
+}
+
+export function normalizeCallbackHost(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const address = parseHostPort(trimmed)
+  if (address) {
+    const host = normalizeSettingHostname(address.host)
+    return host ? `${host}:${address.port}` : null
+  }
+  return normalizeSettingHostname(trimmed)
+}
+
+function isIpAddress(value: string): boolean {
+  if (value.includes(':')) {
+    try {
+      return new URL(`http://[${value}]/`).hostname.startsWith('[')
+    } catch {
+      return false
+    }
+  }
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value) && value.split('.').every((part) => String(Number(part)) === part && Number(part) <= 255)
+}
+
+export function validDnsServer(value: string): boolean {
+  if (isIpAddress(value)) return true
+  const address = parseHostPort(value)
+  return address !== null && isIpAddress(address.host.replace(/^\[|\]$/g, ''))
+}
+
+function commaValues(value: string): string[] {
+  return value.trim() ? value.split(',').map((item) => item.trim()) : []
+}
+
+export function validateP5Settings(form: SettingsFormState, t: (key: string) => string): Record<string, string> {
+  const errors: Record<string, string> = {}
+  if (normalizeCallbackHost(form.oauth2_callback_host) === null) errors.oauth2_callback_host = t('settingsP5.validation.callbackHost')
+  if (commaValues(form.reserved_hosts).some((host) => normalizeSettingHostname(host) === null)) {
+    errors.reserved_hosts = t('settingsP5.validation.reservedHosts')
+  }
+  if (commaValues(form.ddns_dns_servers).some((address) => !validDnsServer(address))) {
+    errors.ddns_dns_servers = t('settingsP5.validation.dnsServers')
+  }
+  if (parseResourceIds(form.ip_change_notify.server_ids) === null) {
+    errors['ip_change_notify.server_ids'] = t('settingsP5.validation.serverIds')
+  }
+  return errors
+}
+
 function buildSystemSettingsPayload(
   form: SettingsFormState,
   defaultPacketSize: number,
@@ -240,6 +316,11 @@ function buildSystemSettingsPayload(
     web_use_direct_ip: form.web_use_direct_ip,
     agent_real_ip_header: form.agent_real_ip_header,
     agent_use_direct_ip: form.agent_use_direct_ip,
+    oauth2_callback_host: normalizeCallbackHost(form.oauth2_callback_host)!,
+    reserved_hosts: commaValues(form.reserved_hosts).map((host) => normalizeSettingHostname(host)!),
+    ddns_dns_servers: commaValues(form.ddns_dns_servers),
+    ip_change_notify: { ...form.ip_change_notify, server_ids: parseResourceIds(form.ip_change_notify.server_ids)! },
+    mcp_enabled: form.mcp_enabled,
   }
 }
 
@@ -258,7 +339,16 @@ function isSystemSettingsChanged(
     saved.web_real_ip_header !== next.web_real_ip_header ||
     saved.web_use_direct_ip !== next.web_use_direct_ip ||
     saved.agent_real_ip_header !== next.agent_real_ip_header ||
-    saved.agent_use_direct_ip !== next.agent_use_direct_ip
+    saved.agent_use_direct_ip !== next.agent_use_direct_ip ||
+    saved.oauth2_callback_host !== next.oauth2_callback_host ||
+    JSON.stringify(saved.reserved_hosts) !== JSON.stringify(next.reserved_hosts) ||
+    JSON.stringify(saved.ddns_dns_servers) !== JSON.stringify(next.ddns_dns_servers) ||
+    saved.ip_change_notify.enabled !== next.ip_change_notify.enabled ||
+    saved.ip_change_notify.cover !== next.ip_change_notify.cover ||
+    JSON.stringify(saved.ip_change_notify.server_ids) !== JSON.stringify(next.ip_change_notify.server_ids) ||
+    saved.ip_change_notify.notification_group_id !== next.ip_change_notify.notification_group_id ||
+    saved.ip_change_notify.show_full_ip !== next.ip_change_notify.show_full_ip ||
+    saved.mcp_enabled !== next.mcp_enabled
   )
 }
 
@@ -300,6 +390,11 @@ export function createSettingsController(options: SettingsControllerOptions) {
     web_use_direct_ip: true,
     agent_real_ip_header: '',
     agent_use_direct_ip: true,
+    oauth2_callback_host: '',
+    reserved_hosts: '',
+    ddns_dns_servers: '',
+    ip_change_notify: { enabled: false, cover: 'exclude', server_ids: '', notification_group_id: null, show_full_ip: false },
+    mcp_enabled: false,
   })
 
   // 连接设置保存弹窗状态
@@ -372,6 +467,11 @@ export function createSettingsController(options: SettingsControllerOptions) {
       web_use_direct_ip: settings.web_use_direct_ip,
       agent_real_ip_header: settings.agent_real_ip_header,
       agent_use_direct_ip: settings.agent_use_direct_ip,
+      oauth2_callback_host: settings.oauth2_callback_host,
+      reserved_hosts: [...settings.reserved_hosts],
+      ddns_dns_servers: [...settings.ddns_dns_servers],
+      ip_change_notify: { ...settings.ip_change_notify, server_ids: [...settings.ip_change_notify.server_ids] },
+      mcp_enabled: settings.mcp_enabled,
     }
     savedConnection.value = connection
     themes.value = themeList
@@ -390,6 +490,11 @@ export function createSettingsController(options: SettingsControllerOptions) {
     form.web_use_direct_ip = savedSettings.value.web_use_direct_ip
     form.agent_real_ip_header = savedSettings.value.agent_real_ip_header
     form.agent_use_direct_ip = savedSettings.value.agent_use_direct_ip
+    form.oauth2_callback_host = savedSettings.value.oauth2_callback_host
+    form.reserved_hosts = savedSettings.value.reserved_hosts.join(', ')
+    form.ddns_dns_servers = savedSettings.value.ddns_dns_servers.join(', ')
+    form.ip_change_notify = { ...savedSettings.value.ip_change_notify, server_ids: savedSettings.value.ip_change_notify.server_ids.join(', ') }
+    form.mcp_enabled = savedSettings.value.mcp_enabled
 
     form.panel_port = String(connection.panel_port)
     form.agent_address = connection.agent_address
@@ -489,7 +594,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     defaultPacketSize: number
     dispatchTimeoutSecs: number
   } | null {
-    const errors: Record<string, string> = {}
+    const errors = validateP5Settings(form, options.t)
     const panelPort = parseStrictPort(form.panel_port)
     if (panelPort === null) {
       errors.panel_port = options.t('settings.validation.panelPortRange')
@@ -539,6 +644,11 @@ export function createSettingsController(options: SettingsControllerOptions) {
       web_use_direct_ip: updated.web_use_direct_ip,
       agent_real_ip_header: updated.agent_real_ip_header,
       agent_use_direct_ip: updated.agent_use_direct_ip,
+      oauth2_callback_host: updated.oauth2_callback_host,
+      reserved_hosts: [...updated.reserved_hosts],
+      ddns_dns_servers: [...updated.ddns_dns_servers],
+      ip_change_notify: { ...updated.ip_change_notify, server_ids: [...updated.ip_change_notify.server_ids] },
+      mcp_enabled: updated.mcp_enabled,
     }
     return true
   }
@@ -699,6 +809,13 @@ export function createSettingsController(options: SettingsControllerOptions) {
         errors.dispatch_timeout_secs = options.t('settings.validation.dispatchTimeoutRange')
       }
       fieldErrors.value = errors
+      return false
+    }
+
+    const p5Errors = validateP5Settings(form, options.t)
+    if (Object.keys(p5Errors).length > 0) {
+      dialogOpen.value = false
+      fieldErrors.value = p5Errors
       return false
     }
 

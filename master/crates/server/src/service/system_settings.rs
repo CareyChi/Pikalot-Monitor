@@ -1,11 +1,12 @@
 use super::{
-    account::{AdminUser, AuthContext},
+    account::{ApiAuth, AuthContext, TokenAccess},
     http::{ok_data, ApiError, ApiJson, ClientIps, ErrorCode, IpSource},
+    mcp::McpContext,
 };
 use axum::{http::HeaderName, response::Response, routing::get, Extension, Router};
 use pikalot_core::{
     monitoring::MonitoringEvents,
-    settings::{load_system_settings, update_system_settings_and_monitoring},
+    settings::{load_system_settings, p5},
     storage::Result as StorageResult,
 };
 use serde::Deserialize;
@@ -13,18 +14,29 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(super) fn mount(router: Router) -> Router {
-    router.route("/api/v1/settings", get(read_settings).patch(write_settings))
+    router.route(
+        "/api/v1/settings",
+        get(read_settings)
+            .patch(write_settings)
+            .layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+    )
 }
 
 fn internal<T>(result: StorageResult<T>) -> Result<T, ApiError> {
     result.map_err(|error| {
+        if let Some(validation) = error.downcast_ref::<p5::ValidationError>() {
+            return ApiError::validation("请检查请求字段", validation.0.clone());
+        }
+        if error.is::<p5::ScopeError>() {
+            return ApiError::new(ErrorCode::Forbidden, "IP通知超出API令牌节点范围");
+        }
         tracing::error!(%error, "系统设置存储操作失败");
         ApiError::new(ErrorCode::Internal, "系统设置存储操作失败")
     })
 }
 
 async fn read_settings(
-    _admin: AdminUser,
+    _admin: ApiAuth,
     Extension(context): Extension<AuthContext>,
 ) -> Result<Response, ApiError> {
     Ok(ok_data(internal(
@@ -38,13 +50,15 @@ struct IpSourceSettings {
     web_use_direct_ip: bool,
     agent_real_ip_header: String,
     agent_use_direct_ip: bool,
+    mcp_enabled: bool,
 }
 
 async fn write_settings(
-    _admin: AdminUser,
+    admin: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(ips): Extension<ClientIps>,
     Extension(events): Extension<MonitoringEvents>,
+    mcp: Option<Extension<McpContext>>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let Value::Object(updates) = value else {
@@ -62,6 +76,7 @@ async fn write_settings(
             "web_real_ip_header" | "agent_real_ip_header" => value
                 .as_str()
                 .is_some_and(|name| name.is_empty() || name.parse::<HeaderName>().is_ok()),
+            key if p5::is_key(key) => true,
             _ => false,
         };
         if !valid {
@@ -73,9 +88,10 @@ async fn write_settings(
     }
 
     Ok(ok_data(internal(
-        update_system_settings_and_monitoring(
+        p5::update(
             context.database(),
             updates,
+            admin.node_access().clone(),
             events,
             move |settings| {
                 let settings: IpSourceSettings =
@@ -83,7 +99,12 @@ async fn write_settings(
                 let web = IpSource::new(settings.web_use_direct_ip, settings.web_real_ip_header)?;
                 let agent =
                     IpSource::new(settings.agent_use_direct_ip, settings.agent_real_ip_header)?;
-                Ok(move || ips.update_sources(web, agent))
+                Ok(move || {
+                    ips.update_sources(web, agent);
+                    if let Some(Extension(mcp)) = mcp {
+                        mcp.set_enabled(settings.mcp_enabled);
+                    }
+                })
             },
         )
         .await,
@@ -380,3 +401,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod p5_tests;

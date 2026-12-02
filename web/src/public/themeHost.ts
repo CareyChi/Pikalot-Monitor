@@ -478,6 +478,7 @@ export function createPublicThemeHost(options: PublicThemeHostOptions): PublicTh
     poller.stop()
     unsubscribeIdentity()
     stopRegionWatch()
+    themeContext.disposeResourceHistory()
   }
 
   function ensureExtensionsLoaded(): void {

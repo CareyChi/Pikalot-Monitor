@@ -54,7 +54,7 @@ describe('在线用户与 WAF 权限与导航', () => {
     expect(adminMenu.some((item) => item.key === 'settings')).toBe(true)
 
     const tabs = getSettingsTabItems()
-    expect(tabs.map((item) => item.value)).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf'])
+    expect(tabs.map((item) => item.value)).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf', 'api-tokens'])
     expect(tabs.map((item) => item.to)).toEqual([
       '/admin/settings',
       '/admin/settings/traffic',
@@ -62,6 +62,7 @@ describe('在线用户与 WAF 权限与导航', () => {
       '/admin/settings/themes',
       '/admin/settings/online-users',
       '/admin/settings/waf',
+      '/admin/settings/api-tokens',
     ])
   })
 })

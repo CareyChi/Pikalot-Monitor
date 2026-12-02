@@ -1111,3 +1111,12 @@ async fn file_stream_uploads_and_recovers_after_failure() {
 
 #[path = "terminal/tests.rs"]
 mod terminal;
+
+#[path = "command/control_tests.rs"]
+mod command;
+
+#[path = "file_management/delete_tests.rs"]
+mod file_delete;
+
+#[path = "nat/control_tests.rs"]
+mod nat;

@@ -11,7 +11,7 @@ pub(super) struct SettingsBody {
 }
 
 pub(super) async fn get_values(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
 ) -> Result<Response, ApiError> {
@@ -32,7 +32,7 @@ pub(super) async fn get_values(
 }
 
 pub(super) async fn put_values(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
     ApiJson(body): ApiJson<SettingsBody>,
@@ -41,7 +41,7 @@ pub(super) async fn put_values(
 }
 
 pub(super) async fn reset_values(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
 ) -> Result<Response, ApiError> {

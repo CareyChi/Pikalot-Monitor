@@ -1,8 +1,9 @@
 use crate::{
+    api_token::NodeAccess,
     settings::load_monitor_defaults,
     storage::{valid_agent_address, Database, Result, Transaction},
 };
-use rusqlite::{named_params, params, Connection, Row};
+use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, net::IpAddr};
 use tokio::sync::broadcast;
@@ -153,6 +154,7 @@ pub struct MonitoringService {
 #[derive(Debug)]
 pub enum ServiceError {
     NotFound,
+    Forbidden,
     Validation(BTreeMap<String, String>),
 }
 
@@ -160,6 +162,7 @@ impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => f.write_str("监测服务不存在"),
+            Self::Forbidden => f.write_str("监测覆盖范围超出 API 令牌授权"),
             Self::Validation(_) => f.write_str("请检查请求字段"),
         }
     }
@@ -204,11 +207,16 @@ fn valid_target(kind: &str, target: &str) -> bool {
 }
 
 impl ServiceConfig {
-    fn covers(&self, node_id: i64) -> bool {
+    pub fn covers(&self, node_id: i64) -> bool {
         self.server_ids.contains(&node_id) == (self.cover == "include")
     }
 
-    fn validate(&self, nodes: &BTreeMap<i64, bool>) -> Result<()> {
+    fn validate(
+        &self,
+        connection: &Connection,
+        nodes: &BTreeMap<i64, bool>,
+        access: &NodeAccess,
+    ) -> Result<()> {
         let mut fields = BTreeMap::new();
         for (field, valid) in [
             ("name", !self.name.trim().is_empty()),
@@ -238,20 +246,30 @@ impl ServiceConfig {
                 fields.insert(field.into(), "invalid".into());
             }
         }
-        for (field, valid) in [
-            (
-                "server_ids",
-                self.server_ids.iter().all(|id| nodes.contains_key(id)),
-            ),
-            (
-                "notification_group_id",
-                self.notification_group_id.is_none(),
-            ),
-            ("failure_task_ids", self.failure_task_ids.is_empty()),
-            ("recover_task_ids", self.recover_task_ids.is_empty()),
+        if !self.server_ids.iter().all(|id| nodes.contains_key(id)) {
+            fields.insert("server_ids".into(), "invalid_reference".into());
+        }
+        if let Some(id) = self.notification_group_id {
+            if !crate::notification::group_exists(connection, id)? {
+                fields.insert("notification_group_id".into(), "invalid_reference".into());
+            }
+        }
+        for (field, ids) in [
+            ("failure_task_ids", &self.failure_task_ids),
+            ("recover_task_ids", &self.recover_task_ids),
         ] {
-            if !valid {
-                fields.insert(field.into(), "invalid_reference".into());
+            for id in ids {
+                match crate::task::find_in_conn(connection, *id, access) {
+                    Ok(_) => {}
+                    Err(error)
+                        if error.downcast_ref::<crate::task::TaskError>().is_some_and(
+                            |error| matches!(error, crate::task::TaskError::NotFound),
+                        ) =>
+                    {
+                        fields.insert(field.into(), "invalid_reference".into());
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         if !fields.is_empty() {
@@ -395,15 +413,28 @@ fn find(connection: &Connection, id: i64, scope: Option<i64>) -> Result<Monitori
     read_service(row)
 }
 
-pub async fn is_accessible(database: &Database, id: i64, scope: Option<i64>) -> Result<bool> {
+pub async fn is_accessible(
+    database: &Database,
+    id: i64,
+    scope: Option<i64>,
+    access: NodeAccess,
+) -> Result<bool> {
     database
         .read(move |connection| {
-            Ok(connection.query_row(
-                "SELECT EXISTS (SELECT 1 FROM services WHERE id = ?1
-                    AND (?2 IS NULL OR owner_id = ?2))",
-                params![id, scope],
-                |row| row.get(0),
-            )?)
+            let config: Option<(String, String)> = connection
+                .query_row(
+                    "SELECT cover, server_ids FROM services WHERE id = ?1
+                    AND (?2 IS NULL OR owner_id = ?2)",
+                    params![id, scope],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match config {
+                Some((cover, ids)) => {
+                    Ok(access.allows_cover(&cover, &serde_json::from_str::<Vec<i64>>(&ids)?))
+                }
+                None => Ok(false),
+            }
         })
         .await
 }
@@ -420,13 +451,14 @@ pub async fn save(
     config: ServiceConfig,
     now: i64,
 ) -> Result<MonitoringService> {
-    save_with_completion(database, events, write, config, now, || {}).await
+    save_with_completion(database, events, write, NodeAccess::All, config, now, || {}).await
 }
 
 pub async fn save_with_completion(
     database: &Database,
     events: &MonitoringEvents,
     write: ServiceWrite,
+    access: NodeAccess,
     mut config: ServiceConfig,
     now: i64,
     after_commit: impl FnOnce() + Send + 'static,
@@ -436,11 +468,17 @@ pub async fn save_with_completion(
             ServiceWrite::Create { owner_id } => (None, owner_id, None),
             ServiceWrite::Replace { id, scope } => {
                 let previous = find(tx, id, scope)?;
+                if !access.allows_cover(&previous.config.cover, &previous.config.server_ids) {
+                    return Err(ServiceError::NotFound.into());
+                }
                 (Some(id), previous.owner_id, Some(previous.config))
             }
         };
+        if !access.allows_cover(&config.cover, &config.server_ids) {
+            return Err(ServiceError::Forbidden.into());
+        }
         let nodes = owner_nodes(tx, service_owner_scope(tx, owner_id)?)?;
-        config.validate(&nodes)?;
+        config.validate(tx, &nodes, &access)?;
         let (default_size, default_mode) = load_monitor_defaults(tx)?;
         if config.kind == "tcp" && config.probe_mode.is_none() {
             config.probe_mode = Some(previous.as_ref().and_then(|config| config.probe_mode).unwrap_or(default_mode));
@@ -498,13 +536,14 @@ pub async fn delete(
     scope: Option<i64>,
     ids: Vec<i64>,
 ) -> Result<()> {
-    delete_with_completion(database, events, scope, ids, || {}).await
+    delete_with_completion(database, events, scope, NodeAccess::All, ids, || {}).await
 }
 
 pub async fn delete_with_completion(
     database: &Database,
     events: &MonitoringEvents,
     scope: Option<i64>,
+    access: NodeAccess,
     ids: Vec<i64>,
     after_commit: impl FnOnce() + Send + 'static,
 ) -> Result<()> {
@@ -518,6 +557,10 @@ pub async fn delete_with_completion(
                 AND (?2 IS NULL OR owner_id = ?2)",
                 )?;
                 for id in ids {
+                    let service = find(tx, id, scope)?;
+                    if !access.allows_cover(&service.config.cover, &service.config.server_ids) {
+                        return Err(ServiceError::NotFound.into());
+                    }
                     if delete.execute(params![id, scope])? == 0 {
                         return Err(ServiceError::NotFound.into());
                     }
@@ -589,7 +632,10 @@ pub struct ProbeWrite {
     pub certificate: Option<Certificate>,
 }
 
-pub async fn write_probe_result(database: &Database, result: ProbeWrite) -> Result<()> {
+pub async fn write_probe_result(
+    database: &Database,
+    result: ProbeWrite,
+) -> Result<Option<ServiceConfig>> {
     database
         .write(move |tx| {
             // 记录无外键。检查和写入共用同一个写事务，防止与删除或改配置交错。
@@ -604,7 +650,7 @@ pub async fn write_probe_result(database: &Database, result: ProbeWrite) -> Resu
                 |row| row.get(0),
             )?;
             if !accepted {
-                return Ok(());
+                return Ok(None);
             }
             if let Some(latency) = result.latency_ms {
                 tx.execute(
@@ -623,7 +669,10 @@ pub async fn write_probe_result(database: &Database, result: ProbeWrite) -> Resu
                     params![result.service_id, cert.not_after, cert.issuer, cert.sha256, result.received_at],
                 )?;
             }
-            Ok(())
+            Ok(Some(find(tx, result.service_id, None)?.config))
         })
         .await
 }
+
+#[cfg(test)]
+mod p5_notify_tests;

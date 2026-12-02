@@ -1,5 +1,5 @@
 use super::{
-    account::AuthUser,
+    account::{ApiAuth, TokenAccess},
     http::{ok_data, ApiError, ErrorCode},
     snapshot::{HistoryLoadError, HistoryRange, SnapshotStore},
 };
@@ -14,38 +14,53 @@ use std::collections::BTreeMap;
 
 pub(super) fn mount(router: Router) -> Router {
     router
-        .route("/api/v1/live", get(auth_live))
-        .route("/api/v1/meta", get(auth_meta))
-        .route("/api/v1/nodes/{id}/net", get(auth_node_net))
+        .route(
+            "/api/v1/live",
+            get(auth_live).layer(Extension(TokenAccess(&["pikalot:inventory:read"]))),
+        )
+        .route(
+            "/api/v1/meta",
+            get(auth_meta).layer(Extension(TokenAccess(&["pikalot:inventory:read"]))),
+        )
+        .route(
+            "/api/v1/nodes/{id}/net",
+            get(auth_node_net).layer(Extension(TokenAccess(&["pikalot:server:read"]))),
+        )
 }
 
 /// API19 认证实时快照：`GET /api/v1/live`
 async fn auth_live(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(store): Extension<SnapshotStore>,
 ) -> Result<Response, ApiError> {
-    let payload = store.build_auth_live().await.map_err(|error| {
-        tracing::error!(%error, "生成认证实时快照失败");
-        ApiError::new(ErrorCode::Internal, "主控内部错误")
-    })?;
+    let payload = store
+        .build_auth_live(auth.node_access())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "生成认证实时快照失败");
+            ApiError::new(ErrorCode::Internal, "主控内部错误")
+        })?;
     Ok(ok_data(payload))
 }
 
 /// API20 认证元数据：`GET /api/v1/meta`
 async fn auth_meta(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(store): Extension<SnapshotStore>,
 ) -> Result<Response, ApiError> {
-    let payload = store.build_auth_meta().await.map_err(|error| {
-        tracing::error!(%error, "生成认证元数据失败");
-        ApiError::new(ErrorCode::Internal, "主控内部错误")
-    })?;
+    let payload = store
+        .build_auth_meta(auth.node_access())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "生成认证元数据失败");
+            ApiError::new(ErrorCode::Internal, "主控内部错误")
+        })?;
     Ok(ok_data(payload))
 }
 
 /// API21 节点网络历史：`GET /api/v1/nodes/<id>/net?range=1d|7d|30d`
 async fn auth_node_net(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(store): Extension<SnapshotStore>,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
@@ -55,6 +70,10 @@ async fn auth_node_net(
         .ok()
         .filter(|&value| value > 0)
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "节点不存在"))?;
+
+    if !auth.node_access().allows(node_id) {
+        return Err(ApiError::new(ErrorCode::NotFound, "节点不存在"));
+    }
 
     let exists = snapshot::auth_node_exists(store.database(), node_id)
         .await

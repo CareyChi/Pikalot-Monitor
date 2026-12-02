@@ -26,11 +26,15 @@ import {
   type ServiceWritePayload,
 } from '../services'
 import ServiceServerMultiSelect from './ServiceServerMultiSelect.vue'
+import NotificationGroupSelect from './NotificationGroupSelect.vue'
+import type { AdminNotificationGroup } from '../notifications'
+import '../resourceForms.css'
 
 const props = defineProps<{
   open: boolean
   service: AdminService | null
   servers: ServiceServerOption[]
+  groups: AdminNotificationGroup[]
   defaults: ServiceDefaults
   onSubmitService: (payload: ServiceWritePayload, editingId: number | null) => Promise<AdminService>
 }>()
@@ -121,6 +125,12 @@ function onCoverChange(value: string): void {
 function handleOpenChange(next: boolean): void {
   if (submitting.value && !next) return
   emit('update:open', next)
+}
+
+function taskFieldError(field: string): string {
+  return Object.entries(fieldErrors.value)
+    .filter(([key]) => key === field || key.startsWith(`${field}.`))
+    .map(([, message]) => message).join('; ')
 }
 
 async function handleSubmit(): Promise<boolean> {
@@ -383,6 +393,73 @@ defineExpose({
           :disabled="submitting"
           :error="fieldErrors.server_ids"
           :highlight-unsupported-large-packet="isTcpLarge"
+        />
+      </div>
+      <div class="pk-service-form__field">
+        <label
+          class="pk-service-form__label"
+          for="service-notification-group"
+        >
+          {{ t('services.fields.notificationGroup') }}
+        </label>
+        <NotificationGroupSelect
+          id="service-notification-group"
+          v-model="form.notification_group_id"
+          :groups="groups"
+          :disabled="submitting"
+          :error="fieldErrors.notification_group_id"
+        />
+      </div>
+      <PkCheckbox
+        v-model="form.notify_failure"
+        :label="t('services.fields.notifyFailure')"
+        :disabled="submitting"
+      />
+      <div
+        v-for="field in (['max_latency_ms', 'min_latency_ms'] as const)"
+        :key="field"
+        class="pk-service-form__field"
+      >
+        <label
+          class="pk-service-form__label"
+          :for="`service-${field}`"
+        >
+          {{ t(field === 'max_latency_ms' ? 'services.fields.maxLatency' : 'services.fields.minLatency') }}
+        </label>
+        <PkInput
+          :id="`service-${field}`"
+          v-model="form[field]"
+          type="number"
+          :disabled="submitting"
+          :error="fieldErrors[field]"
+        />
+      </div>
+      <PkCheckbox
+        v-model="form.notify_latency"
+        :label="t('services.fields.notifyLatency')"
+        :disabled="submitting"
+      />
+      <PkCheckbox
+        v-model="form.enable_trigger_tasks"
+        :label="t('services.fields.enableTriggerTasks')"
+        :disabled="submitting"
+      />
+      <div
+        v-for="field in (['failure_task_ids', 'recover_task_ids'] as const)"
+        :key="field"
+        class="pk-service-form__field"
+      >
+        <label
+          class="pk-service-form__label"
+          :for="`service-${field}`"
+        >
+          {{ t(field === 'failure_task_ids' ? 'services.fields.failureTasks' : 'services.fields.recoverTasks') }}
+        </label>
+        <PkInput
+          :id="`service-${field}`"
+          v-model="form[field]"
+          :disabled="submitting"
+          :error="taskFieldError(field)"
         />
       </div>
     </form>

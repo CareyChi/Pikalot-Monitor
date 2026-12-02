@@ -1,3 +1,9 @@
+#[path = "task_channel.rs"]
+mod task_channel;
+#[cfg(test)]
+pub(crate) use task_channel::tests::TaskTestPeer;
+pub(crate) use task_channel::TaskCompletion;
+
 use super::{
     account::Clock,
     connection_settings::MigrationHandler,
@@ -339,6 +345,7 @@ struct AgentHubInner {
     uuid_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     events: broadcast::Sender<NodeEvent>,
     results: broadcast::Sender<AgentResult>,
+    task_results: task_channel::TaskReplies,
     probe_results: OnceLock<mpsc::Sender<super::probe_scheduler::ReceivedProbe>>,
     monitoring_events: OnceLock<pikalot_core::monitoring::MonitoringEvents>,
     probe_cleanup: OnceLock<super::probe_scheduler::ProbeCleanup>,
@@ -416,6 +423,7 @@ impl AgentHub {
                 uuid_locks: Mutex::new(HashMap::new()),
                 events,
                 results,
+                task_results: task_channel::TaskReplies::default(),
                 probe_results: OnceLock::new(),
                 monitoring_events: OnceLock::new(),
                 probe_cleanup: OnceLock::new(),
@@ -1423,6 +1431,12 @@ impl AgentHub {
     }
 
     fn unregister_connection(&self, node_id: i64, uuid: String, conn_id: u64) {
+        self.inner
+            .relays
+            .disconnect_nat_connection(node_id, conn_id);
+        self.inner
+            .relays
+            .disconnect_mcp_connection(node_id, conn_id);
         let mut guard = self.inner.hub_state.write().unwrap();
         let is_current = guard
             .connections
@@ -1432,6 +1446,7 @@ impl AgentHub {
             return;
         }
         guard.connections.remove(&node_id);
+        self.inner.task_results.disconnected(node_id, conn_id);
         if guard
             .uninstalling
             .get(&node_id)
@@ -1525,6 +1540,11 @@ impl AgentHub {
             || !guard.states.contains_key(&node_id)
         {
             return false;
+        }
+        if let AgentResultPayload::TaskResult(result) = &payload {
+            self.inner
+                .task_results
+                .deliver(node_id, conn_id, result.clone());
         }
         if self
             .inner

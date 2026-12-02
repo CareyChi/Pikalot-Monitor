@@ -16,6 +16,7 @@ enum Request {
     List { path: String },
     Download { path: String },
     Upload { path: String, size: u64 },
+    Delete { path: String },
 }
 
 #[derive(Serialize)]
@@ -70,6 +71,10 @@ pub(crate) async fn serve(mut socket: Socket) -> Result<(), AgentError> {
                             )
                             .await?
                         }
+                        Err(error) => send_error(&mut socket, &error.to_string()).await?,
+                    },
+                    Ok(Request::Delete { path }) => match delete(&path).await {
+                        Ok(()) => send_reply(&mut socket, Reply::Done).await?,
                         Err(error) => send_error(&mut socket, &error.to_string()).await?,
                     },
                     Ok(Request::Download { path }) => download(&mut socket, &path).await?,
@@ -169,6 +174,22 @@ async fn list(path: &str) -> std::io::Result<Vec<Entry>> {
         });
     }
     Ok(reply)
+}
+
+async fn delete(path: &str) -> std::io::Result<()> {
+    let file_type = fs::symlink_metadata(path).await?.file_type();
+    #[cfg(windows)]
+    let is_dir = {
+        use std::os::windows::fs::FileTypeExt;
+        file_type.is_dir() || file_type.is_symlink_dir()
+    };
+    #[cfg(not(windows))]
+    let is_dir = file_type.is_dir();
+    if is_dir {
+        fs::remove_dir(path).await
+    } else {
+        fs::remove_file(path).await
+    }
 }
 
 async fn download(socket: &mut Socket, path: &str) -> Result<(), AgentError> {

@@ -4,6 +4,7 @@ import uPlot from 'uplot'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { PkCard } from '../../ui'
 import { computeAdaptiveMax, measureYAxisSize } from './format'
+import { formatResourceTime } from './resourceHistory'
 
 export interface RealtimeSeriesSpec {
   /** CSS 变量名（例如 --pk-chart-cpu），由计算样式解析供 Canvas 绘制 */
@@ -22,11 +23,13 @@ const props = withDefaults(
     minAdaptiveMax?: number
     formatYAxis?: (val: number) => string
     height?: number
+    absoluteTime?: boolean
   }>(),
   {
     minAdaptiveMax: 10,
     formatYAxis: undefined,
     height: 112,
+    absoluteTime: false,
   },
 )
 
@@ -106,7 +109,22 @@ function buildOptions(el: HTMLElement, width: number): uPlot.Options {
   return {
     width: Math.max(width, 160),
     height: props.height,
-    padding: [8, 8, 0, 0],
+    padding: [
+      8,
+      (u) => {
+        if (!props.absoluteTime) return 8
+        const times = props.data[0]
+        const last = times[times.length - 1]
+        if (last === undefined) return 8
+        u.ctx.save()
+        u.ctx.font = axisFont
+        const halfWidth = u.ctx.measureText(formatResourceTime(last)).width / 2
+        u.ctx.restore()
+        return Math.ceil(halfWidth) + 8
+      },
+      0,
+      0,
+    ],
     legend: { show: false },
     cursor: { show: false },
     select: { show: false, left: 0, top: 0, width: 0, height: 0 },
@@ -142,6 +160,7 @@ function buildOptions(el: HTMLElement, width: number): uPlot.Options {
           return [xs[0]!, xs[xs.length - 1]!]
         },
         values: (u, vals) => {
+          if (props.absoluteTime) return vals.map(formatResourceTime)
           const xs = u.data[0]
           const latest = xs && xs.length > 0 ? xs[xs.length - 1]! : 0
           return vals.map((v) => `${Math.max(0, Math.round(latest - v))}s`)

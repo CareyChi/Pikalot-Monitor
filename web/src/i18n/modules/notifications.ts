@@ -1,0 +1,38 @@
+import { defineLocaleMessages } from '../types'
+
+export default defineLocaleMessages('notifications', {
+  'zh-CN': {
+    title: '通知',
+    alertRules: '警报规则',
+    groups: '通知分组',
+    empty: '没有内容',
+    retry: '重试',
+    yes: '是',
+    no: '否',
+    actions: { add: '新增', edit: '编辑', delete: '删除', batchDelete: '批量删除', close: '关闭', submit: '确认', submitting: '提交中…', deleting: '删除中…', confirmDelete: '确认删除' },
+    columns: { selectAll: '全选', selectRow: '选择 {name}', id: 'ID', name: '名称', groups: '通知分组', url: 'URL', verifyTls: '验证 TLS', notifications: '通知(ID)', actions: '操作' },
+    fields: { name: '名称', url: 'URL', method: '请求方式', contentType: '类型', headers: '请求头', body: '请求体', verifyTls: '验证 TLS', skipTest: '不发送测试消息', formatUnits: '格式化数据单位', notifications: '通知' },
+    dialog: { create: '创建通知', edit: '编辑通知', createGroup: '创建通知分组', editGroup: '编辑通知分组', delete: '删除通知', deleteGroup: '删除通知分组', deleteConfirm: '确认删除以下 {count} 项？删除后无法恢复。' },
+    validation: { name: '请输入名称', url: '请输入有效的 HTTP 或 HTTPS 网址', jsonObject: '请输入 JSON 对象', headers: '请求头的值必须为字符串' },
+    testFailed: '测试通知发送失败',
+    saved: '保存成功',
+    deleted: '删除成功',
+  },
+  en: {
+    title: 'Notifications',
+    alertRules: 'Alert rules',
+    groups: 'Notification groups',
+    empty: 'No content',
+    retry: 'Retry',
+    yes: 'Yes',
+    no: 'No',
+    actions: { add: 'Add', edit: 'Edit', delete: 'Delete', batchDelete: 'Delete selected', close: 'Close', submit: 'Confirm', submitting: 'Submitting…', deleting: 'Deleting…', confirmDelete: 'Confirm delete' },
+    columns: { selectAll: 'Select all', selectRow: 'Select {name}', id: 'ID', name: 'Name', groups: 'Notification groups', url: 'URL', verifyTls: 'Verify TLS', notifications: 'Notifications (ID)', actions: 'Actions' },
+    fields: { name: 'Name', url: 'URL', method: 'Request method', contentType: 'Type', headers: 'Request headers', body: 'Request body', verifyTls: 'Verify TLS', skipTest: 'Skip test message', formatUnits: 'Format data units', notifications: 'Notifications' },
+    dialog: { create: 'Create notification', edit: 'Edit notification', createGroup: 'Create notification group', editGroup: 'Edit notification group', delete: 'Delete notifications', deleteGroup: 'Delete notification groups', deleteConfirm: 'Delete the following {count} items? This cannot be undone.' },
+    validation: { name: 'Enter a name', url: 'Enter a valid HTTP or HTTPS URL', jsonObject: 'Enter a JSON object', headers: 'Header values must be strings' },
+    testFailed: 'Test notification failed',
+    saved: 'Saved',
+    deleted: 'Deleted',
+  },
+})

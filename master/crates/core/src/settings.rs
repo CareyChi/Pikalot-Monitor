@@ -1,4 +1,7 @@
+pub mod p5;
+
 use crate::{
+    api_token::NodeAccess,
     connection_migration::end_migration_in_tx,
     monitoring::{MonitoringEvent, MonitoringEvents, ProbeMode},
     storage::{valid_agent_address, Database, Result},
@@ -85,7 +88,7 @@ pub async fn update_system_settings_with_completion<C>(
 where
     C: FnOnce(),
 {
-    update_system_settings_inner(database, updates, None, prepare).await
+    update_system_settings_inner(database, updates, None, NodeAccess::All, prepare).await
 }
 
 pub async fn update_system_settings_and_monitoring<C>(
@@ -97,13 +100,14 @@ pub async fn update_system_settings_and_monitoring<C>(
 where
     C: FnOnce(),
 {
-    update_system_settings_inner(database, updates, Some(events), prepare).await
+    update_system_settings_inner(database, updates, Some(events), NodeAccess::All, prepare).await
 }
 
 async fn update_system_settings_inner<C>(
     database: &Database,
     updates: Map<String, Value>,
     events: Option<MonitoringEvents>,
+    nodes: NodeAccess,
     prepare: impl FnOnce(&Map<String, Value>) -> Result<C> + Send + 'static,
 ) -> Result<Map<String, Value>>
 where
@@ -112,6 +116,8 @@ where
     database
         .write_with_completion(move |tx| {
             let prepared = (|| {
+                let mut updates = updates;
+                p5::normalize_updates(tx, &mut updates, &nodes)?;
                 let mut update =
                     tx.prepare("UPDATE settings SET value = ?1 WHERE key = ?2 AND value <> ?1")?;
                 let mut size_changed = false;

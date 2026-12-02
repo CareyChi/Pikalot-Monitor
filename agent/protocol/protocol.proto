@@ -100,7 +100,7 @@ message Metrics {
 }
 message PublicIp { optional string ipv4 = 1; optional string ipv6 = 2; bool use_ipv6_for_region = 3; }
 message ProbeResult {
-  message Certificate { uint64 not_after = 1; string issuer = 2; string sha256 = 3; }
+  message Certificate { uint64 not_after = 1; string issuer = 2; string sha256 = 3; optional bool verified = 4; }
   uint64 task_id = 1;
   uint64 service_id = 2;
   bool success = 3;

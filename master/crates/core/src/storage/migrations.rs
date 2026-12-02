@@ -118,7 +118,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             embedded,
-            [(1, "p1_core"), (2, "p2_monitor"), (3, "p3_theme")]
+            [
+                (1, "p1_core"),
+                (2, "p2_monitor"),
+                (3, "p3_theme"),
+                (4, "p5_features"),
+            ]
         );
         assert!(check(&path, &groups).unwrap());
         assert!(!path.exists());
@@ -148,6 +153,7 @@ mod tests {
                 (1, "p1_core".to_owned()),
                 (2, "p2_monitor".to_owned()),
                 (3, "p3_theme".to_owned()),
+                (4, "p5_features".to_owned()),
             ]
         );
 

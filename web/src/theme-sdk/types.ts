@@ -168,3 +168,28 @@ export interface HistoryState {
   status: 'loading' | 'ready' | 'error'
   data: HistoryData | null
 }
+
+export type ResourceMetric =
+  | 'cpu'
+  | 'mem_used'
+  | 'swap_used'
+  | 'disk_used'
+  | 'process_count'
+  | 'net_up_speed'
+  | 'net_down_speed'
+  | 'tcp_count'
+  | 'udp_count'
+
+export interface ResourceHistorySeries {
+  t: number[]
+  d: Array<number | null>
+}
+
+export interface ResourceHistoryData {
+  series: Record<ResourceMetric, ResourceHistorySeries>
+}
+
+export interface ResourceHistoryState {
+  status: 'loading' | 'ready' | 'error' | 'absent'
+  data: ResourceHistoryData | null
+}

@@ -29,15 +29,15 @@ const NEXT_PROBE_SERVICE: &str = "SELECT service_id FROM probe_records INDEXED B
 enum Expired {
     Sessions(i64),
     WafRecords(i64),
-    TransferRecords { node_id: i64, before: i64 },
+    TransferRecords { node_id: i64, before: i64, now: i64 },
     ProbeBefore { node_id: i64, before: i64 },
     ProbeNode(i64),
     ProbeService(i64),
 }
 
 impl Expired {
-    fn delete_batch(self, transaction: &Transaction<'_>) -> rusqlite::Result<usize> {
-        match self {
+    fn delete_batch(self, transaction: &Transaction<'_>) -> Result<usize> {
+        let removed = match self {
             Self::Sessions(now) => transaction.execute(
                 "DELETE FROM sessions WHERE rowid IN (
                     SELECT rowid FROM sessions WHERE expires_at <= ?1 ORDER BY expires_at LIMIT ?2
@@ -51,13 +51,20 @@ impl Expired {
                 )",
                 params![before, BATCH_SIZE],
             ),
-            Self::TransferRecords { node_id, before } => transaction.execute(
-                "DELETE FROM transfer_records WHERE node_id = ?1 AND ts IN (
-                    SELECT ts FROM transfer_records WHERE node_id = ?1 AND ts < ?2
-                    ORDER BY ts LIMIT ?3
-                )",
-                params![node_id, before, BATCH_SIZE],
-            ),
+            Self::TransferRecords {
+                node_id,
+                before,
+                now,
+            } => {
+                let before = crate::alert::retention_start(transaction, node_id, now, before)?;
+                transaction.execute(
+                    "DELETE FROM transfer_records WHERE node_id = ?1 AND ts IN (
+                        SELECT ts FROM transfer_records WHERE node_id = ?1 AND ts < ?2
+                        ORDER BY ts LIMIT ?3
+                    )",
+                    params![node_id, before, BATCH_SIZE],
+                )
+            }
             Self::ProbeBefore { node_id, before } => {
                 transaction.execute(PROBE_BEFORE, params![node_id, before, BATCH_SIZE])
             }
@@ -67,7 +74,8 @@ impl Expired {
             Self::ProbeService(service_id) => {
                 transaction.execute(PROBE_SERVICE, params![service_id, BATCH_SIZE])
             }
-        }
+        };
+        Ok(removed?)
     }
 }
 
@@ -106,8 +114,15 @@ impl Database {
                 })
                 .await?;
             let Some(node_id) = next_id else { break };
-            self.delete_expired(Expired::TransferRecords { node_id, before }, &stopped)
-                .await?;
+            self.delete_expired(
+                Expired::TransferRecords {
+                    node_id,
+                    before,
+                    now,
+                },
+                &stopped,
+            )
+            .await?;
             last_id = node_id;
         }
         Ok(())
@@ -178,7 +193,7 @@ impl Database {
                     if stopped() {
                         return Ok(0);
                     }
-                    Ok(expired.delete_batch(transaction)?)
+                    expired.delete_batch(transaction)
                 })
                 .await?;
             if removed < usize::from(BATCH_SIZE) {
@@ -713,13 +728,14 @@ mod tests {
                         Expired::TransferRecords {
                             node_id: 1,
                             before: transfer_cutoff,
+                            now,
                         },
                         "transfer_records",
                         " WHERE node_id = 1",
                     ),
                 ] {
                     let removed = database
-                        .write(move |transaction| Ok(expired.delete_batch(transaction)?))
+                        .write(move |transaction| expired.delete_batch(transaction))
                         .await
                         .unwrap();
                     assert_eq!(removed, 5_000);
@@ -757,3 +773,6 @@ mod tests {
             });
     }
 }
+
+#[cfg(test)]
+mod p5_tests;

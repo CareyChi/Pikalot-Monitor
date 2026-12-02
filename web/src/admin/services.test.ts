@@ -63,6 +63,14 @@ function makeService(overrides: Partial<AdminService> = {}): AdminService {
     cover: 'exclude',
     server_ids: [2],
     hidden_for_guest: false,
+    notification_group_id: null,
+    notify_failure: false,
+    max_latency_ms: 0,
+    min_latency_ms: 0,
+    notify_latency: false,
+    enable_trigger_tasks: false,
+    failure_task_ids: [],
+    recover_task_ids: [],
     certificate: {
       not_after: 1798761600000,
       issuer: 'Example CA',
@@ -134,6 +142,14 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
       cover: 'exclude',
       server_ids: [1, 2],
       hidden_for_guest: true,
+      notification_group_id: null,
+      notify_failure: false,
+      max_latency_ms: 0,
+      min_latency_ms: 0,
+      notify_latency: false,
+      enable_trigger_tasks: false,
+      failure_task_ids: [],
+      recover_task_ids: [],
     })
     expect('probe_mode' in httpPayload).toBe(false)
     expect('packet_size' in httpPayload).toBe(false)
@@ -283,6 +299,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           open: true,
           service: tcpService,
           servers: makeServers(),
+          groups: [],
           defaults: { default_packet_size: 1100, default_probe_mode: 'large' },
           onSubmitService,
         }),
@@ -318,6 +335,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           open: true,
           service: makeService(),
           servers: makeServers(),
+          groups: [],
           defaults: ADMIN_DEFAULTS,
           onSubmitService: vi.fn(),
         }),
@@ -361,6 +379,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           open: true,
           service: httpService,
           servers: makeServers(),
+          groups: [],
           defaults: EMPTY_DEFAULTS,
           onSubmitService,
         }),
@@ -400,6 +419,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
             effective_packet_size: undefined,
           }),
           servers: makeServers(),
+          groups: [],
           defaults: EMPTY_DEFAULTS,
           onSubmitService: vi.fn(),
         }),
@@ -446,7 +466,8 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
         .mockResolvedValueOnce({
           default_packet_size: 960,
           default_probe_mode: 'small',
-        }),
+        })
+        .mockResolvedValueOnce([]),
       post: vi.fn(),
       put: vi.fn(),
     }
@@ -492,6 +513,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce({ default_packet_size: 960, default_probe_mode: 'small' })
+      .mockResolvedValueOnce([])
 
     const emptyApp = createSSRApp({ render: () => h(ServicesPage) })
     emptyApp.use(activePinia)
@@ -512,6 +534,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
       .mockResolvedValueOnce([makeService()])
       .mockResolvedValueOnce(makeServers())
       .mockResolvedValueOnce({ default_packet_size: 960, default_probe_mode: 'small' })
+      .mockResolvedValueOnce([])
 
     const listApp = createSSRApp({ render: () => h(ServicesPage) })
     listApp.use(activePinia)

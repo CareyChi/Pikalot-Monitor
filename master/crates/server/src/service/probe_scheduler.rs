@@ -1,4 +1,7 @@
-use super::agent::{AgentHub, CommandError, NodeEvent, ProbeDispatch};
+use super::{
+    agent::{AgentHub, CommandError, NodeEvent, ProbeDispatch},
+    monitor_notify::{MonitorNotify, Observation, ObservedCertificate},
+};
 use pikalot_core::{
     monitoring::{
         self, Certificate, MonitoringEvent, MonitoringEvents, ProbeWrite, ScheduledProbe,
@@ -100,6 +103,7 @@ struct Scheduler {
     history: BTreeMap<ProbeKey, ProbeHistory>,
     last_sent: BTreeMap<ProbeKey, Duration>,
     deadlines: BTreeSet<(Duration, ProbeKey)>,
+    notifications: Option<MonitorNotify>,
 }
 
 pub(super) fn start(
@@ -108,6 +112,7 @@ pub(super) fn start(
     events: &MonitoringEvents,
     avg_ping_count: u64,
     stop: CancellationToken,
+    notifications: Option<MonitorNotify>,
 ) -> JoinHandle<()> {
     let mut changes = events.subscribe();
     let mut nodes = hub.subscribe_events();
@@ -123,6 +128,7 @@ pub(super) fn start(
         history: BTreeMap::new(),
         last_sent: BTreeMap::new(),
         deadlines: BTreeSet::new(),
+        notifications,
     };
     tokio::spawn(async move {
         scheduler.refresh_all().await;
@@ -140,12 +146,18 @@ pub(super) fn start(
                     }
                     Ok(MonitoringEvent::Deleted(ids)) => {
                         let ids: BTreeSet<_> = ids.into_iter().collect();
+                        if let Some(notifications) = &mut scheduler.notifications {
+                            notifications.remove_services(&ids);
+                        }
                         scheduler.history.retain(|(id, _), _| !ids.contains(id));
                         scheduler.last_sent.retain(|(id, _), _| !ids.contains(id));
                         scheduler.refresh_all().await;
                     }
                     Ok(MonitoringEvent::NodeChanged(id)) => scheduler.refresh_node(id).await,
                     Ok(MonitoringEvent::NodeDeleted(id)) => {
+                        if let Some(notifications) = &mut scheduler.notifications {
+                            notifications.remove_node(id);
+                        }
                         scheduler.history.retain(|(_, node), _| *node != id);
                         scheduler.last_sent.retain(|(_, node), _| *node != id);
                         scheduler.disconnect(id);
@@ -230,6 +242,20 @@ impl Scheduler {
                 .await;
         }
         self.reconcile();
+        if let Some(notifications) = &mut self.notifications {
+            match monitoring::list(&self.database, None).await {
+                Ok(services) => {
+                    let nodes = self
+                        .hub
+                        .snapshot_states()
+                        .into_iter()
+                        .map(|state| state.node_id)
+                        .collect();
+                    notifications.reconcile(&services, &nodes);
+                }
+                Err(error) => tracing::error!(%error, "读取监测通知配置失败"),
+            }
+        }
     }
 
     async fn refresh_node(&mut self, node_id: i64) {
@@ -401,12 +427,24 @@ impl Scheduler {
                     .sha256
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
-            .then_some(Certificate {
-                not_after,
-                issuer: cert.issuer,
-                sha256: cert.sha256,
-            })
+            .then_some((
+                Certificate {
+                    not_after,
+                    issuer: cert.issuer,
+                    sha256: cert.sha256,
+                },
+                cert.verified == Some(true),
+            ))
         });
+        let observed_certificate =
+            certificate
+                .as_ref()
+                .map(|(certificate, verified)| ObservedCertificate {
+                    not_after: certificate.not_after,
+                    issuer: certificate.issuer.clone(),
+                    verified: *verified,
+                });
+        let certificate = certificate.map(|(certificate, _)| certificate);
         slot.pending.remove(index);
         let history = self
             .history
@@ -429,9 +467,17 @@ impl Scheduler {
             history.count = 0;
             std::mem::take(&mut history.average)
         });
-        if latency_ms.is_none() && certificate.is_none() {
+        if latency_ms.is_none() && certificate.is_none() && self.notifications.is_none() {
             return;
         }
+        let observation = Observation {
+            node_id,
+            at: received_at,
+            success: result.success,
+            error: (!result.error.is_empty()).then_some(result.error),
+            latency_ms,
+            certificate: observed_certificate,
+        };
         let write = ProbeWrite {
             node_id,
             service_id,
@@ -441,8 +487,17 @@ impl Scheduler {
             latency_ms,
             certificate,
         };
-        if let Err(error) = monitoring::write_probe_result(&self.database, write).await {
-            tracing::error!(node_id, service_id, %error, "写入监测结果失败");
+        match monitoring::write_probe_result(&self.database, write).await {
+            Ok(Some(config)) => {
+                if let Some(notifications) = &mut self.notifications {
+                    if let Err(error) = notifications.accept(service_id, config, observation).await
+                    {
+                        tracing::error!(node_id, service_id, %error, "生成监测通知失败");
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!(node_id, service_id, %error, "写入监测结果失败"),
         }
     }
 }
@@ -466,3 +521,6 @@ fn phase_deadline(
     let cycles = (earliest - phase).as_nanos().div_ceil(interval.as_nanos());
     phase + Duration::from_secs((cycles * interval_secs as u128) as u64)
 }
+
+#[cfg(test)]
+mod p5_notify_tests;

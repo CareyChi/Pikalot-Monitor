@@ -1,5 +1,5 @@
 use super::{
-    account::{AuthContext, AuthUser},
+    account::{ApiAuth, AuthContext, AuthUser, TokenAccess},
     agent::AgentHub,
     geo::{GeoService, RefreshError},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
@@ -23,9 +23,18 @@ use std::collections::BTreeMap;
 
 pub(super) fn mount(router: Router) -> Router {
     router
-        .route("/api/v1/servers", get(list))
-        .route("/api/v1/servers/{id}", patch(update))
-        .route("/api/v1/servers/{id}/geo/refresh", post(refresh_geo))
+        .route(
+            "/api/v1/servers",
+            get(list).layer(Extension(TokenAccess(&["pikalot:inventory:read"]))),
+        )
+        .route(
+            "/api/v1/servers/{id}",
+            patch(update).layer(Extension(TokenAccess(&["pikalot:server:write"]))),
+        )
+        .route(
+            "/api/v1/servers/{id}/geo/refresh",
+            post(refresh_geo).layer(Extension(TokenAccess(&["pikalot:server:write"]))),
+        )
         .route("/api/v1/install-command", get(install_command))
 }
 
@@ -35,6 +44,9 @@ fn not_found() -> ApiError {
 
 fn internal<T>(result: CoreResult<T>) -> Result<T, ApiError> {
     result.map_err(|error| {
+        if let Some(pikalot_core::ddns::DdnsError::Validation(fields)) = error.downcast_ref() {
+            return ApiError::validation("请检查 DDNS 字段", fields.clone());
+        }
         tracing::error!(%error, "节点管理存储操作失败");
         ApiError::new(ErrorCode::Internal, "节点管理存储操作失败")
     })
@@ -44,7 +56,7 @@ fn node_id(id: &str) -> Result<i64, ApiError> {
     id.parse().ok().filter(|&id| id > 0).ok_or_else(not_found)
 }
 
-fn fill_live_fields(hub: &AgentHub, node: &mut ManagementNode, now: i64) {
+pub(super) fn fill_live_fields(hub: &AgentHub, node: &mut ManagementNode, now: i64) {
     node.online = hub
         .node_state(node.id)
         .is_some_and(|state| state.is_online(now));
@@ -52,11 +64,12 @@ fn fill_live_fields(hub: &AgentHub, node: &mut ManagementNode, now: i64) {
 }
 
 async fn list(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(hub): Extension<AgentHub>,
 ) -> Result<Response, ApiError> {
     let mut nodes = internal(node_management::list(context.database(), None).await)?;
+    nodes.retain(|node| auth.node_access().allows(node.id));
     let now = hub.now_ms();
     for node in &mut nodes {
         fill_live_fields(&hub, node, now);
@@ -65,7 +78,7 @@ async fn list(
 }
 
 async fn update(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(hub): Extension<AgentHub>,
     Extension(snapshot): Extension<SnapshotStore>,
@@ -73,6 +86,7 @@ async fn update(
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let id = node_id(&id)?;
+    auth.require_nodes(&[id])?;
     let database = context.database();
     let patch = match parse_patch(value) {
         Ok(patch) => patch,
@@ -160,7 +174,7 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
     if patch
         .ddns_profile_ids
         .as_ref()
-        .is_some_and(|ids| !ids.is_empty())
+        .is_some_and(|ids| ids.iter().any(|id| *id <= 0))
     {
         fields.insert("ddns_profile_ids".into(), "invalid_reference".into());
     }
@@ -170,27 +184,25 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
         .and_then(Option::as_ref)
         .filter(|overrides| !overrides.is_empty())
     {
-        let reason = if overrides
+        if overrides
             .keys()
             .any(|key| key.parse::<i64>().map_or(true, |id| id <= 0))
         {
-            "invalid"
-        } else {
-            "invalid_reference"
-        };
-        fields.insert("ddns_domain_override".into(), reason.into());
+            fields.insert("ddns_domain_override".into(), "invalid".into());
+        }
     }
     validate(fields)?;
     Ok(patch)
 }
 
 async fn refresh_geo(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(service): Extension<GeoService>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = node_id(&id)?;
+    auth.require_nodes(&[id])?;
     let target =
         internal(geo::target(context.database(), id, None).await)?.ok_or_else(not_found)?;
     if target.ip.is_none() {
@@ -536,7 +548,7 @@ mod tests {
         }
         let path = "/api/v1/servers/3";
         let (status, invalid) = app.request(&app.admin, "PATCH", path, json!({
-            "weight": "9", "name": " ", "region_manual": "XK", "ddns_profile_ids": [1],
+            "weight": "9", "name": " ", "region_manual": "XK", "ddns_profile_ids": [0],
             "ddns_domain_override": {"1": "example.com"}, "public_note": {"planDataMod": {"trafficType": "out"}}
         })).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -734,9 +746,9 @@ mod tests {
         entered_rx.await.unwrap();
 
         let mut request = Box::pin(update(
-            AuthUser {
+            ApiAuth::Session(AuthUser {
                 session: app.admin.session.clone(),
-            },
+            }),
             Extension(AuthContext::with_clock(
                 app.db.clone(),
                 Arc::new(|| 1_000_000),

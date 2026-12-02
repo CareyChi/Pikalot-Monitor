@@ -1,5 +1,5 @@
 use super::{
-    account::AuthUser,
+    account::{ApiAuth, TokenAccess},
     agent::{AgentHub, BeginUninstallError, CommandError, MarkPendingOutcome},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
 };
@@ -693,7 +693,10 @@ enum DispatchStep {
 }
 
 pub(super) fn mount(router: Router) -> Router {
-    router.route("/api/v1/servers/batch-delete", post(batch_delete))
+    router.route(
+        "/api/v1/servers/batch-delete",
+        post(batch_delete).layer(Extension(TokenAccess(&["pikalot:inventory:delete"]))),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -835,11 +838,15 @@ fn parse_batch_delete(value: Value) -> Result<ParsedBatchDelete, ApiError> {
 }
 
 async fn batch_delete(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(removal): Extension<NodeRemovalService>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let req = parse_batch_delete(value)?;
+    auth.require_nodes(&req.ids)?;
+    if req.uninstall {
+        auth.require(&["pikalot:server:delete"])?;
+    }
 
     if !req.uninstall {
         removal.delete_only(req.ids).await?;

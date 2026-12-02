@@ -957,6 +957,9 @@ pub fn delete_if_uninstall_request_matches_in_tx(
         "DELETE FROM nodes WHERE id = ?1 AND uninstall_request_id = ?2",
         params![node_id, request_id],
     )?;
+    if deleted > 0 {
+        crate::nat::disable_for_node(tx, node_id)?;
+    }
     Ok(deleted > 0)
 }
 

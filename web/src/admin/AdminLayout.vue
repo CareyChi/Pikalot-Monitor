@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { Menu, User, X } from '@lucide/vue'
+import { ChevronDown, Menu, User, X } from '@lucide/vue'
 import { useSessionStore } from '../shared'
 import { PkButton, PkDropdownMenu } from '../ui'
 import AdminBrand from './components/AdminBrand.vue'
@@ -10,7 +10,7 @@ import AdminThemeToggle from './components/AdminThemeToggle.vue'
 import { useAdminClock } from './clock'
 import { fetchAdminMeta, injectDashboardCustomCode } from './dashboardCustomCode'
 import { useAdminHttp } from './http'
-import { getAdminNavItems, getAdminUserMenuItems } from './navigation'
+import { getAdminNavItems, getAdminUserMenuItems, type AdminNavItem } from './navigation'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -35,6 +35,19 @@ const userMenuItems = computed(() =>
 
 function isNavActive(to: string): boolean {
   return route.path === to || route.path.startsWith(`${to}/`)
+}
+
+function isNavItemActive(item: AdminNavItem): boolean {
+  return item.children ? item.children.some((child) => isNavActive(child.to)) : isNavActive(item.to)
+}
+
+function navMenuItems(children: AdminNavItem[]) {
+  return children.map((child) => ({ key: child.to, label: t(child.labelKey) }))
+}
+
+function onNavSelect(path: string): void {
+  closeDrawer()
+  void router.push(path)
 }
 
 function closeDrawer() {
@@ -173,16 +186,41 @@ onUnmounted(() => {
           class="pk-admin-nav"
           :aria-label="t('admin.nav.menu')"
         >
-          <RouterLink
+          <template
             v-for="item in navItems"
             :key="item.name"
-            :to="item.to"
-            class="pk-admin-nav__item"
-            :class="{ 'pk-admin-nav__item--active': isNavActive(item.to) }"
-            :aria-current="isNavActive(item.to) ? 'page' : undefined"
           >
-            {{ t(item.labelKey) }}
-          </RouterLink>
+            <PkDropdownMenu
+              v-if="item.children"
+              :items="navMenuItems(item.children)"
+              align="start"
+              @select="onNavSelect"
+            >
+              <template #trigger>
+                <button
+                  type="button"
+                  class="pk-admin-nav__item pk-admin-nav__trigger"
+                  :class="{ 'pk-admin-nav__item--active': isNavItemActive(item) }"
+                  :aria-label="t(item.labelKey)"
+                >
+                  {{ t(item.labelKey) }}
+                  <ChevronDown
+                    :size="14"
+                    aria-hidden="true"
+                  />
+                </button>
+              </template>
+            </PkDropdownMenu>
+            <RouterLink
+              v-else
+              :to="item.to"
+              class="pk-admin-nav__item"
+              :class="{ 'pk-admin-nav__item--active': isNavActive(item.to) }"
+              :aria-current="isNavActive(item.to) ? 'page' : undefined"
+            >
+              {{ t(item.labelKey) }}
+            </RouterLink>
+          </template>
         </nav>
       </div>
     </header>
@@ -219,17 +257,41 @@ onUnmounted(() => {
           class="pk-admin-drawer__nav"
           :aria-label="t('admin.nav.menu')"
         >
-          <RouterLink
+          <template
             v-for="item in navItems"
             :key="item.name"
-            :to="item.to"
-            class="pk-admin-drawer__item"
-            :class="{ 'pk-admin-drawer__item--active': isNavActive(item.to) }"
-            :aria-current="isNavActive(item.to) ? 'page' : undefined"
-            @click="closeDrawer"
           >
-            {{ t(item.labelKey) }}
-          </RouterLink>
+            <PkDropdownMenu
+              v-if="item.children"
+              :items="navMenuItems(item.children)"
+              align="start"
+              @select="onNavSelect"
+            >
+              <template #trigger>
+                <button
+                  type="button"
+                  class="pk-admin-drawer__item pk-admin-drawer__trigger"
+                  :class="{ 'pk-admin-drawer__item--active': isNavItemActive(item) }"
+                >
+                  {{ t(item.labelKey) }}
+                  <ChevronDown
+                    :size="14"
+                    aria-hidden="true"
+                  />
+                </button>
+              </template>
+            </PkDropdownMenu>
+            <RouterLink
+              v-else
+              :to="item.to"
+              class="pk-admin-drawer__item"
+              :class="{ 'pk-admin-drawer__item--active': isNavActive(item.to) }"
+              :aria-current="isNavActive(item.to) ? 'page' : undefined"
+              @click="closeDrawer"
+            >
+              {{ t(item.labelKey) }}
+            </RouterLink>
+          </template>
         </nav>
       </aside>
     </div>
@@ -371,6 +433,17 @@ onUnmounted(() => {
   transition: color var(--pk-transition-fast) ease, border-color var(--pk-transition-fast) ease;
 }
 
+.pk-admin-nav__trigger,
+.pk-admin-drawer__trigger {
+  gap: var(--pk-space-1);
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .pk-admin-nav__item:hover {
   color: var(--pk-foreground);
 }
@@ -431,6 +504,15 @@ onUnmounted(() => {
   font-size: var(--pk-text-base);
   font-weight: 500;
   text-decoration: none;
+}
+
+.pk-admin-drawer__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 0;
+  text-align: left;
+  width: 100%;
 }
 
 .pk-admin-drawer__item:hover {

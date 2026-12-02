@@ -1,3 +1,6 @@
+mod api_auth;
+pub(super) use api_auth::{ApiAuth, TokenAccess};
+
 use super::http::{ok_data, ApiError, ApiJson, ClientIp, ErrorCode, IsHttps};
 use super::{rate_limit, relay::Relays};
 use axum::{
@@ -76,6 +79,10 @@ impl AuthContext {
         self.login_tasks.close();
     }
 
+    pub(super) fn relays(&self) -> &Relays {
+        &self.relays
+    }
+
     pub fn database(&self) -> &Database {
         &self.database
     }
@@ -152,6 +159,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        api_auth::reject_bearer(parts).await?;
         let OptionalAuth(Some(auth)) = OptionalAuth::from_request_parts(parts, state).await? else {
             return Err(ApiError::new(
                 ErrorCode::Unauthenticated,
@@ -218,7 +226,7 @@ fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
     None
 }
 
-fn build_session_cookie(token: &str, secure: bool) -> HeaderValue {
+pub(super) fn build_session_cookie(token: &str, secure: bool) -> HeaderValue {
     let mut value = format!("{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/");
     if secure {
         value.push_str("; Secure");

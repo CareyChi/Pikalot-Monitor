@@ -39,13 +39,19 @@ Pikalot Monitor 参考 Nezha 监控的产品行为（节点端上报、主控汇
 | HTTP | Axum + tower-http | 与 Tokio 同一生态 |
 | 存储 | SQLite（WAL），rusqlite 0.41.x，内置编译 SQLite | 单机部署，无外部服务，SQLite 版本不随发行版变化。主控是唯一写入者：一个专用写线程批量提交事务；查询用独立只读连接在阻塞线程池执行，历史查询不占用异步线程。体积靠 §5 的保留期控制。资源历史启用时同样用 SQLite，存于单独的数据库文件，不引入独立时序库 |
 | 迁移 | refinery 0.10.x，核心与每个扩展模块各用一张迁移记录表 | 满足模块独立迁移（[extensions.md](extensions.md) §1）。rusqlite 的版本线受 refinery 支持范围约束 |
+| 数据库文件身份 | same-file 1.0.6 | 比较主库与历史库的文件身份，识别硬链接；复用锁文件已有依赖，按 MIT 许可使用，与 GPL-3.0 兼容。[官方仓库与许可](https://github.com/BurntSushi/same-file) |
 | 压缩与网页资源 | brotli、flate2；rust-embed 内嵌构建期预压缩的网页资源 | 快照由主控压缩（[data-delivery.md](data-delivery.md) §2.4） |
-| 出站请求 | reqwest；hickory-resolver | 动态域名需要指定自定义公共 DNS |
+| 出站请求 | reqwest 0.13.5；hickory-resolver 0.26.4 | reqwest 关闭默认特性，使用 rustls；动态域名需要指定自定义公共 DNS |
 | 地区查询 | 官方 nexttrace 完整版，作为独立程序调用 | 接口认证由该程序完成，主控不实现认证、不配置令牌（§4.5） |
 | 口令 | argon2 | §6 |
-| 计划任务 | croner | 支持含秒的六段 Cron 表达式 |
-| MCP、OAuth2 | rmcp、oauth2 | 使用现成的协议实现 |
+| 计划任务 | croner 5.0.1（chrono） | 强制秒字段并禁止年字段，按本机时区调度 |
+| MCP、OAuth2 | rmcp 3.12.0；oauth2 5.0.0 | rmcp 使用无会话 JSON 模式，协议 2025-11-25；oauth2 关闭默认 HTTP 特性并适配共享出站客户端 |
+| 腾讯云签名 | hmac 0.13.0 | 与 sha2 0.11 配套实现 TC3-HMAC-SHA256 |
 | 主题包解压 | zip、tar、flate2 | 逐条目检查并限制实际写出字节（[themes.md](themes.md) §2） |
+
+新增出站与协议依赖的代码许可证：reqwest、hickory-resolver、oauth2、hmac 为 MIT OR Apache-2.0，croner 为 MIT；rmcp 3.12.0 的 manifest 为 Apache-2.0，包内尚未重许可的历史贡献保留 MIT。均可与 GPL-3.0 组合，保留各包许可声明。来源：[reqwest](https://docs.rs/reqwest/0.13.5/reqwest/)、[hickory-resolver](https://docs.rs/hickory-resolver/0.26.4/hickory_resolver/)、[croner](https://docs.rs/croner/5.0.1/croner/)、[rmcp 许可](https://docs.rs/crate/rmcp/3.12.0/source/LICENSE)、[oauth2](https://docs.rs/oauth2/5.0.0/oauth2/)、[hmac](https://docs.rs/hmac/0.13.0/hmac/)。 TLS 回环测试依赖 tokio-rustls 0.26.6 为 MIT OR Apache-2.0，仅用于开发测试。来源：[tokio-rustls 许可](https://docs.rs/crate/tokio-rustls/0.26.6#license--origin)。
+
+节点端 TLS 定向测试使用仅开发依赖 rcgen 0.14.10（MIT OR Apache-2.0）生成临时测试证书，信任根只注入测试客户端，不修改系统证书库。
 
 ### 2.3 节点端
 
@@ -234,6 +240,7 @@ script/
 - 权限全部在服务端校验，前端隐藏入口不作为权限控制。
 - 通知与 Webhook 等出站请求超时 10 秒，响应最多读取 1 MiB。
 - 密钥、令牌不写日志，不出现在 `/data/*`。
+- MCP 接入关闭 SDK（rmcp）的原始事件与 span 日志，避免请求参数、命令输出与文件内容进入日志；应用自身保留脱敏错误与审计记录，其余模块仍遵循已配置的日志级别。
 - 主题包导入：两种压缩格式按 [themes.md](themes.md) §2 统一检查（大小、路径穿越、非普通文件、加密、格式识别），解压过程中执行上限。
 
 ### 6.1 监听与节点对接

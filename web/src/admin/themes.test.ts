@@ -151,7 +151,7 @@ describe('主题路由与分段标签', () => {
     expect(detailRoute?.meta?.access).toBe('authenticated')
 
     const tabs = getSettingsTabItems().map((item) => item.value)
-    expect(tabs).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf'])
+    expect(tabs).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf', 'api-tokens'])
   })
 })
 

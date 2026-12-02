@@ -300,6 +300,7 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
         &events,
         2,
         stop.clone(),
+        None,
     );
     let mut socket = monitor_node(
         &server,
@@ -464,6 +465,7 @@ async fn monitor_probe_retries_the_same_slot_when_the_queue_is_full() {
         &events,
         1,
         stop.clone(),
+        None,
     );
     timeout(Duration::from_secs(3), async {
         while server.hub.inner.last_request_id.load(Ordering::Relaxed) == previous_task {
@@ -515,6 +517,7 @@ async fn monitor_probe_spreads_dispatch_across_covered_nodes() {
         &events,
         2,
         stop.clone(),
+        None,
     );
     let mut first = monitor_node(
         &server,
@@ -573,6 +576,7 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
         &events,
         2,
         stop.clone(),
+        None,
     );
     let uuid = "550e8400-e29b-41d4-a716-446655440203";
     let mut socket = monitor_node(&server, uuid, master_protocol_version()).await;
@@ -605,6 +609,7 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
         not_after: 2_000_000_000_000,
         issuer: "测试颁发者".into(),
         sha256: "a".repeat(64),
+        verified: Some(true),
     };
     reply_probe(&mut other, &first, Some(999.0), None).await;
     reply_probe(&mut socket, &first, Some(20.0), Some(cert.clone())).await;

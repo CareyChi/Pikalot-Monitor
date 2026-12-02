@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use pikalot_core::{
+    api_token::NodeAccess,
     snapshot::{self, AuthNodeRecord, PublicNodeRecord, PublicSiteSettings, PublicSnapshotSource},
     storage::{Database, Result as CoreResult},
     theme::builtin_theme,
@@ -21,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::Write,
     sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, RwLock, Weak,
     },
     time::Duration,
@@ -605,6 +606,7 @@ struct SnapshotStoreInner {
     database: Arc<Database>,
     agent_hub: AgentHub,
     poll_interval_secs: u64,
+    resource_history: AtomicBool,
     live_cache_control: HeaderValue,
     clock: Clock,
     last_seq: AtomicI64,
@@ -680,6 +682,7 @@ impl SnapshotStore {
                 database,
                 agent_hub,
                 poll_interval_secs,
+                resource_history: AtomicBool::new(false),
                 live_cache_control,
                 clock,
                 last_seq: AtomicI64::new(0),
@@ -690,6 +693,13 @@ impl SnapshotStore {
                 auth_net_cache,
             }),
         }
+    }
+
+    pub(super) fn with_resource_history(self, enabled: bool) -> Self {
+        self.inner
+            .resource_history
+            .store(enabled, Ordering::Relaxed);
+        self
     }
 
     pub(super) fn history_evictor(&self) -> HistoryCacheEvictor {
@@ -757,8 +767,13 @@ impl SnapshotStore {
 
         let now_ms = (self.inner.clock)();
         let seq = self.next_seq();
-        let meta_payload =
-            build_public_meta(&source, self.inner.poll_interval_secs, &theme, modules);
+        let meta_payload = build_public_meta(
+            &source,
+            self.inner.poll_interval_secs,
+            &theme,
+            modules,
+            self.inner.resource_history.load(Ordering::Relaxed),
+        );
         let meta_plain = serde_json::to_vec(&meta_payload)?;
         let meta_hash = sha256_prefix16(&meta_plain);
         let new_public_ids: HashSet<i64> = source.nodes.iter().map(|node| node.id).collect();
@@ -886,11 +901,17 @@ impl SnapshotStore {
     }
 
     /// API19 认证实时快照。
-    pub(super) async fn build_auth_live(&self) -> CoreResult<AuthLivePayload> {
-        let source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
+    pub(super) async fn build_auth_live(&self, access: &NodeAccess) -> CoreResult<AuthLivePayload> {
+        let mut source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
+        source.nodes.retain(|node| access.allows(node.id));
         let (theme, modules) = theme::current(&self.inner.database, true).await?;
-        let meta =
-            build_auth_meta_payload(&source, self.inner.poll_interval_secs, &theme, modules)?;
+        let meta = build_auth_meta_payload(
+            &source,
+            self.inner.poll_interval_secs,
+            &theme,
+            modules,
+            self.inner.resource_history.load(Ordering::Relaxed),
+        )?;
         let states = self.inner.agent_hub.snapshot_states();
         let state_map: HashMap<i64, NodeLiveState> = states
             .into_iter()
@@ -914,10 +935,17 @@ impl SnapshotStore {
     }
 
     /// API20 认证元数据。
-    pub(super) async fn build_auth_meta(&self) -> CoreResult<AuthMetaPayload> {
-        let source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
+    pub(super) async fn build_auth_meta(&self, access: &NodeAccess) -> CoreResult<AuthMetaPayload> {
+        let mut source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
+        source.nodes.retain(|node| access.allows(node.id));
         let (theme, modules) = theme::current(&self.inner.database, true).await?;
-        build_auth_meta_payload(&source, self.inner.poll_interval_secs, &theme, modules)
+        build_auth_meta_payload(
+            &source,
+            self.inner.poll_interval_secs,
+            &theme,
+            modules,
+            self.inner.resource_history.load(Ordering::Relaxed),
+        )
     }
 
     /// API21 认证网络历史（同键并发合并）。
@@ -1036,7 +1064,7 @@ fn build_empty_public_snapshot(poll_interval_secs: u64, now_ms: i64) -> PublicSn
         nodes: Vec::new(),
     };
     let theme = LoadedTheme::new(builtin_theme(), None);
-    let meta_payload = build_public_meta(&source, poll_interval_secs, &theme, Vec::new());
+    let meta_payload = build_public_meta(&source, poll_interval_secs, &theme, Vec::new(), false);
     let meta_plain = serde_json::to_vec(&meta_payload).expect("序列化初始公开元数据失败");
     let encoded_meta = Arc::new(EncodedBody::from_json_bytes(meta_plain));
     let meta_hash = encoded_meta.hash.clone();
@@ -1063,6 +1091,7 @@ fn build_public_meta(
     poll_interval_secs: u64,
     theme: &LoadedTheme,
     extensions: Vec<String>,
+    resource_history: bool,
 ) -> PublicMetaPayload {
     PublicMetaPayload {
         v: 1,
@@ -1070,7 +1099,7 @@ fn build_public_meta(
             name: source.site.site_name.clone(),
             language: source.site.language.clone(),
             custom_code: source.site.custom_code.clone(),
-            resource_history: false,
+            resource_history,
         },
         poll_interval_secs,
         columns: &LIVE_COLUMNS,
@@ -1121,6 +1150,7 @@ fn build_auth_meta_payload(
     poll_interval_secs: u64,
     theme: &LoadedTheme,
     extensions: Vec<String>,
+    resource_history: bool,
 ) -> CoreResult<AuthMetaPayload> {
     let body = AuthMetaBody {
         v: 1,
@@ -1129,7 +1159,7 @@ fn build_auth_meta_payload(
             name: source.site.site_name.clone(),
             language: source.site.language.clone(),
             custom_code: source.site.custom_code.clone(),
-            resource_history: false,
+            resource_history,
             dashboard_custom_code: source.site.dashboard_custom_code.clone(),
         },
         poll_interval_secs,

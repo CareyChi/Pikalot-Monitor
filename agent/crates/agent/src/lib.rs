@@ -1,5 +1,6 @@
 mod auto_update;
 mod collect;
+mod command;
 mod config;
 mod control;
 mod data_stream;
@@ -8,6 +9,7 @@ mod file_management;
 mod lifecycle;
 #[cfg(any(windows, test))]
 mod log_rotate;
+mod nat;
 mod probe;
 mod public_ip;
 mod queue;

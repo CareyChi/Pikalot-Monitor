@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { ApiError, useSessionStore } from '../shared'
@@ -63,6 +64,12 @@ async function renderProfilePageWithSetup(
   })
   app.use(activePinia)
   app.use(i18n)
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/admin/profile', component: { render: () => null } }],
+  })
+  await router.push('/admin/profile')
+  app.use(router)
   app.mixin({
     async serverPrefetch() {
       const internal = (this as unknown as { $?: { type?: unknown; setupState?: unknown } }).$

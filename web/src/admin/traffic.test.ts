@@ -49,7 +49,7 @@ describe('流量与到期路由与分段标签', () => {
     expect(trafficRoute?.meta).toEqual({ area: 'admin', access: 'authenticated' })
 
     const tabs = getSettingsTabItems()
-    expect(tabs.map((item) => item.value)).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf'])
+    expect(tabs.map((item) => item.value)).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf', 'api-tokens'])
   })
 })
 

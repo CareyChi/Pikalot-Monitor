@@ -1,7 +1,10 @@
+#[cfg(test)]
+mod oauth_config_tests;
 pub mod service;
 
 use ipnet::IpNet;
 use pikalot_core::{
+    history,
     settings::set_connection,
     storage::{
         initialize, migrations, open_read_only, open_writable, InitOptions, MAIN_DB_FILENAME,
@@ -46,6 +49,15 @@ impl Default for Config {
     }
 }
 impl Config {
+    fn history_path(&self, main: &Path) -> Result<Option<PathBuf>, String> {
+        if self.history_db_path.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(&self.history_db_path);
+        history::validate_path(main, &path).map_err(|error| error.to_string())?;
+        Ok(Some(path))
+    }
+
     fn parse(input: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(input).map_err(|_| "配置解析失败")?;
         if config.data_dir.is_empty()
@@ -59,7 +71,7 @@ impl Config {
         {
             return Err("配置值无效".into());
         }
-        let _ = (&config.history_db_path, &config.oauth2);
+        service::oauth::validate_config(&config.oauth2).map_err(|_| "OAuth2 提供方配置无效")?;
         Ok(config)
     }
 }
@@ -161,6 +173,17 @@ fn run(args: &[String]) -> Result<(), String> {
                 admin_user: values.get("--admin-user").copied().unwrap_or("admin"),
                 password: password.as_deref().map(password_from_file),
             };
+            if let Some(history_path) = config.history_path(&database)? {
+                let migrate = || -> pikalot_core::storage::Result<()> {
+                    migrations::apply(
+                        &mut open_writable(&database)?,
+                        &service::extensions::migration_groups(),
+                    )?;
+                    history::validate_path(&database, &history_path)?;
+                    history::migrate(&history_path)
+                };
+                migrate().map_err(|error| format!("初始化历史库失败: {error}"))?;
+            }
             if let Some(generated) =
                 initialize(&database, &service::extensions::migration_groups(), options)
                     .map_err(|error| format!("初始化失败: {error}"))?
@@ -171,14 +194,25 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "migrate" => {
             let groups = service::extensions::migration_groups();
+            let history_path = config.history_path(&database)?;
             let migrate = || -> pikalot_core::storage::Result<()> {
                 if seen.contains("--check") {
                     if migrations::check(&database, &groups)? {
                         println!("{}", database.display());
                     }
+                    if let Some(path) = &history_path {
+                        if history::check(path)? {
+                            println!("{}", path.display());
+                        }
+                    }
                     return Ok(());
                 }
-                migrations::apply(&mut open_writable(&database)?, &groups)
+                migrations::apply(&mut open_writable(&database)?, &groups)?;
+                if let Some(path) = &history_path {
+                    history::validate_path(&database, path)?;
+                    history::migrate(path)?;
+                }
+                Ok(())
             };
             migrate().map_err(|error| format!("数据库迁移失败: {error}"))
         }
@@ -373,7 +407,7 @@ mod tests {
             assert!(!migrations::check(&path, &groups).unwrap());
             let connection = open_read_only(&path).unwrap();
             for (table, expected) in [
-                ("schema_migrations_core", 3),
+                ("schema_migrations_core", 4),
                 ("schema_migrations_traffic", 2),
                 ("schema_migrations_netcard", 1),
             ] {

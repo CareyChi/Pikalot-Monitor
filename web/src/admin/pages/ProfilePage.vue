@@ -80,16 +80,12 @@
             </svg>
             <h2 class="profile-stat-card__title">{{ t('profile.oauthBindingsTitle') }}</h2>
           </div>
-          <ul v-if="profile.oauth_bindings.length > 0" class="profile-bindings-list">
-            <li
-              v-for="provider in profile.oauth_bindings"
-              :key="provider"
-              class="profile-bindings-list__item"
-            >
-              {{ provider }}
-            </li>
-          </ul>
-          <p v-else class="profile-stat-card__value">{{ t('profile.noBindings') }}</p>
+          <OAuthActions
+            mode="bind"
+            :bindings="profile.oauth_bindings"
+            :disabled="submitting"
+            @unbound="loadProfile"
+          />
         </PkCard>
       </section>
     </div>
@@ -113,6 +109,7 @@ import { useI18n } from 'vue-i18n'
 import { useSessionStore } from '../../shared'
 import { PkButton, PkCard, PkSpinner } from '../../ui'
 import ProfileEditDialog, { type ProfileEditPayload } from '../components/ProfileEditDialog.vue'
+import OAuthActions from '../components/OAuthActions.vue'
 import { formatApiError } from '../errors'
 import { useAdminHttp } from '../http'
 
@@ -314,23 +311,4 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
-.profile-bindings-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--pk-space-2);
-}
-
-.profile-bindings-list__item {
-  padding: var(--pk-space-1) var(--pk-space-2);
-  border-radius: var(--pk-radius-md);
-  border: 1px solid var(--pk-border);
-  background-color: var(--pk-muted);
-  font-size: var(--pk-text-sm);
-  color: var(--pk-foreground);
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
 </style>

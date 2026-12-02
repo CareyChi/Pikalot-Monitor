@@ -13,19 +13,27 @@ loopback-listen = []
 [dependencies]
 rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
+base64 = "0.22"
 brotli = "9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+croner = "=5.0.1"
 flate2 = "1"
 futures-util = "0.3"
-hyper = { version = "1", features = ["http1", "server"] }
+hickory-resolver = { version = "=0.26.4", default-features = false, features = ["tokio", "system-config"] }
+hmac = "=0.13.0"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 ipnet = { version = "2", features = ["serde"] }
 mime_guess = "2"
+oauth2 = { version = "=5.0.0", default-features = false }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form", "query", "stream"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
 sha2 = "0.11"
 socket2 = "0.6"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "limit"] }
 tracing = "0.1"
@@ -47,4 +55,6 @@ zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2
 serde_json = "1"
 
 [dev-dependencies]
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = "0.29"

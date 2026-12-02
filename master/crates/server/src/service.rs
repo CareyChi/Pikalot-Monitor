@@ -1,31 +1,47 @@
 pub mod account;
 pub mod agent;
+mod alert_api;
+mod alert_engine;
+mod api_tokens;
 pub mod http;
 pub mod listeners;
 mod maintenance;
+mod mcp;
+mod nat;
+mod nat_proxy;
 
 mod connection_settings;
 #[cfg(test)]
 mod d06_measure;
 mod data;
+mod ddns;
 mod ext_netcard;
 mod ext_traffic;
 pub(crate) mod extensions;
 mod geo;
 mod history_cache;
+mod ip_notify;
+mod monitor_notify;
 mod monitoring;
 mod node_config;
 mod node_removal;
 mod node_upgrade;
+mod notification_api;
+mod notify;
+pub(crate) mod oauth;
+mod outbound;
 mod presence;
 mod probe_scheduler;
 mod rate_limit;
 mod realtime;
 mod relay;
 mod remote_node;
+mod resource_history;
 mod server_management;
 mod snapshot;
 mod system_settings;
+mod task_api;
+mod task_runner;
 mod theme;
 mod traffic;
 mod waf_management;
@@ -54,6 +70,7 @@ fn init_logging(level: tracing::Level) -> Result<()> {
     tracing_subscriber::registry()
         .with(LevelFilter::from_level(level))
         .with(WebSocketLogFilter)
+        .with(mcp::logging::McpLogFilter)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
@@ -113,6 +130,8 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         }
         Err(error) => return Err(error.into()),
     }
+    let history_path = config.history_path(&path)?;
+    let mut history = resource_history::ResourceHistory::default();
     let database = Arc::new(Database::open(path)?);
     let agent_hub = agent::AgentHub::new(database.clone());
     let auth = account::AuthContext::new(database.clone()).with_relays(agent_hub.relays().clone());
@@ -120,6 +139,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     let startup_ms = agent_hub.now_ms();
     let listeners = Listeners::new();
     let mut maintenance_stop = None;
+    let mut history_stop = None;
     let mut agent_flush_stop = None;
     let mut geo_stop = None;
     let mut snapshot_stop = None;
@@ -127,6 +147,13 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     let mut probe_stop = None;
     let mut extension_cleanup = None;
     let mut netcard_stop = None;
+    let mut notifier_stop = None;
+    let mut task_stop = None;
+    let mut alert_stop = None;
+    let mut ddns_stop = None;
+    let mut ip_notify_stop = None;
+    let mut task_runner_handle: Option<task_runner::TaskRunner> = None;
+    let mut mcp_handle: Option<mcp::McpContext> = None;
     let mut node_removal_handle: Option<node_removal::NodeRemovalService> = None;
     let mut connection_migration_handle: Option<connection_settings::ConnectionMigrationService> =
         None;
@@ -141,10 +168,22 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
 
     let startup_and_serve = async {
         database.migrate(extensions::migration_groups()).await?;
+        history = resource_history::ResourceHistory::open(history_path)?;
+        if let Some(sink) = history.sink() {
+            agent_hub.register_metrics_sink(sink);
+        }
+        resource_history::cleanup(
+            history.storage().as_deref(),
+            &database,
+            startup_ms,
+            &CancellationToken::new(),
+        )
+        .await?;
+        pikalot_core::mcp_audit::cleanup(&database, startup_ms, || false).await?;
         agent_hub.load_from_db().await?;
         let traffic_recorder =
             Arc::new(traffic::TrafficRecorder::load_from_db(&database, startup_ms).await?);
-        agent_hub.register_metrics_sink(traffic_recorder);
+        agent_hub.register_metrics_sink(traffic_recorder.clone());
         let (port, old_ports, web_ip, agent_ip) = database
             .read(|connection| {
                 if !connection.query_row(
@@ -195,7 +234,8 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             database.clone(),
             agent_hub.clone(),
             config.live_interval_secs,
-        );
+        )
+        .with_resource_history(history.storage().is_some());
         snapshot_store.refresh_once().await?;
         agent_hub.register_history_evictor(snapshot_store.history_evictor());
         let node_upgrade =
@@ -217,6 +257,32 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         let worker = extensions::start_cleanup(database.clone(), &monitoring_events, stop.clone());
         extension_cleanup = Some((stop, worker));
         let stop = CancellationToken::new();
+        let (netcard, worker) = ext_netcard::NetcardService::start(database.clone(), stop.clone());
+        netcard_stop = Some((stop, worker));
+        let outbound = outbound::Outbound::new()?;
+        let oauth = oauth::OAuth::new(config.oauth2.clone(), outbound.clone())?;
+        let stop = CancellationToken::new();
+        let (notifier, worker) = notify::Notifier::start(
+            database.clone(),
+            agent_hub.clone(),
+            outbound.clone(),
+            stop.clone(),
+        );
+        notifier_stop = Some((stop, worker));
+        let stop = CancellationToken::new();
+        let worker = ip_notify::start(database.clone(), &agent_hub, notifier.clone(), stop.clone());
+        ip_notify_stop = Some((stop, worker));
+        let stop = CancellationToken::new();
+        let (task_runner, worker) = task_runner::TaskRunner::start(
+            database.clone(),
+            agent_hub.clone(),
+            notifier.clone(),
+            stop.clone(),
+        )
+        .await?;
+        task_stop = Some((stop, worker));
+        task_runner_handle = Some(task_runner.clone());
+        let stop = CancellationToken::new();
         let probe_cleanup = probe_scheduler::ProbeCleanup::default();
         agent_hub.register_probe_cleanup(probe_cleanup.clone());
         let cleanup_worker = probe_cleanup.start(database.clone(), agent_hub.clone(), stop.clone());
@@ -226,11 +292,43 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             &monitoring_events,
             config.avg_ping_count,
             stop.clone(),
+            Some(monitor_notify::MonitorNotify::new(
+                notifier.clone(),
+                task_runner.clone(),
+            )),
         );
         probe_stop = Some((stop, worker, cleanup_worker));
         let stop = CancellationToken::new();
-        let (netcard, worker) = ext_netcard::NetcardService::start(database.clone(), stop.clone());
-        netcard_stop = Some((stop, worker));
+        let worker =
+            ddns::DdnsService::start(database.clone(), agent_hub.clone(), outbound, stop.clone());
+        ddns_stop = Some((stop, worker));
+        let stop = CancellationToken::new();
+        let (alert_engine, worker) = alert_engine::AlertEngine::start(
+            database.clone(),
+            agent_hub.clone(),
+            traffic_recorder,
+            notifier.clone(),
+            task_runner.clone(),
+            stop.clone(),
+        );
+        alert_stop = Some((stop, worker));
+        let mcp_enabled = database
+            .read(|connection| {
+                let raw: String = connection.query_row(
+                    "SELECT value FROM settings WHERE key='mcp_enabled'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(serde_json::from_str::<bool>(&raw)?)
+            })
+            .await?;
+        let mcp = mcp::McpContext::new(
+            auth.clone(),
+            agent_hub.clone(),
+            task_runner.clone(),
+            mcp_enabled,
+        );
+        mcp_handle = Some(mcp.clone());
         let router = routes(
             auth.clone(),
             agent_hub.clone(),
@@ -246,7 +344,13 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         listeners.set_router(
             router
                 .layer(axum::Extension(netcard))
-                .layer(axum::Extension(ext_traffic)),
+                .layer(axum::Extension(ext_traffic))
+                .layer(axum::Extension(history.clone()))
+                .layer(axum::Extension(notifier))
+                .layer(axum::Extension(task_runner))
+                .layer(axum::Extension(alert_engine.changes().clone()))
+                .layer(axum::Extension(oauth))
+                .layer(axum::Extension(mcp)),
         );
         listeners.open_port(port)?;
         tracing::info!(port, "面板开始监听");
@@ -255,8 +359,15 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             tracing::info!(port = old_port, "保留旧端口开始监听");
         }
         let stop = CancellationToken::new();
-        let worker = tokio::spawn(maintenance::run(database.clone(), stop.clone()));
+        let worker = tokio::spawn(maintenance::run(
+            database.clone(),
+            history.storage(),
+            stop.clone(),
+        ));
         maintenance_stop = Some((stop, worker));
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(history.clone().run(agent_hub.clone(), stop.clone()));
+        history_stop = Some((stop, worker));
         let flush_stop = CancellationToken::new();
         let flush_worker = tokio::spawn(agent_hub.clone().run_flush_loop(flush_stop.clone()));
         agent_flush_stop = Some((flush_stop, flush_worker));
@@ -279,6 +390,9 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     agent_hub.relays().stop();
     let deadline = Instant::now() + SHUTDOWN_LIMIT;
     let cleanup = async {
+        if let Some((stop, _)) = &history_stop {
+            stop.cancel();
+        }
         if let Some((stop, _)) = &maintenance_stop {
             stop.cancel();
         }
@@ -300,7 +414,28 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         if let Some((stop, _)) = &netcard_stop {
             stop.cancel();
         }
+        if let Some((stop, _)) = &notifier_stop {
+            stop.cancel();
+        }
+        if let Some((stop, _)) = &ip_notify_stop {
+            stop.cancel();
+        }
+        if let Some((stop, _)) = &ddns_stop {
+            stop.cancel();
+        }
+        if let Some((stop, _)) = &alert_stop {
+            stop.cancel();
+        }
+        if let Some((stop, _)) = &task_stop {
+            stop.cancel();
+        }
+        if let Some(mcp) = &mcp_handle {
+            mcp.stop();
+        }
         let listeners_result = listeners.shutdown().await;
+        if let Some(mcp) = mcp_handle.take() {
+            mcp.wait().await;
+        }
         login_tasks.wait().await;
         agent_hub.shutdown().await;
         let extension_result = match extension_cleanup {
@@ -347,10 +482,38 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             Some((_, worker)) => worker.await.map_err(Into::into),
             None => Ok(()),
         };
+        let history_result = match history_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
+        if let Some(runner) = task_runner_handle.take() {
+            runner.shutdown().await;
+        }
+        let ip_notify_result = match ip_notify_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
+        let ddns_result = match ddns_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
+        let alert_result = match alert_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
+        let task_result = match task_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
+        let notifier_result = match notifier_stop {
+            Some((_, worker)) => worker.await.map_err(Into::into),
+            None => Ok(()),
+        };
         let hooks_result = hooks.flush(&database).await;
         drop(hooks);
         drop(listeners);
         drop(agent_hub);
+        let history_close = history.close().await;
         let database = Arc::into_inner(database).ok_or("数据库仍被后台任务持有")?;
         let close_result = database.close().await;
         listeners_result
@@ -362,6 +525,13 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             .and(geo_result)
             .and(flush_result)
             .and(maintenance_result)
+            .and(history_result)
+            .and(notifier_result)
+            .and(task_result)
+            .and(alert_result)
+            .and(ddns_result)
+            .and(ip_notify_result)
+            .and(history_close)
             .and(hooks_result)
             .and(close_result)
     };
@@ -387,12 +557,22 @@ fn routes(
     monitoring_events: pikalot_core::monitoring::MonitoringEvents,
     probe_cleanup: probe_scheduler::ProbeCleanup,
 ) -> Router {
+    let nat_proxy = nat_proxy::NatProxy::new(auth.clone(), agent_hub.clone());
     let mut router = http::routes();
     for mount in [
         account::mount,
+        oauth::mount,
+        api_tokens::mount,
+        notification_api::mount,
+        nat::mount,
+        task_api::mount,
+        mcp::mount,
+        alert_api::mount,
+        ddns::mount,
         agent::mount,
         relay::mount,
         realtime::mount,
+        resource_history::mount,
         server_management::mount,
         node_config::mount,
         node_upgrade::mount,
@@ -424,6 +604,7 @@ fn routes(
         ips,
     )
     .layer(axum::Extension(auth))
+    .layer(axum::Extension(nat_proxy))
 }
 
 pub type ShutdownHook =

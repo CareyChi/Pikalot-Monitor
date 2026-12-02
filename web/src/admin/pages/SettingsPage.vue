@@ -16,6 +16,7 @@ import {
 import ConnectionMigrationSection from '../components/ConnectionMigrationSection.vue'
 import ConnectionSaveDialog from '../components/ConnectionSaveDialog.vue'
 import SettingsTabs from '../components/SettingsTabs.vue'
+import IpChangeNotifySettings from '../components/IpChangeNotifySettings.vue'
 import { useAdminHttp } from '../http'
 import { createSettingsController, type ProbeMode } from '../settings'
 import { ThemeCardPreview } from '../theme-preview'
@@ -111,6 +112,10 @@ function onThemeChange(value: string): void {
 
 function onProbeModeChange(value: string): void {
   form.default_probe_mode = value === 'small' ? 'small' : ('large' as ProbeMode)
+}
+
+function p5FieldError(field: string): string | undefined {
+  return Object.entries(fieldErrors.value).filter(([key]) => key === field || key.startsWith(`${field}.`)).map(([, message]) => message).join(' ') || undefined
 }
 
 onMounted(() => {
@@ -371,6 +376,40 @@ onUnmounted(() => {
         </div>
 
         <div class="settings-form__field">
+          <label
+            class="settings-form__label"
+            for="settings-oauth-callback-host"
+          >
+            {{ t('settingsP5.fields.callbackHost') }}
+          </label>
+          <PkInput
+            id="settings-oauth-callback-host"
+            v-model="form.oauth2_callback_host"
+            type="text"
+            placeholder="panel.example.com:443"
+            :disabled="saving"
+            :error="p5FieldError('oauth2_callback_host')"
+          />
+        </div>
+
+        <div class="settings-form__field">
+          <label
+            class="settings-form__label"
+            for="settings-reserved-hosts"
+          >
+            {{ t('settingsP5.fields.reservedHosts') }}
+          </label>
+          <PkInput
+            id="settings-reserved-hosts"
+            v-model="form.reserved_hosts"
+            type="text"
+            placeholder="panel.example.com, api.example.com"
+            :disabled="saving"
+            :error="p5FieldError('reserved_hosts')"
+          />
+        </div>
+
+        <div class="settings-form__field">
           <PkCheckbox
             id="settings-agent-tls"
             v-model="form.agent_tls"
@@ -438,6 +477,23 @@ onUnmounted(() => {
         <div class="settings-form__field">
           <label
             class="settings-form__label"
+            for="settings-ddns-dns-servers"
+          >
+            {{ t('settingsP5.fields.dnsServers') }}
+          </label>
+          <PkInput
+            id="settings-ddns-dns-servers"
+            v-model="form.ddns_dns_servers"
+            type="text"
+            placeholder="192.0.2.53, [2001:db8::53]:53"
+            :disabled="saving"
+            :error="p5FieldError('ddns_dns_servers')"
+          />
+        </div>
+
+        <div class="settings-form__field">
+          <label
+            class="settings-form__label"
             for="settings-web-real-ip-header"
           >
             {{ t('settings.fields.webRealIpHeader') }}
@@ -483,6 +539,31 @@ onUnmounted(() => {
               :disabled="saving"
             />
           </div>
+        </div>
+
+        <IpChangeNotifySettings
+          v-model="form.ip_change_notify"
+          :disabled="saving"
+          :errors="fieldErrors"
+        />
+
+        <div class="settings-form__field">
+          <PkCheckbox
+            id="settings-mcp-enabled"
+            v-model="form.mcp_enabled"
+            :label="t('settingsP5.fields.mcpEnabled')"
+            :disabled="saving"
+          />
+          <p class="settings-form__hint">
+            {{ t('settingsP5.mcpHint') }}
+          </p>
+          <p
+            v-if="fieldErrors.mcp_enabled"
+            class="settings-form__field-error"
+            role="alert"
+          >
+            {{ fieldErrors.mcp_enabled }}
+          </p>
         </div>
 
         <div class="settings-form__actions">

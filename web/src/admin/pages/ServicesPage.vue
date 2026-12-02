@@ -196,6 +196,14 @@ defineExpose({
           <th class="pk-col-interval">
             {{ t('services.columns.interval') }}
           </th>
+          <th>{{ t('services.columns.notificationGroup') }}</th>
+          <th>{{ t('services.columns.trigger') }}</th>
+          <th class="pk-col-servers">
+            {{ t('services.columns.failureTasks') }}
+          </th>
+          <th class="pk-col-servers">
+            {{ t('services.columns.recoverTasks') }}
+          </th>
           <th class="pk-col-actions">
             {{ t('services.columns.actions') }}
           </th>
@@ -204,7 +212,7 @@ defineExpose({
 
       <tbody>
         <tr v-if="!controller.loading.value && controller.services.value.length === 0">
-          <td colspan="9">
+          <td colspan="13">
             <PkEmpty :text="t('services.empty')" />
           </td>
         </tr>
@@ -245,6 +253,14 @@ defineExpose({
           <td class="pk-col-interval pk-cell-nowrap">
             {{ service.interval_secs }}
           </td>
+          <td>{{ service.notification_group_id ?? '—' }}</td>
+          <td>{{ t(service.enable_trigger_tasks ? 'notifications.yes' : 'notifications.no') }}</td>
+          <td class="pk-col-servers">
+            {{ formatServerIdsList(service.failure_task_ids) }}
+          </td>
+          <td class="pk-col-servers">
+            {{ formatServerIdsList(service.recover_task_ids) }}
+          </td>
           <td class="pk-col-actions">
             <div class="pk-row-actions">
               <PkButton
@@ -281,6 +297,7 @@ defineExpose({
       v-model:open="formDialogOpen"
       :service="editingService"
       :servers="controller.servers.value"
+      :groups="controller.groups.value"
       :defaults="controller.defaults.value"
       :on-submit-service="onSubmitService"
       @saved="onServiceSaved"

@@ -1,19 +1,25 @@
 import type { RouteRecordRaw } from 'vue-router'
 import AdminLayout from './AdminLayout.vue'
+import AlertRulesPage from './pages/AlertRulesPage.vue'
+import ApiTokensPage from './pages/ApiTokensPage.vue'
+import DdnsPage from './pages/DdnsPage.vue'
 import LoginPage from './pages/LoginPage.vue'
+import NatPage from './pages/NatPage.vue'
 import NetcardSettingsPage from './pages/NetcardSettingsPage.vue'
+import NotificationGroupsPage from './pages/NotificationGroupsPage.vue'
+import NotificationsPage from './pages/NotificationsPage.vue'
 import OnlineUsersPage from './pages/OnlineUsersPage.vue'
 import ProfilePage from './pages/ProfilePage.vue'
 import ServersPage from './pages/ServersPage.vue'
 import ServicesPage from './pages/ServicesPage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
+import TasksPage from './pages/TasksPage.vue'
 import TerminalPage from './pages/TerminalPage.vue'
 import ThemeSettingsPage from './pages/ThemeSettingsPage.vue'
 import ThemesPage from './pages/ThemesPage.vue'
 import TrafficSettingsPage from './pages/TrafficSettingsPage.vue'
 import WafPage from './pages/WafPage.vue'
 
-/** 后台 P1 路由；后续页面任务直接填充对应页面组件与 AdminLayout */
 export const adminRoutes: RouteRecordRaw[] = [
   {
     path: '/login',
@@ -43,6 +49,42 @@ export const adminRoutes: RouteRecordRaw[] = [
         path: 'services',
         name: 'admin-services',
         component: ServicesPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'tasks',
+        name: 'admin-tasks',
+        component: TasksPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'notifications',
+        name: 'admin-notifications',
+        component: NotificationsPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'alert-rules',
+        name: 'admin-alert-rules',
+        component: AlertRulesPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'ddns',
+        name: 'admin-ddns',
+        component: DdnsPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'nat',
+        name: 'admin-nat',
+        component: NatPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'groups',
+        name: 'admin-groups',
+        component: NotificationGroupsPage,
         meta: { area: 'admin', access: 'authenticated' },
       },
       {
@@ -91,6 +133,12 @@ export const adminRoutes: RouteRecordRaw[] = [
         path: 'settings/waf',
         name: 'admin-settings-waf',
         component: WafPage,
+        meta: { area: 'admin', access: 'authenticated' },
+      },
+      {
+        path: 'settings/api-tokens',
+        name: 'admin-settings-api-tokens',
+        component: ApiTokensPage,
         meta: { area: 'admin', access: 'authenticated' },
       },
     ],

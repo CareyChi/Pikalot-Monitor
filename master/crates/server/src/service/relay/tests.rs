@@ -10,7 +10,7 @@ use crate::service::{
 };
 use axum::http::StatusCode;
 use pikalot_core::{
-    account::{login, CreatedSession, Role, SessionUser},
+    account::{login, CreatedSession, Role, SessionInfo, SessionUser},
     storage::{initialize, migrations, Database, InitOptions},
 };
 use pikalot_protocol::{envelope::Payload, Envelope, Hello};
@@ -70,6 +70,14 @@ struct App {
 
 impl App {
     async fn start(relays: Relays) -> Self {
+        Self::start_with_nat(relays, false).await
+    }
+
+    async fn start_nat(relays: Relays) -> Self {
+        Self::start_with_nat(relays, true).await
+    }
+
+    async fn start_with_nat(relays: Relays, nat: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
         initialize(
@@ -121,11 +129,16 @@ impl App {
         let ips = ClientIps::new(
             vec!["127.0.0.1/32".parse().unwrap()],
             proxy_ip(),
-            proxy_ip(),
+            if nat {
+                IpSource::new(false, "x-agent-ip".into()).unwrap()
+            } else {
+                proxy_ip()
+            },
         );
         let mut router = http::routes();
         for mount in [
             super::mount,
+            crate::service::api_tokens::mount,
             web_account::mount,
             agent::mount,
             node_removal::mount,
@@ -133,11 +146,18 @@ impl App {
         ] {
             router = mount(router);
         }
-        let router = http::finish(router, ips)
+        if nat {
+            router = crate::service::nat::mount(router);
+        }
+        let nat_proxy = crate::service::nat_proxy::NatProxy::new(auth.clone(), hub.clone());
+        let mut router = http::finish(router, ips)
             .layer(Extension(hub.clone()))
             .layer(Extension(auth))
             .layer(Extension(removal.clone()))
             .layer(Extension(Presence::default()));
+        if nat {
+            router = router.layer(Extension(nat_proxy));
+        }
         let listeners = Listeners::new();
         listeners.set_router(router);
         let port = open_port(&listeners);
@@ -1121,3 +1141,7 @@ async fn oversized_node_message_closes_relay(kind: &str, oversized: Wire) {
     }
     app.shutdown().await;
 }
+
+mod p5_tokens;
+
+mod p5_nat;

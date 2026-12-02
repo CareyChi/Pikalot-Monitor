@@ -461,8 +461,7 @@ pub async fn get_profile(database: &Database, user_id: i64) -> Result<Option<Use
                         role: Role::parse(&role)?,
                         server_count,
                         reject_password,
-                        // 第三方绑定表在 P5 迁移中创建，P1 阶段无绑定。
-                        oauth_bindings: Vec::new(),
+                        oauth_bindings: crate::oauth::bindings(connection, id)?,
                     }))
                 }
                 None => Ok(None),
@@ -525,11 +524,6 @@ async fn prepare_profile_update(
     }
     if !fields.is_empty() {
         return Err(ProfileUpdateError::Validation(fields));
-    }
-
-    // P1 阶段尚无第三方绑定表，开启 reject_password 必然缺少绑定。
-    if update.reject_password == Some(true) {
-        return Err(ProfileUpdateError::RejectPasswordWithoutOAuth);
     }
 
     let new_password_hash = match update.new_password {
@@ -600,6 +594,9 @@ async fn commit_profile_update_with_completion(
 
                 let next_username = username.unwrap_or(latest_username);
                 let next_reject_password = reject_password.unwrap_or(latest_reject_password);
+                if next_reject_password && !crate::oauth::has_binding(transaction, user_id)? {
+                    return Ok(Err(WriteProfileConflict::RejectPasswordWithoutOAuth));
+                }
 
                 let updated = match new_password_hash {
                     Some(password_hash) => transaction.execute(
@@ -645,6 +642,9 @@ async fn commit_profile_update_with_completion(
         Ok(()) => Ok(()),
         Err(WriteProfileConflict::UsernameConflict) => Err(ProfileUpdateError::UsernameConflict),
         Err(WriteProfileConflict::UserNotFound) => Err(ProfileUpdateError::UserNotFound),
+        Err(WriteProfileConflict::RejectPasswordWithoutOAuth) => {
+            Err(ProfileUpdateError::RejectPasswordWithoutOAuth)
+        }
         Err(WriteProfileConflict::InvalidOldPassword) => {
             let mut fields = BTreeMap::new();
             fields.insert("old_password".into(), "invalid".into());
@@ -676,6 +676,7 @@ enum WriteProfileConflict {
     UsernameConflict,
     UserNotFound,
     InvalidOldPassword,
+    RejectPasswordWithoutOAuth,
 }
 
 #[cfg(test)]
@@ -1134,3 +1135,6 @@ mod tests {
             });
     }
 }
+
+#[cfg(test)]
+mod oauth_tests;

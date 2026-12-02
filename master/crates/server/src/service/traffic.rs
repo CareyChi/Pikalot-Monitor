@@ -8,6 +8,8 @@ use pikalot_core::{
 };
 use std::sync::Mutex;
 
+pub(super) const CYCLE_TOTAL_SQL: &str = "SELECT total(rx_bytes),total(tx_bytes) FROM transfer_records\n    WHERE node_id=?1 AND ts>=?2 AND ts<=?3";
+
 struct TrafficState {
     accumulator: TransferAccumulator,
     in_flight: Option<TransferFlushBatch>,
@@ -19,6 +21,27 @@ pub struct TrafficRecorder {
 }
 
 impl TrafficRecorder {
+    pub(super) fn cycle_total_in_tx(
+        &self,
+        connection: &pikalot_core::storage::Transaction<'_>,
+        node_id: i64,
+        start: i64,
+        end: i64,
+    ) -> CoreResult<(f64, f64)> {
+        let pending = self
+            .state
+            .lock()
+            .unwrap()
+            .accumulator
+            .pending_totals(node_id, start, end);
+        let stored: (f64, f64) = connection.query_row(
+            CYCLE_TOTAL_SQL,
+            rusqlite::params![node_id, start, end],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((stored.0 + pending.0, stored.1 + pending.1))
+    }
+
     /// 启动时从 `transfer_baselines` 读入基线并初始化记录器。
     pub async fn load_from_db(database: &Database, startup_ms: i64) -> CoreResult<Self> {
         let baselines = load_transfer_baselines(database).await?;

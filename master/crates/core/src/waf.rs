@@ -82,6 +82,7 @@ pub async fn unblock_ips(database: &Database, ips: Vec<IpAddr>) -> Result<()> {
 
 pub enum Failure {
     Login(Option<i64>),
+    OAuth(Option<i64>),
     Token,
     Agent,
 }
@@ -95,6 +96,8 @@ pub async fn record_failure(
     let (identifier, reason) = match failure {
         Failure::Login(Some(id)) => (format!("user:{id}"), "login_failed"),
         Failure::Login(None) => ("unknown_user".into(), "login_failed"),
+        Failure::OAuth(Some(id)) => (format!("user:{id}"), "oauth2_failed"),
+        Failure::OAuth(None) => ("unknown_user".into(), "oauth2_failed"),
         Failure::Token => ("token".into(), "token_invalid"),
         Failure::Agent => ("agent".into(), "agent_auth_failed"),
     };

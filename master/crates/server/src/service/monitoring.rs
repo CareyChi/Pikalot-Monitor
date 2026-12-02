@@ -1,5 +1,5 @@
 use super::{
-    account::{AuthContext, AuthUser},
+    account::{ApiAuth, AuthContext, TokenAccess},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
     snapshot::SnapshotStore,
 };
@@ -20,9 +20,20 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn mount(router: Router) -> Router {
     router
-        .route("/api/v1/services", get(list).post(create))
-        .route("/api/v1/services/{id}", put(replace))
-        .route("/api/v1/services/batch-delete", post(delete))
+        .route(
+            "/api/v1/services",
+            get(list)
+                .layer(Extension(TokenAccess(&["pikalot:service:read"])))
+                .merge(post(create).layer(Extension(TokenAccess(&["pikalot:service:write"])))),
+        )
+        .route(
+            "/api/v1/services/{id}",
+            put(replace).layer(Extension(TokenAccess(&["pikalot:service:write"]))),
+        )
+        .route(
+            "/api/v1/services/batch-delete",
+            post(delete).layer(Extension(TokenAccess(&["pikalot:service:delete"]))),
+        )
 }
 
 fn not_found() -> ApiError {
@@ -33,6 +44,9 @@ fn response<T>(result: CoreResult<T>) -> Result<T, ApiError> {
     result.map_err(|error| match error.downcast::<ServiceError>() {
         Ok(error) => match *error {
             ServiceError::NotFound => not_found(),
+            ServiceError::Forbidden => {
+                ApiError::new(ErrorCode::Forbidden, "监测覆盖范围超出 API 令牌授权")
+            }
             ServiceError::Validation(fields) => validation(fields),
         },
         Err(error) => {
@@ -103,16 +117,19 @@ fn parse_config(body: Value) -> Result<ServiceConfig, ApiError> {
 }
 
 async fn list(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
 ) -> Result<Response, ApiError> {
-    Ok(ok_data(response(
-        monitoring::list(context.database(), None).await,
-    )?))
+    let mut services = response(monitoring::list(context.database(), None).await)?;
+    services.retain(|service| {
+        auth.node_access()
+            .allows_cover(&service.config.cover, &service.config.server_ids)
+    });
+    Ok(ok_data(services))
 }
 
 async fn create(
-    auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(events): Extension<MonitoringEvents>,
     Extension(snapshot): Extension<SnapshotStore>,
@@ -126,6 +143,7 @@ async fn create(
             context.database(),
             &events,
             write,
+            auth.node_access().clone(),
             parse_config(body)?,
             context.now_ms(),
             move || snapshot.evict_service_history(),
@@ -136,7 +154,7 @@ async fn create(
 }
 
 async fn replace(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(events): Extension<MonitoringEvents>,
     Extension(snapshot): Extension<SnapshotStore>,
@@ -148,7 +166,9 @@ async fn replace(
     let config = match parse_config(body) {
         Ok(config) => config,
         Err(error) => {
-            if !response(monitoring::is_accessible(database, id, None).await)? {
+            if !response(
+                monitoring::is_accessible(database, id, None, auth.node_access().clone()).await,
+            )? {
                 return Err(not_found());
             }
             return Err(error);
@@ -160,6 +180,7 @@ async fn replace(
             database,
             &events,
             write,
+            auth.node_access().clone(),
             config,
             context.now_ms(),
             move || snapshot.evict_service_history(),
@@ -169,7 +190,7 @@ async fn replace(
 }
 
 async fn delete(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(events): Extension<MonitoringEvents>,
     Extension(snapshot): Extension<SnapshotStore>,
@@ -191,10 +212,17 @@ async fn delete(
     let mut seen = HashSet::new();
     ids.retain(|id| seen.insert(*id));
     response(
-        monitoring::delete_with_completion(context.database(), &events, None, ids, move || {
-            snapshot.evict_service_history();
-            cleanup.trigger();
-        })
+        monitoring::delete_with_completion(
+            context.database(),
+            &events,
+            None,
+            auth.node_access().clone(),
+            ids,
+            move || {
+                snapshot.evict_service_history();
+                cleanup.trigger();
+            },
+        )
         .await,
     )?;
     Ok(StatusCode::NO_CONTENT)

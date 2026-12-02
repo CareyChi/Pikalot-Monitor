@@ -5,6 +5,7 @@ import { useSessionStore } from '../../shared'
 import { PkButton, PkInput } from '../../ui'
 import AdminBrand from '../components/AdminBrand.vue'
 import AdminThemeToggle from '../components/AdminThemeToggle.vue'
+import OAuthActions from '../components/OAuthActions.vue'
 import { useAdminClock } from '../clock'
 import { useLoginForm } from '../useLoginForm'
 
@@ -113,6 +114,10 @@ async function onSubmit() {
         >
           {{ submitting ? t('admin.login.submitting') : t('admin.login.submit') }}
         </PkButton>
+        <OAuthActions
+          mode="login"
+          :disabled="submitting"
+        />
       </form>
     </main>
 

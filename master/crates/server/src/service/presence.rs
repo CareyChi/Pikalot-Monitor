@@ -1,5 +1,5 @@
 use super::{
-    account::{AdminUser, AuthContext, SESSION_COOKIE_NAME},
+    account::{ApiAuth, AuthContext, TokenAccess, SESSION_COOKIE_NAME},
     http::{ok_data, ApiError, ClientIp, ErrorCode},
     rate_limit::database_error,
     waf_management::{is_manually_blocked, page_value},
@@ -252,7 +252,7 @@ async fn heartbeat(
 }
 
 async fn online_users(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(presence): Extension<Presence>,
     RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {
@@ -264,9 +264,10 @@ async fn online_users(
 }
 
 pub(super) fn mount(router: Router) -> Router {
-    router
-        .route("/api/v1/presence", post(heartbeat))
-        .route("/api/v1/online-users", get(online_users))
+    router.route("/api/v1/presence", post(heartbeat)).route(
+        "/api/v1/online-users",
+        get(online_users).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+    )
 }
 
 #[cfg(test)]

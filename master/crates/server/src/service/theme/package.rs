@@ -48,12 +48,24 @@ pub(super) fn mount(router: Router) -> Router {
     router
         .merge(
             Router::new()
-                .route("/api/v1/themes/import", post(upload))
-                .route("/api/v1/themes/import/{import_id}/confirm", post(confirm))
+                .route(
+                    "/api/v1/themes/import",
+                    post(upload).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+                )
+                .route(
+                    "/api/v1/themes/import/{import_id}/confirm",
+                    post(confirm).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+                )
                 .layer(Extension(Imports::default())),
         )
-        .route("/api/v1/themes/{id}/export", get(export))
-        .route("/api/v1/themes/{id}", axum::routing::delete(delete))
+        .route(
+            "/api/v1/themes/{id}/export",
+            get(export).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
+        .route(
+            "/api/v1/themes/{id}",
+            axum::routing::delete(delete).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
 }
 
 fn invalid_package(reason: &str) -> ApiError {
@@ -73,7 +85,7 @@ fn multipart_error(error: MultipartError) -> ApiError {
 }
 
 async fn upload(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(snapshot): Extension<SnapshotStore>,
     Extension(imports): Extension<Imports>,
     multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
@@ -258,7 +270,7 @@ struct ConfirmBody {
 }
 
 async fn confirm(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(import_id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
     Extension(imports): Extension<Imports>,
@@ -409,7 +421,7 @@ struct ExportQuery {
 }
 
 async fn export(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
     query: Result<Query<ExportQuery>, axum::extract::rejection::QueryRejection>,
@@ -464,7 +476,7 @@ async fn export(
 }
 
 async fn delete(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
 ) -> Result<StatusCode, ApiError> {

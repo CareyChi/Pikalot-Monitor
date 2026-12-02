@@ -56,13 +56,15 @@ web/
 | A07 | 流量与到期设置页 | extensions.md §2 | P3 | 未开始 |
 | A08 | 卡片网络信息设置页 | extensions.md §3 | P3 | 未开始 |
 | A09 | 主题管理页 | themes.md；启用前显示所选主题的列表卡片样例（themes.md §1），验收见 H04；模块设置开关“前台主题加载失败时自动回退到默认主题”（默认关闭，themes.md §2）；导入、导出与配置导入询问（themes.md §2）；网络数据颜色与阈值设置及还原为默认设置（themes.md §1） | P3 | 未开始 |
-| A10 | 通知与通知组 | 对应 M09 | P5 | 未开始 |
-| A11 | 告警规则 | 对应 M10，表单并支持高级 JSON | P5 | 未开始 |
-| A12 | 计划任务 | 对应 M12 | P5 | 未开始 |
+| A10 | 通知与通知组 | 对应 M09 | P5 | ✔ 完成 |
+| A11 | 告警规则 | 对应 M10，表单并支持高级 JSON | P5 | ✔ 完成 |
+| A12 | 计划任务 | 对应 M12 | P5 | ✔ 完成 |
 | A13 | 终端与文件管理 | 对应 N11、N12 | P4 | 未开始 |
-| A14 | 动态域名与内网穿透 | 对应 M14、M15 | P5 | 未开始 |
+| A14 | 动态域名与内网穿透 | 对应 M14、M15 | P5 | ✔ 完成 |
 | A16 | 在线用户与 Web 应用防火墙 | 在线用户页：IP、用户 ID、连接时间、封禁，数据来自在线心跳（data-delivery.md D08）；防火墙页对应 M17 | P3 | 未开始 |
-| A17 | API 令牌 | 对应 M18、M19 | P5 | 未开始 |
+| A17 | API 令牌 | 对应 M18、M19 | P5 | ✔ 完成 |
+
+P5 本地验收记录见 [P5 审查总表](review/p5-summary.md)。F09 的资源历史图、A04 的监测通知与触发任务字段、A05 的五类 P5 设置、A06 的第三方登录与绑定均已完成本批验收；这些跨批任务的原总体状态保留。新增页面、表单和上述增量在 Chrome 的 1440 px、390 px 明暗及 360 px 窄屏通过界面验收，其他浏览器与平台未验证。
 
 同时由网页实现、任务与状态记在各自文档中的任务：U01–U06（[ui.md](ui.md) §6）；H01–H05（[themes.md](themes.md) §5）；D05、D08 的页面部分（[data-delivery.md](data-delivery.md) §6）；T06、T07、T09、K03、K05、K06 的页面部分（[extensions.md](extensions.md)）。
 
@@ -125,6 +127,8 @@ P1 前端任务的依赖。共享层（F11、U01、H01）先完成并验收，�
 - 错误按 `code` 与 `fields` 显示 [ui.md](ui.md) §5 要求的简短文字；`detail` 原样附在后面。
 - 在线用户与封禁记录每页 25 条。
 
+资源历史使用 API22 的独立数据状态与60秒缓存，不改变网络历史 `useNodeHistory` 契约；身份或启用状态变化时取消在途请求并清空缓存和已持有引用。游客只显示实时曲线，历史未启用时登录后的历史范围仍禁用。历史容量曲线按 mem_used、swap_used、disk_used 原始字节绘图并格式化字节单位，CPU为百分比，网络为字节/秒；不以当前容量推算历史百分比，null保持缺失。实时曲线与当前值显示不变。
+
 ### 5.3 浏览器存储
 
 | 内容 | 存储 |
@@ -167,6 +171,7 @@ export declare function useLocale(): Readonly<Ref<'zh-CN' | 'en'>>
 export declare function useNodes(): Readonly<Ref<NodeView[]>>
 export declare function useExtension<M extends 'traffic' | 'netcard'>(module: M, nodeId: number): Readonly<Ref<ExtensionState<M>>>
 export declare function useNodeHistory(nodeId: number, range: '1d' | '7d' | '30d'): Readonly<Ref<HistoryState>>
+export declare function useResourceHistory(nodeId: number, range: '1d' | '7d' | '30d'): Readonly<Ref<ResourceHistoryState>>
 export declare const RegionFlag: Component   // 属性：{ region: string | null }；region 为 null 时不渲染
 ```
 
@@ -307,6 +312,19 @@ export interface HistoryData {     // API03 结构，API21 相同
   series: HistorySeries[]
 }
 
+export type ResourceMetric = 'cpu' | 'mem_used' | 'swap_used' | 'disk_used' | 'process_count' | 'net_up_speed' | 'net_down_speed' | 'tcp_count' | 'udp_count'
+export interface ResourceHistorySeries {
+  t: number[]
+  d: (number | null)[]
+}
+export interface ResourceHistoryData {
+  series: Record<ResourceMetric, ResourceHistorySeries>
+}
+export interface ResourceHistoryState {
+  status: 'loading' | 'ready' | 'error' | 'absent'
+  data: ResourceHistoryData | null
+}
+
 export interface HistoryService {
   id: number                       // 监测服务 ID
   name: string
@@ -334,6 +352,7 @@ export interface HistorySeries {
 - 宿主为每个模块保存一份扩展数据，`useExtension` 只返回该节点的视图，卡片各自不请求。扩展数据每 60 秒读取一次（[data-delivery.md](data-delivery.md) §2.5）。
 - `useExtension` 的状态：`absent` 为主题未在 `requires` 与 `optional` 中声明该模块，或接口返回 404（模块停用）；`error` 为读取失败，`data` 为 `null`，不保留旧数据；`ready` 且 `data` 为 `null` 为该节点无结果（未配置，或结果中不含该节点）。登录或退出时先回到 `loading`。`netcard` 的 `groups` 按 API05 顶层 `groups` 的顺序排列，本节点缺少的分组补为 `latencyMs` 与 `loss` 为 `null`。
 - `useNodeHistory` 的状态：游客请求 7 天与 30 天时为 `error`，且不发出请求；其他失败（404、403、5xx）为 `error`。宿主按（节点，范围）保存结果，首次使用时请求，不自动刷新。
+- `useResourceHistory` 返回 `ResourceHistoryState`：loading、ready、error、absent，均带 data（仅ready有值）；`ResourceHistoryData`仅包含API22的series，series的九个键及`t`/`d`数组与API22一致。成功结果缓存60秒，同节点/范围合并在途请求；游客或功能关闭为absent；请求失败（含404）为error且不保留旧数据，界面按meta判断是否禁用。
 - `Summary` 由宿主从 `useNodes()` 的数据计算，主题只读。`setFilter` 设置列表的在线与离线过滤，不改变 `Summary` 的计数。
 - 私有字段不进入 SDK：IP、UUID、私有备注、连接密钥、令牌以及其他仅后台可见的字段（[data-delivery.md](data-delivery.md) §2.6）。游客的 `agentVersion` 与 `platformVersion` 为 `null`。
 - 地区代码以大写返回。主题比较地区代码时不区分大小写（[themes.md](themes.md) §1 的代码示例为小写）。

@@ -1,4 +1,7 @@
-use std::future;
+use std::{
+    future,
+    io::{Read, Write},
+};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -158,7 +161,12 @@ async fn http_timeout_includes_reading_the_response_body() {
     };
     let leaf = LeafCertificate::default();
     let error = tokio::select! {
-        result = http(&url, &leaf, Duration::from_millis(250)) => result.unwrap_err(),
+        result = http(
+            &url,
+            &leaf,
+            || panic!("HTTP 不应构造证书校验器"),
+            Duration::from_millis(250),
+        ) => result.unwrap_err(),
         _ = server => unreachable!(),
     };
     assert!(error.is::<tokio::time::error::Elapsed>());
@@ -167,7 +175,8 @@ async fn http_timeout_includes_reading_the_response_body() {
 #[test]
 fn reads_leaf_certificate_fields() {
     let der = include_bytes!("localhost.der");
-    let certificate = parse_certificate(der).unwrap();
+    let certificate = parse_certificate(der, false).unwrap();
+    assert_eq!(certificate.verified, Some(false));
     assert_eq!(certificate.not_after, 2_111_406_962_000);
     assert_eq!(certificate.issuer, "CN=localhost");
     assert_eq!(
@@ -188,5 +197,175 @@ fn captures_untrusted_leaf_without_accepting_it() {
     assert!(verifier
         .verify_server_cert(&der, &[], &name, &[], UnixTime::now())
         .is_err());
-    assert_eq!(leaf.lock().unwrap().as_ref(), Some(&der));
+    let captured = leaf.lock().unwrap();
+    let captured = captured.as_ref().unwrap();
+    assert_eq!(captured.der.as_ref(), der.as_ref());
+    assert!(!captured.verified);
+}
+
+#[tokio::test]
+async fn http_does_not_initialize_the_platform_verifier() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/", listener.local_addr().unwrap());
+    let mut result = ProbeResult::default();
+    let called = std::cell::Cell::new(false);
+    let server = async {
+        let mut socket = get_request(listener).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    };
+    let request = http_probe_with_verifier(
+        &target,
+        &mut result,
+        || {
+            called.set(true);
+            Err("模拟系统证书库不可用".into())
+        },
+        Duration::from_secs(2),
+    );
+    let (outcome, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(request, server)
+    })
+    .await
+    .unwrap();
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert!(!called.get());
+    assert!(result.certificate.is_none());
+}
+
+async fn https_result(
+    trusted: bool,
+    status: &'static str,
+    version: &'static rustls::SupportedProtocolVersion,
+    invalid_signature: bool,
+) -> (Result<Duration, AgentError>, ProbeResult) {
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let certificate = certified.cert.der().clone();
+    let key = if invalid_signature {
+        rcgen::KeyPair::generate().unwrap().serialize_der()
+    } else {
+        certified.signing_key.serialize_der()
+    };
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key);
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let key = provider.key_provider.load_private_key(key.into()).unwrap();
+    let certified_key = rustls::sign::CertifiedKey::new(vec![certificate.clone()], key);
+    let server_config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
+            certified_key,
+        )));
+    let verifier =
+        Verifier::new_with_extra_roots(trusted.then_some(certificate.clone()), provider).unwrap();
+    if trusted {
+        verifier
+            .verify_server_cert(
+                &certificate,
+                &[],
+                &ServerName::try_from("localhost").unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+            .unwrap();
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!(
+        "https://localhost:{}/",
+        listener.local_addr().unwrap().port()
+    );
+    let server = tokio::spawn(async move {
+        let (socket, _) = timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let socket = socket.into_std().unwrap();
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            let connection = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let mut request = [0; 4096];
+            let count = match stream.read(&mut request) {
+                Ok(count) => count,
+                Err(_) => return false,
+            };
+            assert!(std::str::from_utf8(&request[..count])
+                .unwrap()
+                .starts_with("GET / HTTP/1.1\r\n"));
+            let response =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            true
+        })
+        .await
+        .unwrap()
+    });
+    let mut result = ProbeResult::default();
+    let outcome = http_probe_with_verifier(
+        &target,
+        &mut result,
+        || Ok(verifier),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(server.await.unwrap(), trusted && !invalid_signature);
+    (outcome, result)
+}
+
+#[tokio::test]
+async fn https_trusted_certificate_reports_verified_true() {
+    let (outcome, result) = https_result(true, "200 OK", &rustls::version::TLS13, false).await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    let certificate = result.certificate.unwrap();
+    assert_eq!(certificate.verified, Some(true));
+    assert_eq!(certificate.sha256.len(), 64);
+    assert!(certificate.not_after > 0);
+}
+
+#[tokio::test]
+async fn https_untrusted_certificate_reports_verified_false_with_metadata() {
+    let (outcome, result) = https_result(false, "200 OK", &rustls::version::TLS13, false).await;
+    assert!(outcome.is_err());
+    let certificate = result.certificate.unwrap();
+    assert_eq!(certificate.verified, Some(false));
+    assert_eq!(certificate.sha256.len(), 64);
+    assert!(certificate.not_after > 0);
+}
+
+#[tokio::test]
+async fn https_http_failure_keeps_verified_true() {
+    let (outcome, result) = https_result(
+        true,
+        "503 Service Unavailable",
+        &rustls::version::TLS13,
+        false,
+    )
+    .await;
+    assert!(outcome
+        .unwrap_err()
+        .to_string()
+        .contains("503 Service Unavailable"));
+    assert_eq!(result.certificate.unwrap().verified, Some(true));
+}
+
+#[tokio::test]
+async fn https_invalid_handshake_signature_never_reports_verified() {
+    for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+        let (outcome, result) = https_result(true, "200 OK", version, true).await;
+        let error = error_message(outcome.unwrap_err().as_ref());
+        assert!(error.contains("BadSignature"), "{version:?}: {error}");
+        let certificate = result.certificate.unwrap();
+        assert_eq!(certificate.verified, Some(false), "{version:?}");
+        assert_eq!(certificate.sha256.len(), 64);
+    }
 }

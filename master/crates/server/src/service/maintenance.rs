@@ -1,6 +1,6 @@
-use super::ext_traffic;
+use super::{ext_traffic, resource_history};
 use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone, Utc, Weekday};
-use pikalot_core::storage::Database;
+use pikalot_core::{history::Store, storage::Database};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
@@ -44,7 +44,11 @@ fn next_job<Tz: TimeZone>(now: &DateTime<Tz>) -> (DateTime<Tz>, Job) {
     }
 }
 
-pub(super) async fn run(database: Arc<Database>, stop: CancellationToken) {
+pub(super) async fn run(
+    database: Arc<Database>,
+    history: Option<Arc<Store>>,
+    stop: CancellationToken,
+) {
     let mut next = next_job(&Local::now());
     loop {
         let delay = (next.0 - Local::now()).to_std().unwrap_or(Duration::ZERO);
@@ -60,9 +64,19 @@ pub(super) async fn run(database: Arc<Database>, stop: CancellationToken) {
         let result = match next.1 {
             Job::Cleanup => {
                 let now = Utc::now().timestamp_millis();
-                cleanup(&database, now, job_stop).await
+                cleanup(&database, history.as_deref(), now, job_stop).await
             }
-            Job::Vacuum => database.vacuum_until(move || job_stop.is_cancelled()).await,
+            Job::Vacuum => {
+                let main_stop = job_stop.clone();
+                let result = database
+                    .vacuum_until(move || main_stop.is_cancelled())
+                    .await;
+                if let Some(history) = &history {
+                    result.and(history.vacuum(move || job_stop.is_cancelled()).await)
+                } else {
+                    result
+                }
+            }
         };
         if let Err(error) = result {
             tracing::error!(job = ?next.1, %error, "数据库维护失败");
@@ -73,6 +87,7 @@ pub(super) async fn run(database: Arc<Database>, stop: CancellationToken) {
 
 async fn cleanup(
     database: &Database,
+    history: Option<&Store>,
     now_ms: i64,
     stop: CancellationToken,
 ) -> pikalot_core::storage::Result<()> {
@@ -84,7 +99,9 @@ async fn cleanup(
     database
         .cleanup_probes_until(now_ms, move || probe_stop.is_cancelled())
         .await?;
-    ext_traffic::cleanup(database, now_ms, &stop).await
+    ext_traffic::cleanup(database, now_ms, &stop).await?;
+    pikalot_core::mcp_audit::cleanup(database, now_ms, || stop.is_cancelled()).await?;
+    resource_history::cleanup(history, database, now_ms, &stop).await
 }
 
 #[cfg(test)]

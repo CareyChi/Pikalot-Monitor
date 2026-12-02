@@ -167,4 +167,6 @@ impl Database {
 }
 
 #[cfg(test)]
+mod p5_tests;
+#[cfg(test)]
 mod tests;

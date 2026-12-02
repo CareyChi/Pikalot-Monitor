@@ -180,7 +180,10 @@ describe('后台登录逻辑与错误格式化', () => {
 describe('后台外壳导航权限与渲染', () => {
   test('导航行不含系统设置；管理员菜单含系统设置且登出文案正确', () => {
     const navItems = getAdminNavItems()
-    expect(navItems.map((item) => item.name)).toEqual(['admin-servers', 'admin-services'])
+    expect(navItems.map((item) => item.name)).toEqual([
+      'admin-servers', 'admin-services', 'admin-tasks', 'admin-notifications',
+      'admin-ddns', 'admin-nat', 'admin-groups',
+    ])
 
     const adminMenu = getAdminUserMenuItems({
       username: 'admin-demo',

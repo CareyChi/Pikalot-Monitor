@@ -141,6 +141,16 @@ pub async fn list(database: &Database, owner_id: Option<i64>) -> Result<Vec<Mana
         .await
 }
 
+pub async fn get(database: &Database, id: i64) -> Result<Option<ManagementNode>> {
+    database
+        .read(move |connection| {
+            Ok(connection
+                .query_row(&format!("{SELECT} WHERE n.id = ?1"), [id], read_row)
+                .optional()?)
+        })
+        .await
+}
+
 #[derive(Default)]
 pub struct NodePatch {
     pub name: Option<String>,
@@ -187,8 +197,9 @@ fn update_in_tx(
     tx: &Transaction<'_>,
     node_id: i64,
     owner_id: Option<i64>,
-    patch: NodePatch,
+    mut patch: NodePatch,
 ) -> Result<Option<ManagementNode>> {
+    crate::ddns::validate_node_patch(tx, node_id, owner_id, &mut patch)?;
     let profiles = patch
         .ddns_profile_ids
         .map(|ids| serde_json::to_string(&ids))
@@ -255,6 +266,7 @@ pub fn delete_in_tx(tx: &Transaction<'_>, ids: &[i64], owner_id: Option<i64>) ->
     let mut delete = tx.prepare("DELETE FROM nodes WHERE id = ?1")?;
     for id in ids {
         delete.execute([id])?;
+        crate::nat::disable_for_node(tx, *id)?;
     }
     Ok(true)
 }

@@ -21,12 +21,14 @@ import {
   type ThemeHostMeta,
   type TrafficApiResponse,
 } from './parse'
+import { createResourceHistoryStore } from './resourceHistory'
 import type {
   ExtensionDataMap,
   ExtensionState,
   HistoryState,
   NetcardData,
   NodeView,
+  ResourceHistoryState,
   ThemeSettings,
   TrafficData,
 } from './types'
@@ -47,6 +49,8 @@ export interface ThemeHostContext {
   ensureNodesLoaded(): void
   getExtension<M extends ExtensionModule>(module: M, nodeId: number): Readonly<Ref<ExtensionState<M>>>
   getNodeHistory(nodeId: number, range: HistoryRange): Readonly<Ref<HistoryState>>
+  getResourceHistory(nodeId: number, range: HistoryRange): Readonly<Ref<ResourceHistoryState>>
+  disposeResourceHistory(): void
   loadNodes(): Promise<LoadNodesResult>
   refreshExtensions(): Promise<void>
   hasPendingExtensions(): boolean
@@ -180,6 +184,11 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
   const hostMetaRef = ref<ThemeHostMeta>(createEmptyHostMeta())
   const hostThemeRef = ref<HostThemeMeta | null>(null)
   const hostExtensionsRef = ref<ExtensionModule[]>([])
+  const resourceHistory = createResourceHistoryStore({
+    available: computed(() => currentMode === 'auth' && hostMetaRef.value.site?.resourceHistory === true),
+    fetcher,
+    onUnauthorized: () => { handleUnauthorized('auth', modeVersion) },
+  })
 
   const trafficStore = ref<ExtensionStore<TrafficData>>({
     status: declared.has('traffic') ? 'loading' : 'absent',
@@ -281,7 +290,9 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     cachedMetaHash = live.meta
     nodesRef.value = mapped
     settingsRef.value = meta.theme.settings
+    const historyWasEnabled = hostMetaRef.value.site?.resourceHistory === true
     hostMetaRef.value = hostMeta
+    if (historyWasEnabled && !hostMeta.site?.resourceHistory) resourceHistory.clear()
     hostThemeRef.value = hostThemeData.theme
     hostExtensionsRef.value = hostThemeData.extensions
     return 'ok'
@@ -525,6 +536,7 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     hostMetaRef.value = createEmptyHostMeta()
     hostThemeRef.value = null
     hostExtensionsRef.value = []
+    resourceHistory.clear()
 
     const hadTraffic = trafficStore.value.used
     const hadNetcard = netcardStore.value.used
@@ -627,6 +639,8 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
     ensureNodesLoaded,
     getExtension,
     getNodeHistory,
+    getResourceHistory: resourceHistory.get,
+    disposeResourceHistory: resourceHistory.dispose,
     loadNodes,
     refreshExtensions,
     hasPendingExtensions,
@@ -654,6 +668,10 @@ export function createStaticThemeHostContext(options: StaticThemeHostOptions): T
   const historyErrorState = readonly(
     ref<HistoryState>({ status: 'error', data: null }),
   ) as Readonly<Ref<HistoryState>>
+
+  const resourceHistoryAbsentState = readonly(
+    ref<ResourceHistoryState>({ status: 'absent', data: null }),
+  ) as Readonly<Ref<ResourceHistoryState>>
 
   function getExtension<M extends ExtensionModule>(
     module: M,
@@ -684,6 +702,10 @@ export function createStaticThemeHostContext(options: StaticThemeHostOptions): T
     getNodeHistory() {
       return historyErrorState
     },
+    getResourceHistory() {
+      return resourceHistoryAbsentState
+    },
+    disposeResourceHistory() {},
     async loadNodes() {
       return 'ok'
     },

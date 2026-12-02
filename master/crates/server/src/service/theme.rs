@@ -1,5 +1,5 @@
 use super::{
-    account::{AdminUser, AuthContext},
+    account::{ApiAuth, AuthContext, TokenAccess},
     extensions,
     http::{ok_data, ApiError, ApiJson, ErrorCode},
     snapshot::SnapshotStore,
@@ -39,16 +39,27 @@ mod tests;
 
 pub(super) fn mount(router: Router) -> Router {
     let router = router
-        .route("/api/v1/themes", get(list))
-        .route("/api/v1/themes/fallback", put(set_fallback))
-        .route("/api/v1/themes/{id}/activate", post(activate))
+        .route(
+            "/api/v1/themes",
+            get(list).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
+        .route(
+            "/api/v1/themes/fallback",
+            put(set_fallback).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
+        .route(
+            "/api/v1/themes/{id}/activate",
+            post(activate).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
         .route(
             "/api/v1/themes/{id}/settings",
-            get(settings::get_values).put(settings::put_values),
+            get(settings::get_values)
+                .put(settings::put_values)
+                .layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
         )
         .route(
             "/api/v1/themes/{id}/settings/reset",
-            post(settings::reset_values),
+            post(settings::reset_values).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
         );
     package::mount(router)
 }
@@ -166,7 +177,7 @@ struct ThemeEntry {
 }
 
 async fn list(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
 ) -> Result<Response, ApiError> {
     let database = context.database();
@@ -226,7 +237,7 @@ async fn list(
 }
 
 async fn set_fallback(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(snapshot): Extension<SnapshotStore>,
     ApiJson(body): ApiJson<Value>,
 ) -> Result<StatusCode, ApiError> {
@@ -261,7 +272,7 @@ async fn set_fallback(
 }
 
 async fn activate(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     RoutePath(id): RoutePath<String>,
     Extension(snapshot): Extension<SnapshotStore>,
 ) -> Result<StatusCode, ApiError> {

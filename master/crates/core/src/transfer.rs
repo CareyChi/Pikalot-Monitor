@@ -141,6 +141,14 @@ impl TransferAccumulator {
         self.pending.retain(|&(id, _), _| id != node_id);
     }
 
+    pub fn pending_totals(&self, node_id: i64, start: i64, end: i64) -> (f64, f64) {
+        self.pending
+            .range((node_id, start)..=(node_id, end))
+            .fold((0.0, 0.0), |(rx, tx), (_, &(next_rx, next_tx))| {
+                (rx + next_rx as f64, tx + next_tx as f64)
+            })
+    }
+
     /// 判断当前时刻是否到达写出点：当前小时晚于上次成功写出所在小时，或强制写出（停机）。
     pub fn should_flush(&self, now_ms: i64, force: bool) -> bool {
         force || hour_bucket_start(now_ms) > self.last_flushed_hour

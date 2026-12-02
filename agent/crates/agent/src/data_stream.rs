@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use pikalot_protocol::{envelope::Payload, StreamError, StreamErrorCode};
 use tokio::{net::TcpStream, task::JoinSet, time::timeout};
-use tokio_tungstenite::{connect_async_tls_with_config, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    connect_async_tls_with_config, tungstenite::protocol::WebSocketConfig, MaybeTlsStream,
+    WebSocketStream,
+};
 
 use crate::{config::endpoint, tls, AgentError, Config, Session};
 
@@ -64,34 +67,30 @@ pub(crate) async fn spawn(
     token: &str,
     serve: impl AsyncFnOnce(Socket) -> Result<(), AgentError>,
 ) -> Result<(), AgentError> {
-    let socket = connect(
-        connection.control_url,
-        connection.tls,
-        connection.insecure_tls,
-        token,
-    )
-    .await?;
+    let socket = connect(connection, token, None).await?;
     if serve(socket).await.is_err() {
         tracing::debug!("节点数据连接异常结束");
     }
     Ok(())
 }
 
-async fn connect(
-    control_url: Result<String, AgentError>,
-    use_tls: bool,
-    insecure_tls: bool,
+pub(crate) async fn connect(
+    connection: Connection,
     token: &str,
+    limits: Option<WebSocketConfig>,
 ) -> Result<Socket, AgentError> {
-    let control_url = control_url?;
+    let control_url = connection.control_url?;
     let base = control_url
         .strip_suffix("/agent/v1/ws")
         .expect("对接地址包含控制连接路径");
     let url = format!("{base}/agent/v1/stream/{token}");
-    let connector = use_tls.then(|| tls::connector(insecure_tls)).transpose()?;
+    let connector = connection
+        .tls
+        .then(|| tls::connector(connection.insecure_tls))
+        .transpose()?;
     let (socket, _) = timeout(
         CONNECT_TIMEOUT,
-        connect_async_tls_with_config(url, None, false, connector),
+        connect_async_tls_with_config(url, limits, false, connector),
     )
     .await??;
     Ok(socket)

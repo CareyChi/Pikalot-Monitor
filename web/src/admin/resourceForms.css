@@ -1,0 +1,97 @@
+.pk-resource-page,
+.pk-resource-form,
+.pk-resource-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pk-resource-form {
+  gap: var(--pk-space-4);
+}
+
+.pk-resource-field {
+  gap: var(--pk-space-1);
+}
+
+.pk-resource-label {
+  font-size: var(--pk-text-sm);
+  font-weight: 500;
+}
+
+.pk-resource-error {
+  margin: 0 0 var(--pk-space-3);
+  padding: var(--pk-space-3);
+  border: 1px solid var(--pk-danger);
+  border-radius: var(--pk-radius-md);
+  color: var(--pk-danger);
+  font-size: var(--pk-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.pk-resource-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pk-space-3);
+}
+
+.pk-resource-actions {
+  display: inline-flex;
+  gap: var(--pk-space-2);
+}
+
+.pk-resource-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--pk-space-4);
+  margin-bottom: var(--pk-space-5);
+}
+
+.pk-resource-tabs {
+  flex: 0 1 400px;
+}
+
+.pk-resource-check {
+  width: 40px;
+}
+
+.pk-resource-id {
+  width: 72px;
+  white-space: nowrap;
+}
+
+.pk-resource-actions-cell {
+  width: 104px;
+}
+
+.pk-resource-name {
+  min-width: 140px;
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+
+.pk-resource-long {
+  min-width: 180px;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+
+.pk-resource-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-2);
+  max-height: 240px;
+  overflow-y: auto;
+  padding: var(--pk-space-2);
+  border: 1px solid var(--pk-border);
+  border-radius: var(--pk-radius-md);
+}
+
+.pk-resource-delete-list {
+  margin: 0;
+  padding-left: var(--pk-space-5);
+  overflow-wrap: anywhere;
+}

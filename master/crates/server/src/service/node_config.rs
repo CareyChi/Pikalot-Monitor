@@ -1,5 +1,5 @@
 use super::{
-    account::{AuthContext, AuthUser},
+    account::{ApiAuth, AuthContext, TokenAccess},
     agent::{AgentHub, AgentResultPayload},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
     remote_node::{check_remote_node, wait_for_result},
@@ -8,7 +8,7 @@ use axum::{
     extract::{Extension, Path},
     http::StatusCode,
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use futures_util::future::join_all;
@@ -22,8 +22,16 @@ type Fields = BTreeMap<String, String>;
 
 pub(super) fn mount(router: Router) -> Router {
     router
-        .route("/api/v1/servers/{id}/config", get(read).put(write))
-        .route("/api/v1/servers/batch-config", post(batch_write))
+        .route(
+            "/api/v1/servers/{id}/config",
+            get(read)
+                .layer(Extension(TokenAccess(&["pikalot:server:read"])))
+                .merge(put(write).layer(Extension(TokenAccess(&["pikalot:server:write"])))),
+        )
+        .route(
+            "/api/v1/servers/batch-config",
+            post(batch_write).layer(Extension(TokenAccess(&["pikalot:server:write"]))),
+        )
 }
 
 fn node_id(id: &str) -> Result<i64, ApiError> {
@@ -46,25 +54,29 @@ async fn check_nodes_exist(context: &AuthContext, ids: &[i64]) -> Result<(), Api
 }
 
 async fn read(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(hub): Extension<AgentHub>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = node_id(&id)?;
+    if !auth.node_access().allows(id) {
+        return Err(not_found());
+    }
     check_nodes_exist(&context, &[id]).await?;
     let conn_id = config_connection(&hub, id)?;
     Ok(ok_data(config_json(get_config(&hub, id, conn_id).await?)))
 }
 
 async fn write(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(hub): Extension<AgentHub>,
     Path(id): Path<String>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<StatusCode, ApiError> {
     let id = node_id(&id)?;
+    auth.require_nodes(&[id])?;
     check_nodes_exist(&context, &[id]).await?;
     let config = parse_config(value, "")?;
     write_config(&hub, id, &config, false).await?;
@@ -87,13 +99,14 @@ struct BatchResponse {
 }
 
 async fn batch_write(
-    _auth: AuthUser,
+    auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
     Extension(hub): Extension<AgentHub>,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let mut body = object(value)?;
     let ids = parse_ids(body.remove("ids"))?;
+    auth.require_nodes(&ids)?;
     let config = parse_config(
         body.remove("config")
             .ok_or_else(|| field_error("config", "required"))?,

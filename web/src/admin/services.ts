@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue'
 import type { HttpClient } from '../shared'
 import { formatApiError } from './errors'
+import { parseResourceIds } from './alertRules'
+import type { AdminNotificationGroup } from './notifications'
 import type { AdminServer } from './servers'
 import {
   parseHostPort,
@@ -36,12 +38,20 @@ export interface AdminService {
   cover: ServiceCover
   server_ids: number[]
   hidden_for_guest: boolean
+  notification_group_id: number | null
+  notify_failure: boolean
+  max_latency_ms: number
+  min_latency_ms: number
+  notify_latency: boolean
+  enable_trigger_tasks: boolean
+  failure_task_ids: number[]
+  recover_task_ids: number[]
   effective_packet_size?: number
   unsupported_server_ids?: number[]
   certificate?: ServiceCertificate | null
 }
 
-/** API41 / API42 新增或修改监测服务请求体（本批不含 P5 通知与触发任务字段） */
+/** API41 / API42 新增或修改监测服务请求体 */
 export interface ServiceWritePayload {
   name: string
   weight: number
@@ -53,6 +63,14 @@ export interface ServiceWritePayload {
   cover: ServiceCover
   server_ids: number[]
   hidden_for_guest: boolean
+  notification_group_id: number | null
+  notify_failure: boolean
+  max_latency_ms: number
+  min_latency_ms: number
+  notify_latency: boolean
+  enable_trigger_tasks: boolean
+  failure_task_ids: number[]
+  recover_task_ids: number[]
 }
 
 export interface ServiceFormState {
@@ -66,6 +84,14 @@ export interface ServiceFormState {
   cover: ServiceCover
   server_ids: number[]
   hidden_for_guest: boolean
+  notification_group_id: number | null
+  notify_failure: boolean
+  max_latency_ms: string
+  min_latency_ms: string
+  notify_latency: boolean
+  enable_trigger_tasks: boolean
+  failure_task_ids: string
+  recover_task_ids: string
 }
 
 export interface ServiceServerOption {
@@ -91,6 +117,14 @@ export function createDefaultServiceForm(defaults: ServiceDefaults): ServiceForm
     cover: 'exclude',
     server_ids: [],
     hidden_for_guest: false,
+    notification_group_id: null,
+    notify_failure: false,
+    max_latency_ms: '0',
+    min_latency_ms: '0',
+    notify_latency: false,
+    enable_trigger_tasks: false,
+    failure_task_ids: '',
+    recover_task_ids: '',
   }
 }
 
@@ -112,6 +146,14 @@ export function createEditServiceForm(
     cover: service.cover,
     server_ids: [...service.server_ids],
     hidden_for_guest: service.hidden_for_guest,
+    notification_group_id: service.notification_group_id,
+    notify_failure: service.notify_failure,
+    max_latency_ms: String(service.max_latency_ms),
+    min_latency_ms: String(service.min_latency_ms),
+    notify_latency: service.notify_latency,
+    enable_trigger_tasks: service.enable_trigger_tasks,
+    failure_task_ids: service.failure_task_ids.join(', '),
+    recover_task_ids: service.recover_task_ids.join(', '),
   }
 }
 
@@ -190,6 +232,14 @@ export function validateServiceForm(
     }
   }
 
+  for (const field of ['max_latency_ms', 'min_latency_ms'] as const) {
+    const value = parseStrictInteger(form[field])
+    if (value === null || value < 0) errors[field] = t('services.validation.latency')
+  }
+  for (const field of ['failure_task_ids', 'recover_task_ids'] as const) {
+    if (parseResourceIds(form[field]) === null) errors[field] = t('services.validation.taskIds')
+  }
+
   return errors
 }
 
@@ -204,6 +254,14 @@ export function buildServiceWritePayload(form: ServiceFormState): ServiceWritePa
     cover: form.cover,
     server_ids: [...form.server_ids],
     hidden_for_guest: form.hidden_for_guest,
+    notification_group_id: form.notification_group_id,
+    notify_failure: form.notify_failure,
+    max_latency_ms: Number(form.max_latency_ms),
+    min_latency_ms: Number(form.min_latency_ms),
+    notify_latency: form.notify_latency,
+    enable_trigger_tasks: form.enable_trigger_tasks,
+    failure_task_ids: parseResourceIds(form.failure_task_ids)!,
+    recover_task_ids: parseResourceIds(form.recover_task_ids)!,
   }
 
   if (form.type === 'tcp') {
@@ -256,6 +314,7 @@ export interface ServicesControllerOptions {
 
 export function createServicesController(options: ServicesControllerOptions) {
   const services = ref<AdminService[]>([])
+  const groups = ref<AdminNotificationGroup[]>([])
   const servers = ref<ServiceServerOption[]>([])
   const defaults = ref<ServiceDefaults>({
     default_packet_size: null,
@@ -316,10 +375,11 @@ export function createServicesController(options: ServicesControllerOptions) {
     loadError.value = ''
 
     try {
-      const [serviceList, serverList, serviceDefaults] = await Promise.all([
+      const [serviceList, serverList, serviceDefaults, groupList] = await Promise.all([
         options.http.get<AdminService[]>('/api/v1/services'),
         options.http.get<AdminServer[]>('/api/v1/servers'),
         fetchDefaults(),
+        options.http.get<AdminNotificationGroup[]>('/api/v1/notification-groups'),
       ])
 
       services.value = serviceList
@@ -329,6 +389,7 @@ export function createServicesController(options: ServicesControllerOptions) {
         supports_large_packet: server.supports_large_packet,
       }))
       defaults.value = serviceDefaults
+      groups.value = groupList
 
       const validIds = new Set(serviceList.map((item) => item.id))
       selectedIds.value = selectedIds.value.filter((id) => validIds.has(id))
@@ -356,6 +417,7 @@ export function createServicesController(options: ServicesControllerOptions) {
   return {
     services,
     servers,
+    groups,
     defaults,
     loading,
     loadError,

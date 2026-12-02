@@ -5,6 +5,7 @@ import type {
   ExtensionState,
   HistoryState,
   NodeView,
+  ResourceHistoryState,
   ThemeDefinition,
   ThemeSettings,
 } from './types'
@@ -26,6 +27,10 @@ export type {
   NodeLive,
   NodePlan,
   NodeView,
+  ResourceHistoryData,
+  ResourceHistorySeries,
+  ResourceHistoryState,
+  ResourceMetric,
   SettingValue,
   Summary,
   ThemeDefinition,
@@ -88,6 +93,14 @@ export function useNodeHistory(
   range: '1d' | '7d' | '30d',
 ): Readonly<Ref<HistoryState>> {
   return requireHostContext().getNodeHistory(nodeId, range)
+}
+
+/** 读取指定节点的资源历史状态与数据 */
+export function useResourceHistory(
+  nodeId: number,
+  range: '1d' | '7d' | '30d',
+): Readonly<Ref<ResourceHistoryState>> {
+  return requireHostContext().getResourceHistory(nodeId, range)
 }
 
 /** 国旗组件；region 为 null 时不渲染 */

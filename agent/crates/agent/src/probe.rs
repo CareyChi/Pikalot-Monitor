@@ -114,14 +114,39 @@ async fn tcp(task: &ProbeTask, _result: &mut ProbeResult) -> Result<Duration, Ag
     .await?
 }
 
-type LeafCertificate = Arc<Mutex<Option<CertificateDer<'static>>>>;
+#[derive(Debug)]
+struct CapturedCertificate {
+    der: CertificateDer<'static>,
+    verified: bool,
+}
+
+type LeafCertificate = Arc<Mutex<Option<CapturedCertificate>>>;
 
 async fn http_probe(target: &str, result: &mut ProbeResult) -> Result<Duration, AgentError> {
+    http_probe_with_verifier(
+        target,
+        result,
+        || {
+            Ok(Verifier::new(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))?)
+        },
+        HTTP_TIMEOUT,
+    )
+    .await
+}
+
+async fn http_probe_with_verifier(
+    target: &str,
+    result: &mut ProbeResult,
+    verifier: impl FnOnce() -> Result<Verifier, AgentError>,
+    deadline: Duration,
+) -> Result<Duration, AgentError> {
     let leaf = LeafCertificate::default();
-    let outcome = http(target, &leaf, HTTP_TIMEOUT).await;
+    let outcome = http(target, &leaf, verifier, deadline).await;
     let leaf = leaf.lock().expect("叶证书锁未中毒").take();
-    if let Some(der) = leaf {
-        match parse_certificate(der.as_ref()) {
+    if let Some(captured) = leaf {
+        match parse_certificate(captured.der.as_ref(), captured.verified) {
             Ok(certificate) => result.certificate = Some(certificate),
             Err(error) => {
                 return Err(match outcome {
@@ -139,6 +164,7 @@ async fn http_probe(target: &str, result: &mut ProbeResult) -> Result<Duration, 
 async fn http(
     target: &str,
     leaf: &LeafCertificate,
+    verifier: impl FnOnce() -> Result<Verifier, AgentError>,
     deadline: Duration,
 ) -> Result<Duration, AgentError> {
     timeout(deadline, async {
@@ -153,7 +179,7 @@ async fn http(
             builder = builder.resolve(host, resolve(host, 0).await?);
         }
         if url.scheme() == "https" {
-            builder = builder.tls_backend_preconfigured(http_tls(Arc::clone(leaf))?);
+            builder = builder.tls_backend_preconfigured(http_tls(Arc::clone(leaf), verifier()?)?);
         }
         let mut response = builder.build()?.get(url).send().await?;
         let status = response.status();
@@ -166,7 +192,7 @@ async fn http(
     .await?
 }
 
-fn parse_certificate(der: &[u8]) -> Result<Certificate, AgentError> {
+fn parse_certificate(der: &[u8], verified: bool) -> Result<Certificate, AgentError> {
     let (_, certificate) =
         X509Certificate::from_der(der).map_err(|error| format!("无法解析叶证书 DER：{error}"))?;
     let seconds = u64::try_from(certificate.validity().not_after.timestamp())?;
@@ -174,12 +200,12 @@ fn parse_certificate(der: &[u8]) -> Result<Certificate, AgentError> {
         not_after: seconds * 1000,
         issuer: certificate.issuer().to_string(),
         sha256: format!("{:x}", Sha256::digest(der)),
+        verified: Some(verified),
     })
 }
 
-fn http_tls(leaf: LeafCertificate) -> Result<ClientConfig, AgentError> {
+fn http_tls(leaf: LeafCertificate, platform: Verifier) -> Result<ClientConfig, AgentError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let platform = Verifier::new(Arc::clone(&provider))?;
     Ok(ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
@@ -193,6 +219,21 @@ struct CaptureCertificate {
     leaf: LeafCertificate,
 }
 
+impl CaptureCertificate {
+    fn record_signature(
+        &self,
+        outcome: Result<HandshakeSignatureValid, Error>,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.leaf
+            .lock()
+            .expect("叶证书锁未中毒")
+            .as_mut()
+            .expect("握手签名前已取得服务器证书")
+            .verified = outcome.is_ok();
+        outcome
+    }
+}
+
 impl ServerCertVerifier for CaptureCertificate {
     fn verify_server_cert(
         &self,
@@ -202,7 +243,10 @@ impl ServerCertVerifier for CaptureCertificate {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        *self.leaf.lock().expect("叶证书锁未中毒") = Some(end_entity.clone().into_owned());
+        *self.leaf.lock().expect("叶证书锁未中毒") = Some(CapturedCertificate {
+            der: end_entity.clone().into_owned(),
+            verified: false,
+        });
         self.platform
             .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
     }
@@ -213,8 +257,10 @@ impl ServerCertVerifier for CaptureCertificate {
         cert: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        self.platform
-            .verify_tls12_signature(message, cert, signature)
+        let outcome = self
+            .platform
+            .verify_tls12_signature(message, cert, signature);
+        self.record_signature(outcome)
     }
 
     fn verify_tls13_signature(
@@ -223,8 +269,10 @@ impl ServerCertVerifier for CaptureCertificate {
         cert: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        self.platform
-            .verify_tls13_signature(message, cert, signature)
+        let outcome = self
+            .platform
+            .verify_tls13_signature(message, cert, signature);
+        self.record_signature(outcome)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {

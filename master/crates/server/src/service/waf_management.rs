@@ -1,5 +1,5 @@
 use super::{
-    account::{AdminUser, AuthContext},
+    account::{ApiAuth, AuthContext, TokenAccess},
     agent::AgentHub,
     http::{ok_data, ApiError, ApiJson, ClientIp, ErrorCode},
     presence::Presence,
@@ -33,9 +33,18 @@ pub(super) async fn is_manually_blocked(
 
 pub(super) fn mount(router: Router) -> Router {
     router
-        .route("/api/v1/online-users/batch-block", post(block))
-        .route("/api/v1/waf", get(list))
-        .route("/api/v1/waf/batch-unblock", post(unblock))
+        .route(
+            "/api/v1/online-users/batch-block",
+            post(block).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
+        .route(
+            "/api/v1/waf",
+            get(list).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
+        .route(
+            "/api/v1/waf/batch-unblock",
+            post(unblock).layer(Extension(TokenAccess(&["pikalot:admin:*"]))),
+        )
 }
 
 fn invalid(field: &str) -> ApiError {
@@ -55,7 +64,7 @@ fn parse_ips(body: &Value) -> Result<Vec<IpAddr>, ApiError> {
 }
 
 async fn block(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(auth): Extension<AuthContext>,
     Extension(client_ip): Extension<ClientIp>,
     Extension(presence): Extension<Presence>,
@@ -97,7 +106,7 @@ async fn block(
 }
 
 async fn unblock(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(auth): Extension<AuthContext>,
     ApiJson(body): ApiJson<Value>,
 ) -> Result<StatusCode, ApiError> {
@@ -128,7 +137,7 @@ pub(super) fn page_value(
 }
 
 async fn list(
-    _admin: AdminUser,
+    _auth: ApiAuth,
     Extension(auth): Extension<AuthContext>,
     RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {

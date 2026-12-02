@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { locale as currentLocale } from '../../i18n'
 import { RegionFlagIcon } from '../../shared'
 import type { NodeView } from '../../theme-sdk'
-import { PkSpinner, PkTabs, type TabItem } from '../../ui'
+import { PkButton, PkSpinner, PkTabs, type TabItem } from '../../ui'
 import {
   calcRatioPercent,
   formatAxisRate,
@@ -26,6 +26,7 @@ import {
 import NetworkTabPanel from '../nodeDetail/NetworkTabPanel.vue'
 import RealtimeChartCard, { type RealtimeSeriesSpec } from '../nodeDetail/RealtimeChartCard.vue'
 import RingProgress from '../nodeDetail/RingProgress.vue'
+import { buildResourceChartDatasets, useResourceHistorySelection } from '../nodeDetail/resourceHistory'
 import { useRealtimeSamples } from '../nodeDetail/series'
 import { applyDocumentTitle } from '../siteMeta'
 import { usePublicHost } from '../themeHost'
@@ -86,6 +87,32 @@ const { datasets } = useRealtimeSamples({
   ready: isDataReady,
   node: currentNode,
 })
+
+const {
+  range: resourceRange,
+  canViewHistory,
+  historyState: resourceHistoryState,
+  hasData: hasResourceHistory,
+  selectRange: selectResourceRange,
+} = useResourceHistorySelection({
+  mode: host.mode,
+  nodeId: parsedNodeId,
+  enabled: computed(() => host.site.value?.resourceHistory === true),
+  getHistory: (nodeId, range) => host.themeContext.getResourceHistory(nodeId, range),
+})
+
+const resourceRangeItems = computed<TabItem[]>(() => [
+  { value: 'realtime', label: t('resourceHistory.realtime') },
+  { value: '1d', label: t('resourceHistory.range1d'), disabled: !canViewHistory.value },
+  { value: '7d', label: t('resourceHistory.range7d'), disabled: !canViewHistory.value },
+  { value: '30d', label: t('resourceHistory.range30d'), disabled: !canViewHistory.value },
+])
+const isResourceHistory = computed(() => resourceRange.value !== 'realtime')
+const chartDatasets = computed(() =>
+  isResourceHistory.value
+    ? buildResourceChartDatasets(resourceHistoryState.value.data)
+    : datasets.value,
+)
 
 const cpuPercent = computed<number | null>(() => {
   const val = currentNode.value?.live.cpu
@@ -340,13 +367,62 @@ function goHome(): void {
         />
       </div>
 
+      <div
+        v-if="activeTab === 'detail'"
+        class="pk-resource-history-toolbar"
+      >
+        <PkTabs
+          :model-value="resourceRange"
+          :items="resourceRangeItems"
+          :aria-label="t('resourceHistory.rangeLabel')"
+          @update:model-value="selectResourceRange"
+        />
+        <template v-if="isResourceHistory">
+          <span
+            v-if="resourceHistoryState.status === 'loading'"
+            class="pk-resource-history-status"
+            role="status"
+          >
+            <PkSpinner
+              size="sm"
+              :aria-label="t('resourceHistory.loading')"
+            />
+            {{ t('resourceHistory.loading') }}
+          </span>
+          <span
+            v-else-if="resourceHistoryState.status === 'error'"
+            class="pk-resource-history-status"
+            role="alert"
+          >
+            {{ t('resourceHistory.loadFailed') }}
+            <PkButton
+              size="sm"
+              variant="outline"
+              @click="selectResourceRange(resourceRange)"
+            >
+              {{ t('resourceHistory.retry') }}
+            </PkButton>
+          </span>
+          <span
+            v-else
+            class="pk-resource-history-status"
+            role="status"
+          >
+            {{ resourceHistoryState.status === 'absent'
+              ? t('resourceHistory.unavailable')
+              : !hasResourceHistory ? t('resourceHistory.noData') : '' }}
+          </span>
+        </template>
+      </div>
+
       <section
         v-if="activeTab === 'detail'"
         class="pk-detail-charts"
       >
         <!-- 1. CPU -->
         <RealtimeChartCard
-          :data="datasets.cpu"
+          :absolute-time="isResourceHistory"
+          :data="chartDatasets.cpu"
           :series="cpuSeries"
           y-mode="percent"
         >
@@ -364,9 +440,11 @@ function goHome(): void {
 
         <!-- 2. 内存与虚拟内存 -->
         <RealtimeChartCard
-          :data="datasets.memory"
+          :absolute-time="isResourceHistory"
+          :data="chartDatasets.memory"
           :series="memorySeries"
-          y-mode="percent"
+          :y-mode="isResourceHistory ? 'adaptive' : 'percent'"
+          :format-y-axis="isResourceHistory ? formatBinaryBytes : undefined"
         >
           <template #header>
             <div class="pk-chart-legend-group">
@@ -405,9 +483,11 @@ function goHome(): void {
 
         <!-- 3. 磁盘 -->
         <RealtimeChartCard
-          :data="datasets.disk"
+          :absolute-time="isResourceHistory"
+          :data="chartDatasets.disk"
           :series="diskSeries"
-          y-mode="percent"
+          :y-mode="isResourceHistory ? 'adaptive' : 'percent'"
+          :format-y-axis="isResourceHistory ? formatBinaryBytes : undefined"
         >
           <template #header>
             <span class="pk-chart-title">{{ t('nodeDetail.charts.disk') }}</span>
@@ -428,7 +508,8 @@ function goHome(): void {
 
         <!-- 4. 进程数 -->
         <RealtimeChartCard
-          :data="datasets.processes"
+          :absolute-time="isResourceHistory"
+          :data="chartDatasets.processes"
           :series="processSeries"
           y-mode="adaptive"
           :min-adaptive-max="10"
@@ -443,7 +524,8 @@ function goHome(): void {
 
         <!-- 5. 上传与下载 -->
         <RealtimeChartCard
-          :data="datasets.network"
+          :absolute-time="isResourceHistory"
+          :data="chartDatasets.network"
           :series="networkSeries"
           y-mode="adaptive"
           :min-adaptive-max="1024"
@@ -471,7 +553,8 @@ function goHome(): void {
 
         <!-- 6. TCP 与 UDP -->
         <RealtimeChartCard
-          :data="datasets.connections"
+          :absolute-time="isResourceHistory"
+          :data="chartDatasets.connections"
           :series="connectionSeries"
           y-mode="adaptive"
           :min-adaptive-max="10"
@@ -665,6 +748,32 @@ function goHome(): void {
   flex: 1;
   height: 1px;
   background-color: var(--pk-border);
+}
+
+.pk-resource-history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pk-space-3);
+}
+
+.pk-resource-history-toolbar :deep(.pk-tabs__item:first-child)::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: var(--pk-radius-pill);
+  background-color: var(--pk-status-green);
+  vertical-align: middle;
+}
+
+.pk-resource-history-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pk-space-2);
+  color: var(--pk-muted-foreground);
+  font-size: var(--pk-text-sm);
 }
 
 .pk-detail-charts {

@@ -41,9 +41,12 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
         &[],
     ), [
+        "alert_rules", "alert_state", "api_tokens", "ddns_profiles",
         "endpoint_migration", "endpoint_migration_nodes", "endpoint_old_ports",
-        "node_geo", "nodes", "probe_records", "schema_migrations_core",
-        "service_certificates", "services", "sessions", "settings", "themes", "transfer_baselines",
+        "mcp_audit", "nat_rules",
+        "node_geo", "nodes", "notification_group_members", "notification_groups",
+        "notifications", "oauth_bindings", "probe_records", "schema_migrations_core",
+        "service_certificates", "services", "sessions", "settings", "tasks", "themes", "transfer_baselines",
         "transfer_records", "users", "waf_records",
     ]);
 
@@ -110,7 +113,18 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
             AND sql LIKE '%AUTOINCREMENT%' ORDER BY name",
             &[]
         ),
-        ["nodes", "services", "users"]
+        [
+            "alert_rules",
+            "api_tokens",
+            "ddns_profiles",
+            "nat_rules",
+            "nodes",
+            "notification_groups",
+            "notifications",
+            "services",
+            "tasks",
+            "users",
+        ]
     );
     assert_eq!(
         texts(

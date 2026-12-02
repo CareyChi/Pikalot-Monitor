@@ -1,5 +1,10 @@
+mod mcp;
+mod nat;
+pub(super) use mcp::{McpFile, MCP_TEXT_LIMIT};
+pub(super) use nat::{NatFailure, NatLease, NatTunnel};
+
 use super::{
-    account::{AdminUser, AuthContext},
+    account::{ApiAuth, AuthContext, TokenAccess},
     agent::{AgentHub, CommandError},
     http::{ok_data, ApiError, ApiJson, ClientIp, ErrorCode, IsHttps},
     listeners::{LocalPort, PortClosing},
@@ -17,7 +22,7 @@ use axum::{
     Router,
 };
 use futures_util::{FutureExt, Sink, SinkExt, Stream, StreamExt};
-use pikalot_core::account::{self, SessionInfo};
+use pikalot_core::{account, api_token};
 use pikalot_protocol::{OpenStream, StreamError, StreamErrorCode, StreamKind};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -43,6 +48,7 @@ pub(super) struct Relays {
     registry: Arc<Mutex<Registry>>,
     tasks: TaskTracker,
     node_wait: Duration,
+    nat_wait: Duration,
     browser_wait: Duration,
     token_ttl: Duration,
 }
@@ -53,6 +59,7 @@ impl Default for Relays {
             registry: Arc::default(),
             tasks: TaskTracker::new(),
             node_wait: Duration::from_secs(10),
+            nat_wait: Duration::from_secs(30),
             browser_wait: Duration::from_secs(30),
             token_ttl: TOKEN_TTL,
         }
@@ -64,6 +71,8 @@ struct Registry {
     stopped: bool,
     sessions: HashMap<String, Entry>,
     tokens: HashMap<String, String>,
+    nats: HashMap<String, nat::NatEntry>,
+    mcps: HashMap<String, mcp::McpEntry>,
 }
 
 struct Entry {
@@ -77,7 +86,7 @@ struct Entry {
     paired: bool,
     node_endpoint: Option<Endpoint>,
     browser_endpoint: Option<Endpoint>,
-    browser_login: Option<SessionInfo>,
+    browser_login: Option<ApiAuth>,
 }
 
 struct Relay {
@@ -85,7 +94,7 @@ struct Relay {
     node_id: i64,
     connection: u64,
     kind: StreamKind,
-    creator: SessionInfo,
+    creator: ApiAuth,
     create_endpoint: Endpoint,
     stopped: CancellationToken,
     reason: OnceLock<ErrorCode>,
@@ -191,21 +200,48 @@ impl Drop for Lease {
 
 impl Relays {
     pub(super) fn disconnect_node(&self, node_id: i64) {
-        self.registry.lock().unwrap().revoke(
+        let mut registry = self.registry.lock().unwrap();
+        registry.revoke(
             |entry| entry.relay.node_id == node_id,
+            ErrorCode::NodeOffline,
+        );
+        registry.revoke_nat(
+            |entry| entry.session.node_id == node_id,
+            ErrorCode::NodeOffline,
+        );
+        registry.revoke_mcp(
+            |entry| entry.session.node_id == node_id,
             ErrorCode::NodeOffline,
         );
     }
 
     pub(super) fn disconnect_ips(&self, ips: &[IpAddr]) {
-        self.registry.lock().unwrap().revoke(
+        let mut registry = self.registry.lock().unwrap();
+        registry.revoke(
+            |entry| entry.endpoints().any(|endpoint| ips.contains(&endpoint.ip)),
+            ErrorCode::Blocked,
+        );
+        registry.revoke_nat(
+            |entry| entry.endpoints().any(|endpoint| ips.contains(&endpoint.ip)),
+            ErrorCode::Blocked,
+        );
+        registry.revoke_mcp(
             |entry| entry.endpoints().any(|endpoint| ips.contains(&endpoint.ip)),
             ErrorCode::Blocked,
         );
     }
 
     pub(super) fn disconnect_port(&self, port: u16) {
-        self.registry.lock().unwrap().revoke(
+        let mut registry = self.registry.lock().unwrap();
+        registry.revoke(
+            |entry| entry.endpoints().any(|endpoint| endpoint.port == port),
+            ErrorCode::NodeOffline,
+        );
+        registry.revoke_nat(
+            |entry| entry.endpoints().any(|endpoint| endpoint.port == port),
+            ErrorCode::NodeOffline,
+        );
+        registry.revoke_mcp(
             |entry| entry.endpoints().any(|endpoint| endpoint.port == port),
             ErrorCode::NodeOffline,
         );
@@ -213,14 +249,35 @@ impl Relays {
 
     pub(super) fn revoke_login(&self, hash: &str) {
         self.registry.lock().unwrap().revoke(
-            |entry| entry.logins().any(|login| login.token_hash == hash),
+            |entry| entry.logins().any(|login| matches!(login, ApiAuth::Session(session) if session.session.token_hash == hash)),
+            ErrorCode::Unauthenticated,
+        );
+    }
+
+    pub(super) fn revoke_api_token(&self, id: i64) {
+        let mut registry = self.registry.lock().unwrap();
+        registry.revoke_mcp(
+            |entry| entry.session.login.id == id,
+            ErrorCode::Unauthenticated,
+        );
+        registry.revoke(
+            |entry| {
+                entry
+                    .logins()
+                    .any(|login| login.token().is_some_and(|token| token.id == id))
+            },
             ErrorCode::Unauthenticated,
         );
     }
 
     pub(super) fn revoke_user(&self, user: i64) {
-        self.registry.lock().unwrap().revoke(
-            |entry| entry.relay.creator.user.id == user,
+        let mut registry = self.registry.lock().unwrap();
+        registry.revoke_mcp(
+            |entry| entry.session.login.user.id == user,
+            ErrorCode::Unauthenticated,
+        );
+        registry.revoke(
+            |entry| entry.relay.creator.user().id == user,
             ErrorCode::Unauthenticated,
         );
     }
@@ -229,6 +286,8 @@ impl Relays {
         let mut registry = self.registry.lock().unwrap();
         registry.stopped = true;
         registry.revoke(|_| true, ErrorCode::NodeOffline);
+        registry.revoke_nat(|_| true, ErrorCode::NodeOffline);
+        registry.revoke_mcp(|_| true, ErrorCode::NodeOffline);
         self.tasks.close();
     }
 
@@ -238,6 +297,11 @@ impl Relays {
 
     pub(super) fn stream_error(&self, node: i64, connection: u64, error: StreamError) {
         let mut registry = self.registry.lock().unwrap();
+        if registry.mcp_error(node, connection, &error)
+            || registry.nat_error(node, connection, &error)
+        {
+            return;
+        }
         let Some(id) = registry.tokens.get(&error.token).cloned() else {
             return;
         };
@@ -260,7 +324,7 @@ impl Entry {
             .chain(self.browser_endpoint.iter())
     }
 
-    fn logins(&self) -> impl Iterator<Item = &SessionInfo> {
+    fn logins(&self) -> impl Iterator<Item = &ApiAuth> {
         std::iter::once(&self.relay.creator).chain(self.browser_login.iter())
     }
 }
@@ -348,12 +412,33 @@ fn dimensions(value: &Value) -> Result<(u32, u32), ApiError> {
 
 pub(super) fn mount(router: Router) -> Router {
     router
-        .route("/api/v1/servers/{id}/terminal", post(create_terminal))
-        .route("/api/v1/servers/{id}/files", post(create_files))
-        .route("/api/v1/terminal/{id}/ws", get(browser_terminal))
-        .route("/api/v1/files/{id}/ws", get(browser_files))
+        .route(
+            "/api/v1/servers/{id}/terminal",
+            post(create_terminal).layer(Extension(TokenAccess(&["pikalot:server:exec"]))),
+        )
+        .route(
+            "/api/v1/servers/{id}/files",
+            post(create_files).layer(Extension(TokenAccess(&[
+                "pikalot:server:read",
+                "pikalot:server:write",
+                "pikalot:server:delete",
+            ]))),
+        )
+        .route(
+            "/api/v1/terminal/{id}/ws",
+            get(browser_terminal).layer(Extension(TokenAccess(&["pikalot:server:exec"]))),
+        )
+        .route(
+            "/api/v1/files/{id}/ws",
+            get(browser_files).layer(Extension(TokenAccess(&[
+                "pikalot:server:read",
+                "pikalot:server:write",
+                "pikalot:server:delete",
+            ]))),
+        )
 }
 
+#[derive(Clone)]
 pub(super) struct RequestContext {
     auth: AuthContext,
     hub: AgentHub,
@@ -391,26 +476,26 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestContext {
 }
 
 async fn create_terminal(
-    admin: AdminUser,
+    auth: ApiAuth,
     Path(id): Path<String>,
     ctx: RequestContext,
     ApiJson(value): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let (cols, rows) = dimensions(&value)?;
-    create(ctx, admin, id, StreamKind::Terminal, Some((cols, rows))).await
+    create(ctx, auth, id, StreamKind::Terminal, Some((cols, rows))).await
 }
 
 async fn create_files(
-    admin: AdminUser,
+    auth: ApiAuth,
     Path(id): Path<String>,
     ctx: RequestContext,
 ) -> Result<Response, ApiError> {
-    create(ctx, admin, id, StreamKind::File, None).await
+    create(ctx, auth, id, StreamKind::File, None).await
 }
 
 async fn create(
     ctx: RequestContext,
-    admin: AdminUser,
+    auth: ApiAuth,
     id: String,
     kind: StreamKind,
     size: Option<(u32, u32)>,
@@ -421,6 +506,7 @@ async fn create(
         .ok()
         .filter(|&id| id > 0)
         .ok_or_else(node_missing)?;
+    auth.require_nodes(&[node_id])?;
     let supports_terminal: bool = ctx
         .auth
         .database()
@@ -453,7 +539,7 @@ async fn create(
         node_id,
         connection,
         kind,
-        creator: admin.0.session.clone(),
+        creator: auth,
         create_endpoint: ctx.endpoint,
         stopped: CancellationToken::new(),
         reason: OnceLock::new(),
@@ -530,15 +616,35 @@ async fn create(
     Ok(ok_data(json!({ "session_id": relay.id })))
 }
 
-async fn verify_login(auth: &AuthContext, login: &SessionInfo) -> Result<i64, ApiError> {
-    let expires =
-        account::admin_session_expiry(auth.database(), login.token_hash.clone(), login.user.id)
+async fn verify_login(auth: &AuthContext, login: &ApiAuth) -> Result<Option<i64>, ApiError> {
+    match login {
+        ApiAuth::Session(session) => account::admin_session_expiry(
+            auth.database(),
+            session.session.token_hash.clone(),
+            session.user().id,
+        )
+        .await
+        .map_err(database_error)?
+        .filter(|&expires| expires > auth.now_ms())
+        .map(Some)
+        .ok_or_else(unauthenticated),
+        ApiAuth::Token(token) => api_token::active_expiry(auth.database(), token, auth.now_ms())
             .await
-            .map_err(database_error)?;
-    let now = auth.now_ms();
-    expires
-        .filter(|&expires| expires > now)
-        .ok_or_else(unauthenticated)
+            .map_err(database_error)?
+            .ok_or_else(unauthenticated),
+    }
+}
+
+fn same_login(left: &ApiAuth, right: &ApiAuth) -> bool {
+    match (left, right) {
+        (ApiAuth::Session(left), ApiAuth::Session(right)) => {
+            left.session.token_hash == right.session.token_hash
+        }
+        (ApiAuth::Token(left), ApiAuth::Token(right)) => {
+            left.id == right.id && left.token_hash == right.token_hash
+        }
+        _ => false,
+    }
 }
 
 struct NodeAdmission {
@@ -549,7 +655,7 @@ struct NodeAdmission {
 struct Browser {
     socket: WebSocket,
     endpoint: Endpoint,
-    login: SessionInfo,
+    login: ApiAuth,
 }
 
 pub(super) async fn node_ws(
@@ -558,6 +664,14 @@ pub(super) async fn node_ws(
     ctx: RequestContext,
 ) -> Result<Response, ApiError> {
     let relays = ctx.hub.relays().clone();
+    let is_nat = relays.registry.lock().unwrap().nats.contains_key(&token);
+    if is_nat {
+        return relays.accept_nat(ctx, token, ws).await;
+    }
+    let is_mcp = relays.registry.lock().unwrap().mcps.contains_key(&token);
+    if is_mcp {
+        return relays.accept_mcp(ctx, token, ws).await;
+    }
     let (lease, ready, admission, task) = {
         let mut registry = relays.registry.lock().unwrap();
         let id = registry.tokens.get(&token).ok_or_else(not_found)?.clone();
@@ -614,29 +728,29 @@ pub(super) async fn node_ws(
 }
 
 async fn browser_terminal(
-    admin: AdminUser,
+    auth: ApiAuth,
     headers: HeaderMap,
     Extension(https): Extension<IsHttps>,
     Path(id): Path<String>,
     ctx: RequestContext,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    browser_ws(admin, headers, https, id, ctx, ws, StreamKind::Terminal).await
+    browser_ws(auth, headers, https, id, ctx, ws, StreamKind::Terminal).await
 }
 
 async fn browser_files(
-    admin: AdminUser,
+    auth: ApiAuth,
     headers: HeaderMap,
     Extension(https): Extension<IsHttps>,
     Path(id): Path<String>,
     ctx: RequestContext,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    browser_ws(admin, headers, https, id, ctx, ws, StreamKind::File).await
+    browser_ws(auth, headers, https, id, ctx, ws, StreamKind::File).await
 }
 
 async fn browser_ws(
-    admin: AdminUser,
+    auth: ApiAuth,
     headers: HeaderMap,
     https: IsHttps,
     id: String,
@@ -648,11 +762,11 @@ async fn browser_ws(
         return Err(ApiError::new(ErrorCode::Forbidden, "WebSocket 来源不匹配"));
     }
     let relays = ctx.hub.relays().clone();
-    let login = admin.0.session.clone();
+    let login = auth;
     let (lease, browser, task) = {
         let mut registry = relays.registry.lock().unwrap();
         let entry = registry.sessions.get_mut(&id).ok_or_else(not_found)?;
-        if entry.relay.creator.user.id != login.user.id
+        if entry.relay.creator.user().id != login.user().id
             || entry.relay.kind != kind
             || entry
                 .browser_deadline
@@ -664,6 +778,7 @@ async fn browser_ws(
         {
             return Err(not_found());
         }
+        login.require_nodes(&[entry.relay.node_id])?;
         let browser = entry.browser.take().ok_or_else(not_found)?;
         entry.browser_endpoint = Some(ctx.endpoint.clone());
         entry.browser_login = Some(login.clone());
@@ -676,7 +791,7 @@ async fn browser_ws(
     };
     check(&ctx.auth, ClientIp(ctx.endpoint.ip)).await?;
     verify_login(&ctx.auth, &lease.relay.creator).await?;
-    if login.token_hash != lease.relay.creator.token_hash {
+    if !same_login(&login, &lease.relay.creator) {
         verify_login(&ctx.auth, &login).await?;
     }
     if lease.relay.stopped.is_cancelled() || ctx.endpoint.closing.is_cancelled() {
@@ -748,15 +863,19 @@ fn port_or_default(authority: &Authority, default_port: u16) -> Option<u16> {
     }
 }
 
-async fn watch_login(auth: &AuthContext, login: &SessionInfo) {
+async fn watch_login(auth: &AuthContext, login: &ApiAuth) {
     if let Ok(expiry) = verify_login(auth, login).await {
         watch_login_after(auth, login, expiry).await;
     }
 }
 
-async fn watch_login_after(auth: &AuthContext, login: &SessionInfo, mut expiry: i64) {
+async fn watch_login_after(auth: &AuthContext, login: &ApiAuth, mut expiry: Option<i64>) {
     loop {
-        let remaining = Duration::from_millis(expiry.saturating_sub(auth.now_ms()).max(0) as u64);
+        let remaining = expiry
+            .map(|expires| {
+                Duration::from_millis(expires.saturating_sub(auth.now_ms()).max(0) as u64)
+            })
+            .unwrap_or(AUTH_CHECK_INTERVAL);
         sleep(remaining.min(AUTH_CHECK_INTERVAL)).await;
         let Ok(current_expiry) = verify_login(auth, login).await else {
             return;
@@ -803,7 +922,7 @@ async fn wait_for_browser(
     tokio::select! {
         biased;
         () = browser.endpoint.closing.cancelled() => {}
-        () = watch_login(auth, &browser.login), if browser.login.token_hash != creator.token_hash => {}
+        () = watch_login(auth, &browser.login), if !same_login(&browser.login, creator) => {}
         () = forward(node, &mut browser.socket, first) => {}
     }
     let _ = browser.socket.send(Message::Close(None)).now_or_never();
