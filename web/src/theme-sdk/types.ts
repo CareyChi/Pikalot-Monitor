@@ -154,6 +154,7 @@ export interface HistorySeries {
   serviceId: number
   t: number[]
   d: number[]
+  loss?: (number | null)[]
 }
 
 /** 网络历史数据 */

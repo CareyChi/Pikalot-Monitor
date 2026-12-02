@@ -13,6 +13,8 @@ import {
 
 export type ServiceType = 'http' | 'icmp' | 'tcp'
 export type ServiceCover = 'exclude' | 'include'
+export type ServiceOperator = 'ct' | 'cu' | 'cm' | 'other'
+export type ServiceIpFamily = 'ipv4' | 'ipv6'
 
 /** 证书信息（UTC 毫秒）；页面本批不展示，类型保留以对应接口返回 */
 export interface ServiceCertificate {
@@ -31,6 +33,8 @@ export interface AdminService {
   weight: number
   type: ServiceType
   target: string
+  operator: ServiceOperator
+  ip_family: ServiceIpFamily
   interval_secs: number
   /** http / icmp 类型后端返回 null */
   probe_mode?: ProbeMode | null
@@ -57,6 +61,8 @@ export interface ServiceWritePayload {
   weight: number
   type: ServiceType
   target: string
+  operator: ServiceOperator
+  ip_family: ServiceIpFamily
   interval_secs: number
   probe_mode?: ProbeMode
   packet_size?: number | null
@@ -78,6 +84,8 @@ export interface ServiceFormState {
   weight: string
   type: ServiceType
   target: string
+  operator: ServiceOperator
+  ip_family: ServiceIpFamily
   interval_secs: string
   probe_mode: ProbeMode | ''
   packet_size: string
@@ -111,6 +119,8 @@ export function createDefaultServiceForm(defaults: ServiceDefaults): ServiceForm
     weight: '0',
     type: 'http',
     target: '',
+    operator: 'other',
+    ip_family: 'ipv4',
     interval_secs: '30',
     probe_mode: defaults.default_probe_mode ?? '',
     packet_size: '',
@@ -137,6 +147,8 @@ export function createEditServiceForm(
     weight: String(service.weight),
     type: service.type,
     target: service.target,
+    operator: service.operator,
+    ip_family: service.ip_family,
     interval_secs: String(service.interval_secs),
     probe_mode:
       service.probe_mode === 'small' || service.probe_mode === 'large'
@@ -250,6 +262,8 @@ export function buildServiceWritePayload(form: ServiceFormState): ServiceWritePa
     weight: parseStrictInteger(form.weight) ?? 0,
     type: form.type,
     target: form.target.trim(),
+    operator: form.operator,
+    ip_family: form.ip_family,
     interval_secs: parsePositiveInteger(form.interval_secs) ?? 30,
     cover: form.cover,
     server_ids: [...form.server_ids],

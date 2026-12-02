@@ -282,7 +282,7 @@ pub async fn auth_node_exists(database: &Database, node_id: i64) -> Result<bool>
 }
 
 // 固定连接顺序，先按节点与时间读取主键范围，再查当前服务。
-const PROBE_HISTORY: &str = "SELECT p.service_id, p.ts, p.latency_ms, s.name, s.weight
+const PROBE_HISTORY: &str = "SELECT p.service_id, p.ts, p.latency_ms, s.name, s.weight, p.packet_loss
     FROM probe_records p CROSS JOIN services s ON s.id = p.service_id
     WHERE p.node_id = ?1 AND p.ts >= ?2 AND p.ts < ?3
       AND (?4 OR s.hidden_for_guest = 0)
@@ -293,6 +293,7 @@ pub struct ProbeHistorySeries {
     pub name: String,
     pub timestamps: Vec<i64>,
     pub delays: Vec<f64>,
+    pub losses: Vec<Option<f64>>,
 }
 
 /// 对 UTC 毫秒区间 [start_ms, end_ms) 内的记录分段取均值，按服务权重降序、ID 升序。
@@ -321,6 +322,7 @@ pub async fn load_probe_history(
                             name: row.get(3)?,
                             timestamps: Vec::new(),
                             delays: Vec::new(),
+                            losses: Vec::new(),
                         },
                         0_u64,
                     )),
@@ -328,15 +330,22 @@ pub async fn load_probe_history(
                 let ts: i64 = row.get(1)?;
                 let bucket = ts.div_euclid(bucket_ms) * bucket_ms;
                 let delay: f64 = row.get(2)?;
+                let loss: Option<f64> = row.get(5)?;
                 if series.timestamps.last() == Some(&bucket) {
                     *series.delays.last_mut().unwrap() += delay;
+                    let total = series.losses.last_mut().unwrap();
+                    *total = total.zip(loss).map(|(a, b)| a + b);
                     *count += 1;
                 } else {
                     if let Some(sum) = series.delays.last_mut() {
                         *sum /= *count as f64;
+                        if let Some(loss) = series.losses.last_mut().unwrap() {
+                            *loss /= *count as f64;
+                        }
                     }
                     series.timestamps.push(bucket);
                     series.delays.push(delay);
+                    series.losses.push(loss);
                     *count = 1;
                 }
             }
@@ -348,6 +357,9 @@ pub async fn load_probe_history(
                 .into_iter()
                 .map(|(_, mut series, count)| {
                     *series.delays.last_mut().unwrap() /= count as f64;
+                    if let Some(loss) = series.losses.last_mut().unwrap() {
+                        *loss /= count as f64;
+                    }
                     series.timestamps.shrink_to_fit();
                     series.delays.shrink_to_fit();
                     series
@@ -403,7 +415,7 @@ mod tests {
                 "INSERT INTO services (id, owner_id, name, target, created_at, updated_at)
                  VALUES (1, 1, '甲', 'https://example.com', 0, 0),
                         (2, 1, '乙', 'https://example.com', 0, 0);
-                 INSERT INTO probe_records VALUES
+                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms) VALUES
                     (1, -3, 1, 100), (1, -2, 1, 0), (1, -1, 1, 1.009),
                     (1, -1, 2, 7), (1, 0, 1, 15), (1, 60000, 1, 25), (1, 60001, 1, 100);",
             )?;

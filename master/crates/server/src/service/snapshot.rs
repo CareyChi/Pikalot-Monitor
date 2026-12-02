@@ -438,6 +438,8 @@ struct PublicHistorySeries {
     service_id: i64,
     t: Vec<i64>,
     d: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loss: Option<Vec<Option<f64>>>,
 }
 
 #[derive(Serialize)]
@@ -527,6 +529,8 @@ pub(super) struct AuthHistorySeries {
     service_id: i64,
     t: Vec<i64>,
     d: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loss: Option<Vec<Option<f64>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -887,6 +891,7 @@ impl SnapshotStore {
                             service_id: item.service_id,
                             t: item.timestamps,
                             d: item.delays,
+                            loss: item.losses.iter().any(Option::is_some).then_some(item.losses),
                         });
                     }
                     let bytes = serde_json::to_vec(&payload).map_err(|error| {
@@ -984,6 +989,7 @@ impl SnapshotStore {
                             service_id: item.service_id,
                             t: item.timestamps,
                             d: item.delays,
+                            loss: item.losses.iter().any(Option::is_some).then_some(item.losses),
                         });
                     }
                     Ok(Arc::new(payload))

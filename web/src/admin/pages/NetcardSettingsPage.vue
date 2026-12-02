@@ -185,6 +185,13 @@ defineExpose({
       </p>
 
       <div class="pk-netcard-section">
+        <div class="pk-netcard-field">
+          <PkSwitch
+            id="netcard-auto-operator"
+            v-model="controller.form.auto_by_operator"
+            :label="t('settings.netcard.fields.autoByOperator')"
+          />
+        </div>
         <div class="pk-netcard-section__header">
           <h2 class="pk-netcard-section__title">
             {{ t('settings.netcard.groups.title') }}
@@ -265,7 +272,7 @@ defineExpose({
               />
             </div>
 
-            <div class="pk-netcard-field">
+            <div v-if="!controller.form.auto_by_operator" class="pk-netcard-field">
               <label
                 class="pk-netcard-field__label"
                 :for="`netcard-group-services-${group.uid}`"

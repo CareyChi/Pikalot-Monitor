@@ -124,6 +124,7 @@ mod tests {
                 (3, "p3_theme"),
                 (4, "p5_features"),
                 (5, "waf_manual_only"),
+                (6, "monitor_service_classification"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -156,6 +157,7 @@ mod tests {
                 (3, "p3_theme".to_owned()),
                 (4, "p5_features".to_owned()),
                 (5, "waf_manual_only".to_owned()),
+                (6, "monitor_service_classification".to_owned()),
             ]
         );
 

@@ -169,7 +169,7 @@ async fn service_changes_evict_both_history_caches_after_commit() {
     app.db
         .write(move |tx| {
             tx.execute(
-                "INSERT INTO probe_records VALUES (1, 999, ?1, 12.345)",
+                "INSERT INTO probe_records (node_id, ts, service_id, latency_ms) VALUES (1, 999, ?1, 12.345)",
                 [id],
             )?;
             Ok(())

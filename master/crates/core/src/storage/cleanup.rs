@@ -270,7 +270,7 @@ mod tests {
         connection
             .execute(
                 "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ?1)
-             INSERT INTO probe_records
+             INSERT INTO probe_records(node_id, ts, service_id, latency_ms)
              SELECT 1, ?2-n, 1, 1.0 FROM seq UNION ALL
              SELECT 1, ?2+n, 2, 1.0 FROM seq UNION ALL
              SELECT 2, ?2+n, 1, 1.0 FROM seq UNION ALL

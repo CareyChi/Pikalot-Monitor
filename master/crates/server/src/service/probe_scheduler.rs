@@ -91,6 +91,7 @@ struct ProbeHistory {
     target: String,
     count: u64,
     average: f64,
+    failures: u64,
 }
 
 struct Scheduler {
@@ -454,17 +455,24 @@ impl Scheduler {
                 target: slot.config.target.clone(),
                 count: 0,
                 average: 0.0,
+                failures: 0,
             });
         history.count += 1;
+        history.failures += u64::from(!result.success);
         // 递推平均值，避免多条合法大延迟的总和溢出。
         let latency = match result.latency_ms {
             Some(0.0) => 0.01,
             Some(latency) => latency,
             None => 0.0,
         };
-        history.average += (latency - history.average) / history.count as f64;
-        let latency_ms = (history.count == self.avg_ping_count).then(|| {
+        if result.success {
+            history.average += (latency - history.average) / (history.count - history.failures) as f64;
+        }
+        let packet_loss = (history.count == self.avg_ping_count)
+            .then(|| 100.0 * history.failures as f64 / history.count as f64);
+        let latency_ms = packet_loss.map(|_| {
             history.count = 0;
+            history.failures = 0;
             std::mem::take(&mut history.average)
         });
         if latency_ms.is_none() && certificate.is_none() && self.notifications.is_none() {
@@ -485,6 +493,7 @@ impl Scheduler {
             target: slot.config.target.clone(),
             received_at,
             latency_ms,
+            packet_loss,
             certificate,
         };
         match monitoring::write_probe_result(&self.database, write).await {

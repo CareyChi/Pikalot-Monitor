@@ -62,7 +62,7 @@ Linux 主控安装按下列顺序执行。`init` 以 `pikalot` 用户运行，�
 | 备份目录（`<数据目录>/backup`） | `pikalot` | `0700` |
 
 4. 下载、校验并放入程序目录；nexttrace 按 §4 放入（`root`，`0755`）。
-5. 写入 `/etc/pikalot/master.toml`（含渠道与数据目录），随后属主设为 `pikalot`、权限设为 `0600`。
+5. 写入 `/etc/pikalot/master.toml`（含渠道与数据目录），随后属主设为 `root:pikalot`、权限设为 `0640`。
 6. 管理员密码：`--admin-password-file` 指定的文件由脚本以 `root` 读取，内容写入数据目录内的临时文件（属主 `pikalot`，`0600`），只供 `init` 读取；原文件的内容与权限不改动。`init` 结束（成功或失败）后删除该临时文件。未提供密码时由 `init` 随机生成并打印一次。
 7. 以 `pikalot` 用户执行 `pikalot-master init --config <配置文件>` 及其参数（建库、迁移、写入设置与首个管理员）。
 8. 注册并启动服务 `pikalot-master`（`User=pikalot`，授予 `CAP_NET_BIND_SERVICE`）。

@@ -22,6 +22,8 @@ readonly MASTER_DEFAULT_DATA_DIR="${VAR_BASE_DIR}/master"
 readonly MASTER_SERVICE="pikalot-master"
 readonly MASTER_UNIT="/etc/systemd/system/${MASTER_SERVICE}.service"
 readonly MASTER_USER="pikalot"
+readonly MASTER_UPDATE_DIR="${OPT_BASE_DIR}/master-update"
+readonly MASTER_UPDATE_UNIT="/etc/systemd/system/pikalot-master-update"
 
 readonly NEXTTRACE_BIN="${MASTER_BIN_DIR}/nexttrace"
 readonly NEXTTRACE_VERSION="v1.7.6"
@@ -1251,6 +1253,74 @@ download_and_verify_nexttrace() {
     printf '%s' "$out_path"
 }
 
+prepare_master_update_manager() {
+    local version="$1" work_dir="$2"
+    local manager="$work_dir/pikalot.sh" sums="$work_dir/SHA256SUMS"
+    [[ -f "$sums" ]] || curl -fsSL -o "$sums" "$(release_download_url master "$version" SHA256SUMS)" || return 1
+    curl -fsSL -o "$manager" "$(release_download_url master "$version" pikalot.sh)" || return 1
+    verify_sha256sums "$manager" "$sums" pikalot.sh
+}
+
+install_master_update_service() {
+    local manager="$1"
+    set_owner_mode "root:${MASTER_USER}" 0640 "$MASTER_CONFIG" || return 1
+    install -d -o root -g root -m 0755 -- "$MASTER_UPDATE_DIR" || return 1
+    install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$MASTER_UPDATE_DIR/requests" || return 1
+    install -o root -g root -m 0755 -- "$manager" "$MASTER_UPDATE_DIR/manager.sh.new" || return 1
+    mv -fT -- "$MASTER_UPDATE_DIR/manager.sh.new" "$MASTER_UPDATE_DIR/manager.sh" || return 1
+    cat > "$MASTER_UPDATE_DIR/run.sh.new" <<'EOF'
+#!/bin/bash
+set -eu
+cd /opt/pikalot/master-update
+if [[ ! -e requests/update && ! -e requests/auto ]]; then exit 0; fi
+printf 'running\n' > status
+rm -f -- requests/update
+if /bin/bash ./manager.sh upgrade master --non-interactive; then
+    printf 'succeeded\n' > status
+else
+    printf 'failed\n' > status
+    exit 1
+fi
+EOF
+    chmod 0755 "$MASTER_UPDATE_DIR/run.sh.new" &&
+        mv -fT -- "$MASTER_UPDATE_DIR/run.sh.new" "$MASTER_UPDATE_DIR/run.sh" || return 1
+    cat > "$MASTER_UPDATE_UNIT.service" <<EOF
+[Unit]
+Description=Pikalot Monitor Master Update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash ${MASTER_UPDATE_DIR}/run.sh
+TimeoutStartSec=30min
+EOF
+    cat > "$MASTER_UPDATE_UNIT.path" <<EOF
+[Unit]
+Description=Pikalot Monitor Manual Update Requests
+
+[Path]
+PathExists=${MASTER_UPDATE_DIR}/requests/update
+Unit=pikalot-master-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > "$MASTER_UPDATE_UNIT.timer" <<EOF
+[Unit]
+Description=Pikalot Monitor Automatic Update
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00
+Persistent=true
+Unit=pikalot-master-update.service
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload && systemctl enable --now pikalot-master-update.path pikalot-master-update.timer
+}
+
 write_master_config_file() {
     local file="$1"
     local data_dir="$2"
@@ -1606,6 +1676,7 @@ cmd_install_master() {
     local master_bin_src nexttrace_bin_src
     master_bin_src="$(download_and_extract_component master "$target_version" "$arch" "$work_dir")"
     nexttrace_bin_src="$(download_and_verify_nexttrace "$arch" "$work_dir")"
+    prepare_master_update_manager "$target_version" "$work_dir" || die "$EXIT_VERIFY" "主控升级管理脚本校验失败"
 
     local backup_dir="${effective_data_dir}/backup"
     local created_master_user=0
@@ -1763,7 +1834,7 @@ cmd_install_master() {
             if ! update_toml_key_in_file "$MASTER_CONFIG" "channel" "$(toml_quote_string "$effective_channel")"; then
                 fail_master_install "更新渠道配置" "更新 ${MASTER_CONFIG} 的 channel 失败"
             fi
-            if ! set_owner_mode "${MASTER_USER}:${MASTER_USER}" 0600 "$MASTER_CONFIG"; then
+            if ! set_owner_mode "root:${MASTER_USER}" 0640 "$MASTER_CONFIG"; then
                 fail_master_install "设置配置文件权限" "${MASTER_CONFIG}"
             fi
         fi
@@ -1775,7 +1846,7 @@ cmd_install_master() {
             fail_master_install "写入配置文件" "写入 ${MASTER_CONFIG} 失败"
         fi
         created_master_config=1
-        if ! set_owner_mode "${MASTER_USER}:${MASTER_USER}" 0600 "$MASTER_CONFIG"; then
+        if ! set_owner_mode "root:${MASTER_USER}" 0640 "$MASTER_CONFIG"; then
             fail_master_install "设置配置文件权限" "${MASTER_CONFIG}"
         fi
 
@@ -1832,6 +1903,7 @@ cmd_install_master() {
     if ! systemctl enable --now "$MASTER_SERVICE"; then
         fail_master_install "启动服务" "systemctl enable --now ${MASTER_SERVICE} 失败"
     fi
+    install_master_update_service "$work_dir/pikalot.sh" || die "$EXIT_FAIL" "安装主控升级服务失败"
 
     printf '\n主控 v%s 安装完成并已启动。\n' "$target_version"
     if (( config_existed == 1 )); then
@@ -2048,6 +2120,8 @@ cmd_install_agent() {
 
 prepare_upgrade_channel() {
     local config="$1" output="$2" channel="$3" owner="$4"
+    local mode=0600
+    if [[ "$owner" == "root:${MASTER_USER}" ]]; then mode=0640; fi
     awk -v channel="$channel" '
         function write_channel() { print "channel = \"" channel "\""; written = 1 }
         !section && /^[[:space:]]*\[/ {
@@ -2060,7 +2134,7 @@ prepare_upgrade_channel() {
         }
         { print }
         END { if (!written) write_channel() }
-    ' "$config" > "$output" && set_owner_mode "$owner" 0600 "$output"
+    ' "$config" > "$output" && set_owner_mode "$owner" "$mode" "$output"
 }
 
 backup_upgrade_databases() {
@@ -2082,37 +2156,34 @@ backup_upgrade_databases() {
         return 1
     fi
 
-    local owner="${MASTER_USER}:${MASTER_USER}"
-    install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$destination" || return 1
-    printf 'previous_version=%s\ntarget_version=%s\n' "$previous" "$target" > "$destination/versions" || return 1
+    run_as_master_user install -d -m 0700 -- "$destination" || return 1
+    run_as_master_user bash -c 'umask 077; printf "previous_version=%s\ntarget_version=%s\n" "$2" "$3" > "$1"' -- "$destination/versions" "$previous" "$target" || return 1
     for database in "$@"; do
         index=$((index + 1))
-        printf 'database_%s=%s\n' "$index" "$database" >> "$destination/versions" || return 1
-        install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$destination/$index" || return 1
+        run_as_master_user bash -c 'printf "database_%s=%s\n" "$2" "$3" >> "$1"' -- "$destination/versions" "$index" "$database" || return 1
+        run_as_master_user install -d -m 0700 -- "$destination/$index" || return 1
         for suffix in "" -wal -shm; do
             file="${database}${suffix}"
             if [[ -f "$file" ]]; then
-                cp -- "$file" "$destination/$index/${file##*/}" &&
-                    set_owner_mode "$owner" 0600 "$destination/$index/${file##*/}" || return 1
+                run_as_master_user install -m 0600 -- "$file" "$destination/$index/${file##*/}" || return 1
             fi
         done
     done
-    set_owner_mode "$owner" 0600 "$destination/versions"
+    run_as_master_user chmod 0600 -- "$destination/versions"
 }
 
 restore_upgrade_databases() {
     local source="$1"
     shift
     local database suffix file saved index=0
-    local owner="${MASTER_USER}:${MASTER_USER}"
     for database in "$@"; do
         index=$((index + 1))
-        rm -f -- "$database" "$database-wal" "$database-shm" || return 1
+        run_as_master_user rm -f -- "$database" "$database-wal" "$database-shm" || return 1
         for suffix in "" -wal -shm; do
             file="${database}${suffix}"
             saved="$source/$index/${file##*/}"
             if [[ -f "$saved" ]]; then
-                cp -- "$saved" "$file" && set_owner_mode "$owner" 0600 "$file" || return 1
+                run_as_master_user install -m 0600 -- "$saved" "$file" || return 1
             fi
         done
     done
@@ -2173,7 +2244,7 @@ finish_upgrade() {
     trap '' HUP INT TERM
     local preserve_work=0
     if [[ -n "$backup_work" && -d "$backup_work/previous" && -d "$backup_work/new" ]]; then
-        if ! mv -T -- "$backup_work/previous" "$backup_dir"; then
+        if ! run_as_master_user mv -T -- "$backup_work/previous" "$backup_dir"; then
             err "还原原备份目录失败，备份保留在 $backup_work"
             preserve_work=1
         fi
@@ -2202,6 +2273,9 @@ finish_upgrade() {
         err "日志：journalctl -u $service -n 50"
     fi
     if (( preserve_work == 0 )); then
+        if [[ -n "$backup_work" ]]; then
+            run_as_master_user rm -rf -- "$backup_work" || true
+        fi
         cleanup
     fi
     exit "$result"
@@ -2224,7 +2298,7 @@ cmd_upgrade() {
     config_owner=root:root
     if [[ "$component" == master ]]; then
         config="$MASTER_CONFIG"
-        config_owner="${MASTER_USER}:${MASTER_USER}"
+        config_owner="root:${MASTER_USER}"
     fi
     [[ -d "$OPT_BASE_DIR" ]] || die "$EXIT_FAIL" "$component 未安装"
     # 锁定安装根目录，替换程序目录时锁仍然有效。
@@ -2263,6 +2337,14 @@ cmd_upgrade() {
         if [[ -n "$staged_config" ]]; then
             mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
         fi
+        if [[ "$component" == master && ! -f "$MASTER_UPDATE_DIR/manager.sh" ]]; then
+            local manager_work
+            manager_work="$(mktemp -d)" || die "$EXIT_FAIL" "创建升级服务目录失败"
+            TMP_DIRS+=("$manager_work")
+            prepare_master_update_manager "$current_version" "$manager_work" &&
+                install_master_update_service "$manager_work/pikalot.sh" ||
+                die "$EXIT_FAIL" "安装主控升级服务失败"
+        fi
         printf '%s 已是最新版本（当前 v%s）。\n' "$component" "$current_version"
         return "$EXIT_OK"
     fi
@@ -2286,6 +2368,8 @@ cmd_upgrade() {
         nexttrace="$(download_and_verify_nexttrace "$arch" "$work_dir")" || exit "$?"
         install -o root -g root -m 0755 -- "$nexttrace" "$work_dir/new/nexttrace" ||
             die "$EXIT_FAIL" "准备 nexttrace 失败"
+        prepare_master_update_manager "$target_version" "$work_dir" ||
+            die "$EXIT_VERIFY" "主控升级管理脚本校验失败"
     fi
 
     service_stopping=1
@@ -2309,15 +2393,14 @@ cmd_upgrade() {
                 databases+=("$database")
             done <<< "$pending"
             backup_dir="${data_dir%/}/backup"
-            backup_work="$(mktemp -d "${data_dir%/}/.upgrade-backup.XXXXXX")" ||
+            backup_work="$(run_as_master_user mktemp -d "${data_dir%/}/.upgrade-backup.XXXXXX")" ||
                 die "$EXIT_FAIL" "创建临时备份目录失败"
-            TMP_DIRS+=("$backup_work")
             backup_upgrade_databases "$backup_work/new" "$data_dir" "$current_version" "$target_version" "${databases[@]}" ||
                 die "$EXIT_FAIL" "备份数据库失败"
             if [[ -d "$backup_dir" ]]; then
-                mv -T -- "$backup_dir" "$backup_work/previous" || die "$EXIT_FAIL" "保留上次备份失败"
+                run_as_master_user mv -T -- "$backup_dir" "$backup_work/previous" || die "$EXIT_FAIL" "保留上次备份失败"
             fi
-            mv -T -- "$backup_work/new" "$backup_dir" || die "$EXIT_FAIL" "保存本次备份失败"
+            run_as_master_user mv -T -- "$backup_work/new" "$backup_dir" || die "$EXIT_FAIL" "保存本次备份失败"
         fi
     fi
 
@@ -2343,6 +2426,10 @@ cmd_upgrade() {
         mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
     fi
     service_stopping=0
+    if [[ "$component" == master ]]; then
+        install_master_update_service "$work_dir/pikalot.sh" ||
+            die "$EXIT_FAIL" "安装主控升级服务失败"
+    fi
     printf '%s 已从 v%s 升级到 v%s。\n' "$component" "$current_version" "$target_version"
     exit "$EXIT_OK"
 }
@@ -2401,6 +2488,12 @@ cmd_uninstall() {
     fi
 
     if (( installed == 1 )); then
+        if [[ "$component" == master ]]; then
+            systemctl disable --now pikalot-master-update.path pikalot-master-update.timer >/dev/null 2>&1 || true
+            systemctl stop pikalot-master-update.service >/dev/null 2>&1 || true
+            rm -f -- "$MASTER_UPDATE_UNIT.service" "$MASTER_UPDATE_UNIT.path" "$MASTER_UPDATE_UNIT.timer"
+            rm -rf -- "$MASTER_UPDATE_DIR"
+        fi
         systemctl disable --now "$service_name" >/dev/null 2>&1 || true
         rm -f -- "$unit_path"
         systemctl daemon-reload

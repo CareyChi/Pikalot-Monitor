@@ -23,6 +23,8 @@ import {
   type ServiceFormState,
   type ServiceServerOption,
   type ServiceType,
+  type ServiceOperator,
+  type ServiceIpFamily,
   type ServiceWritePayload,
 } from '../services'
 import ServiceServerMultiSelect from './ServiceServerMultiSelect.vue'
@@ -61,6 +63,14 @@ const typeOptions = computed<SelectOption[]>(() => [
   { value: 'icmp', label: t('services.types.icmp') },
   { value: 'tcp', label: t('services.types.tcp') },
 ])
+
+const operatorOptions = computed<SelectOption[]>(() => [
+  ...(['ct', 'cu', 'cm', 'other'] as const).map(value => ({ value, label: t(`services.operators.${value}`) })),
+])
+const ipFamilyOptions: SelectOption[] = [
+  { value: 'ipv4', label: 'IPv4' },
+  { value: 'ipv6', label: 'IPv6' },
+]
 
 const coverOptions = computed<SelectOption[]>(() => [
   { value: 'exclude', label: t('services.coverForm.exclude') },
@@ -259,6 +269,19 @@ defineExpose({
           :error="fieldErrors.type"
           @update:model-value="onTypeChange"
         />
+      </div>
+
+      <div class="pk-service-form__field">
+        <label class="pk-service-form__label" for="service-operator">{{ t('services.fields.operator') }}</label>
+        <PkSelect id="service-operator" :model-value="form.operator" :options="operatorOptions"
+          :disabled="submitting" :error="fieldErrors.operator"
+          @update:model-value="form.operator = $event as ServiceOperator" />
+      </div>
+      <div class="pk-service-form__field">
+        <label class="pk-service-form__label" for="service-ip-family">{{ t('services.fields.ipFamily') }}</label>
+        <PkSelect id="service-ip-family" :model-value="form.ip_family" :options="ipFamilyOptions"
+          :disabled="submitting" :error="fieldErrors.ip_family"
+          @update:model-value="form.ip_family = $event as ServiceIpFamily" />
       </div>
 
       <fieldset

@@ -17,6 +17,7 @@ import ConnectionMigrationSection from '../components/ConnectionMigrationSection
 import ConnectionSaveDialog from '../components/ConnectionSaveDialog.vue'
 import SettingsTabs from '../components/SettingsTabs.vue'
 import IpChangeNotifySettings from '../components/IpChangeNotifySettings.vue'
+import MasterUpdateSettings from '../components/MasterUpdateSettings.vue'
 import { useAdminHttp } from '../http'
 import { createSettingsController, type ProbeMode } from '../settings'
 import { ThemeCardPreview } from '../theme-preview'
@@ -165,6 +166,7 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
+      <MasterUpdateSettings />
       <ConnectionMigrationSection
         v-if="activeMigration"
         :migration="activeMigration"

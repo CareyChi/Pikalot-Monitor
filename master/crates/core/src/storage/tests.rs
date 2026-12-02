@@ -72,11 +72,11 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
          "node_id:nodes:id:CASCADE", ""),
         ("waf_records", "ip:T!#1 blocked_at:I!",
          "", "pk:ip"),
-        ("services", "id:I#1 owner_id:I! name:T! weight:I!=0 type:T!='http' target:T! interval_secs:I!=30 probe_mode:T packet_size:I cover:T!='exclude' server_ids:T!='[]' hidden_for_guest:I!=0 notification_group_id:I notify_failure:I!=0 notify_latency:I!=0 enable_trigger_tasks:I!=0 max_latency_ms:I!=0 min_latency_ms:I!=0 failure_task_ids:T!='[]' recover_task_ids:T!='[]' created_at:I! updated_at:I!",
+        ("services", "id:I#1 owner_id:I! name:T! weight:I!=0 type:T!='http' target:T! interval_secs:I!=30 probe_mode:T packet_size:I cover:T!='exclude' server_ids:T!='[]' hidden_for_guest:I!=0 notification_group_id:I notify_failure:I!=0 notify_latency:I!=0 enable_trigger_tasks:I!=0 max_latency_ms:I!=0 min_latency_ms:I!=0 failure_task_ids:T!='[]' recover_task_ids:T!='[]' created_at:I! updated_at:I! operator:T!='other' ip_family:T!='ipv4'",
          "owner_id:users:id:RESTRICT", "c:owner_id"),
         ("service_certificates", "service_id:I#1 not_after:I! issuer:T! sha256:T! updated_at:I!",
          "service_id:services:id:CASCADE", ""),
-        ("probe_records", "node_id:I!#1 ts:I!#2 service_id:I!#3 latency_ms:R!",
+        ("probe_records", "node_id:I!#1 ts:I!#2 service_id:I!#3 latency_ms:R! packet_loss:R",
          "", "c:service_id pk:node_id,ts,service_id"),
     ];
     for (table, columns, foreign_keys, indexes) in tables {

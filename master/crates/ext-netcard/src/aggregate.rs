@@ -13,6 +13,7 @@ pub struct Group {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub auto_by_operator: bool,
     pub groups: Vec<Group>,
     pub window_start: String,
     pub window_hours: u8,
@@ -92,7 +93,7 @@ pub fn aggregate<R: MonitoringReader>(
     let mut summary = settings.empty_summary(now_ms);
     let start = summary.window_start;
     let end = now_ms.min(start + i64::from(settings.window_hours) * 3_600_000);
-    let selected: HashSet<_> = settings
+    let manual_selected: HashSet<_> = settings
         .groups
         .iter()
         .flat_map(|group| group.service_ids.iter().copied())
@@ -101,13 +102,29 @@ pub fn aggregate<R: MonitoringReader>(
         .targets()?
         .into_iter()
         .map(|target| target.id)
-        .filter(|id| selected.contains(id) || Some(*id) == settings.reference_service_id)
         .collect();
     for node in reader.nodes()? {
+        let automatic = if settings.auto_by_operator {
+            reader.operator_targets(node.id)?
+        } else {
+            BTreeMap::new()
+        };
+        let group_ids: Vec<&[i64]> = settings.groups.iter().map(|group| {
+            if settings.auto_by_operator {
+                automatic.get(&group.key).map(Vec::as_slice).unwrap_or(&[])
+            } else {
+                group.service_ids.as_slice()
+            }
+        }).collect();
+        let selected: HashSet<i64> = if settings.auto_by_operator {
+            group_ids.iter().flat_map(|ids| ids.iter().copied()).collect()
+        } else {
+            manual_selected.clone()
+        };
         let mut series = HashMap::<i64, Vec<MonitoringSample>>::new();
-        if !targets.is_empty() {
+        if !selected.is_empty() || settings.reference_service_id.is_some() {
             for point in reader.history(node.id, now_ms - DAY_MS, now_ms + 1)? {
-                if targets.contains(&point.service_id) {
+                if targets.contains(&point.service_id) && (selected.contains(&point.service_id) || Some(point.service_id) == settings.reference_service_id) {
                     series.entry(point.service_id).or_default().push(point);
                 }
             }
@@ -132,6 +149,7 @@ pub fn aggregate<R: MonitoringReader>(
             let mut positive = Vec::new();
             for ((point, delay), loss) in points.iter().zip(delays).zip(loss) {
                 if (start..=end).contains(&point.ts) {
+                    let loss = point.packet_loss.unwrap_or(loss);
                     stats.loss_sum += loss;
                     stats.loss_count += 1;
                     stats.has_non_total_loss |= loss != 100.0;
@@ -151,18 +169,20 @@ pub fn aggregate<R: MonitoringReader>(
                     .is_some_and(|stats| stats.loss_count > 0 && !stats.has_non_total_loss)
             });
         let mut groups = BTreeMap::new();
-        for group in &settings.groups {
+        for (group, ids) in settings.groups.iter().zip(group_ids) {
             let mut sums = TargetSummary::default();
             let mut seen = HashSet::new();
-            for id in &group.service_ids {
+            for id in ids {
                 if let Some(stats) = metrics
                     .get(id)
-                    .filter(|s| s.has_non_total_loss && seen.insert(id))
+                    .filter(|s| s.loss_count > 0 && seen.insert(id))
                 {
-                    sums.delay_sum += stats.delay_sum;
-                    sums.delay_count += stats.delay_count;
-                    sums.loss_sum += stats.loss_sum;
-                    sums.loss_count += stats.loss_count;
+                    if stats.delay_count > 0 {
+                        sums.delay_sum += stats.delay_sum / stats.delay_count as f64;
+                        sums.delay_count += 1;
+                    }
+                    sums.loss_sum += stats.loss_sum / stats.loss_count as f64;
+                    sums.loss_count += 1;
                 }
             }
             if sums.loss_count > 0 {
@@ -309,6 +329,10 @@ mod tests {
                 .collect())
         }
 
+        fn operator_targets(&self, _node_id: i64) -> Result<BTreeMap<String, Vec<i64>>, Self::Error> {
+            Ok(BTreeMap::from([("ct".into(), vec![1, 2])]))
+        }
+
         fn history(
             &self,
             node_id: i64,
@@ -327,6 +351,7 @@ mod tests {
                             ts,
                             service_id,
                             latency_ms,
+                            packet_loss: None,
                         },
                     )
                 })
@@ -336,6 +361,7 @@ mod tests {
 
     fn settings() -> Settings {
         Settings {
+            auto_by_operator: false,
             groups: vec![Group {
                 key: "ct".into(),
                 name: "电信".into(),
@@ -373,11 +399,11 @@ mod tests {
         let summary = aggregate(&fixture, &settings(), end + HOUR).unwrap();
         assert_eq!(summary.window_start, START);
         assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(10.0));
-        assert!(summary.nodes[&1].groups["ct"].loss.unwrap() < 50.0);
+        assert!(summary.nodes[&1].groups["ct"].loss.unwrap() > 50.0);
         assert!(summary.nodes[&2].blocked);
-        assert!(summary.nodes[&2].groups.is_empty());
+        assert_eq!(summary.nodes[&2].groups["ct"].loss, Some(100.0));
         assert!(!summary.nodes[&3].blocked);
-        assert!(summary.nodes[&3].groups.is_empty());
+        assert_eq!(summary.nodes[&3].groups["ct"].loss, Some(100.0));
         assert_eq!(summary.nodes[&4].groups["ct"].latency_ms, None);
         assert_eq!(summary.nodes[&4].groups["ct"].loss, Some(30.0));
         let next = aggregate(&fixture, &settings(), START + DAY_MS).unwrap();

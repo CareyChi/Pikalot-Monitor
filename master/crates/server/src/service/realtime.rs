@@ -426,7 +426,7 @@ mod tests {
                         (4, 1, '范围外', 9, 'https://example.com', 0, 0, 0);",
             )?;
             tx.execute(
-                "INSERT INTO probe_records VALUES
+                "INSERT INTO probe_records (node_id, ts, service_id, latency_ms) VALUES
                    (1, ?1 - ?2, 1, 10), (1, ?1 - 1, 2, 0), (1, ?1 - 1, 3, 1),
                    (1, ?1 - 7 * ?2, 1, 20), (1, ?1 - 30 * ?2, 1, 30),
                    (1, ?1 - 30 * ?2 - 1, 4, 40), (1, ?1 - 1, 99, 99),

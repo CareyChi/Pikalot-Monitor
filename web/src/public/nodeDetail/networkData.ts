@@ -273,9 +273,9 @@ function normalizeSeriesArrays(
 
 /** 将 API03 / API21 的 HistoryData 整理为各监测服务的统计摘要与推算丢包序列 */
 export function summarizeNetworkServices(data: HistoryData): NetworkServiceSummary[] {
-  const seriesByServiceId = new Map<number, { t: number[]; d: number[] }>()
+  const seriesByServiceId = new Map<number, { t: number[]; d: number[]; loss?: (number | null)[] }>()
   for (const item of data.series) {
-    seriesByServiceId.set(item.serviceId, { t: item.t, d: item.d })
+    seriesByServiceId.set(item.serviceId, item)
   }
 
   return data.services.map((service, index): NetworkServiceSummary => {
@@ -299,7 +299,11 @@ export function summarizeNetworkServices(data: HistoryData): NetworkServiceSumma
       }
     }
 
-    const losses = estimatePacketLoss(delays)
+    const measured = new Map<number, number>()
+    raw?.loss?.forEach((loss, i) => {
+      if (loss !== null) measured.set(raw.t[i]!, loss)
+    })
+    const losses = estimatePacketLoss(delays).map((loss, i) => measured.get(timesMs[i]!) ?? loss)
     let minMs = Number.POSITIVE_INFINITY
     let maxMs = Number.NEGATIVE_INFINITY
     let lossSum = 0

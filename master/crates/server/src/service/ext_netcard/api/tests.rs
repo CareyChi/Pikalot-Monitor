@@ -139,6 +139,7 @@ async fn settings_require_admin_validate_paths_and_notify_after_save() {
     assert_eq!(
         defaults["data"],
         json!({
+            "auto_by_operator": true,
             "groups": [
                 {"key": "ct", "name": "电信", "service_ids": []},
                 {"key": "cu", "name": "联通", "service_ids": []},
@@ -392,6 +393,7 @@ async fn public_summary_excludes_hidden_services_and_reference() {
                  UPDATE nodes SET hidden_for_guest = 0 WHERE id = 2;",
             )?;
             let mut settings = load_settings(tx)?;
+            settings.auto_by_operator = false;
             settings.groups[0].service_ids = vec![1, 2];
             settings.groups[1].service_ids = vec![2];
             settings.reference_service_id = Some(3);

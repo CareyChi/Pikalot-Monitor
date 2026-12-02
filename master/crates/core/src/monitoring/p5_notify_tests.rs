@@ -47,6 +47,7 @@ fn raw(service_id: i64) -> ProbeWrite {
         target: "https://example.invalid/".into(),
         received_at: NOW,
         latency_ms: None,
+        packet_loss: None,
         certificate: None,
     }
 }

@@ -58,6 +58,7 @@ function makeService(overrides: Partial<AdminService> = {}): AdminService {
     weight: 10,
     type: 'http',
     target: 'https://status.example.com/health',
+    operator: 'other', ip_family: 'ipv4',
     interval_secs: 30,
     probe_mode: null,
     cover: 'exclude',
@@ -138,6 +139,7 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
       weight: 5,
       type: 'http',
       target: 'https://example.com',
+      operator: 'other', ip_family: 'ipv4',
       interval_secs: 60,
       cover: 'exclude',
       server_ids: [1, 2],
@@ -369,6 +371,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
       name: 'Member HTTP',
       type: 'http',
       target: 'https://example.com',
+      operator: 'other', ip_family: 'ipv4',
       probe_mode: null,
       packet_size: null,
     })

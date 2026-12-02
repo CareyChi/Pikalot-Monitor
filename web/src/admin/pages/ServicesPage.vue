@@ -184,6 +184,8 @@ defineExpose({
           <th class="pk-col-target">
             {{ t('services.columns.target') }}
           </th>
+          <th>{{ t('services.columns.operator') }}</th>
+          <th>{{ t('services.columns.ipFamily') }}</th>
           <th class="pk-col-cover">
             {{ t('services.columns.cover') }}
           </th>
@@ -212,7 +214,7 @@ defineExpose({
 
       <tbody>
         <tr v-if="!controller.loading.value && controller.services.value.length === 0">
-          <td colspan="13">
+          <td colspan="15">
             <PkEmpty :text="t('services.empty')" />
           </td>
         </tr>
@@ -241,6 +243,8 @@ defineExpose({
               {{ service.target }}
             </div>
           </td>
+          <td class="pk-cell-nowrap">{{ t(`services.operators.${service.operator}`) }}</td>
+          <td class="pk-cell-nowrap">{{ service.ip_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</td>
           <td class="pk-col-cover pk-cell-nowrap">
             {{ serviceCoverLabel(service) }}
           </td>

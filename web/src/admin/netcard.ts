@@ -15,6 +15,7 @@ export interface NetcardGroup {
 }
 
 export interface NetcardSettings {
+  auto_by_operator: boolean
   groups: NetcardGroup[]
   window_start: string
   window_hours: number
@@ -36,6 +37,7 @@ export interface NetcardGroupFormItem {
 }
 
 export interface NetcardFormState {
+  auto_by_operator: boolean
   groups: NetcardGroupFormItem[]
   window_start: string
   window_hours: string
@@ -76,6 +78,7 @@ export function parseWindowHours(raw: string): number | null {
 /** 将接口设置对象转为表单状态 */
 export function createNetcardFormFromSettings(settings: NetcardSettings): NetcardFormState {
   return {
+    auto_by_operator: settings.auto_by_operator,
     groups: settings.groups.map((group) => ({
       uid: allocateGroupUid(),
       key: group.key,
@@ -139,6 +142,7 @@ export function buildNetcardSettingsPayload(form: NetcardFormState): NetcardSett
   }
 
   return {
+    auto_by_operator: form.auto_by_operator,
     groups: form.groups.map((group) => ({
       key: group.key,
       name: group.name.trim(),
@@ -164,6 +168,7 @@ export function createNetcardController(deps: NetcardControllerDeps) {
   const loaded = ref(false)
 
   const form = reactive<NetcardFormState>({
+    auto_by_operator: true,
     groups: [],
     window_start: '',
     window_hours: '',
@@ -172,6 +177,7 @@ export function createNetcardController(deps: NetcardControllerDeps) {
 
   function applySettingsToForm(settings: NetcardSettings): void {
     const next = createNetcardFormFromSettings(settings)
+    form.auto_by_operator = next.auto_by_operator
     form.groups = next.groups
     form.window_start = next.window_start
     form.window_hours = next.window_hours

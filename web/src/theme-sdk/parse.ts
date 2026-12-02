@@ -168,7 +168,7 @@ export interface HistoryApiResponse {
   v?: number
   node_id: number
   services: Array<{ id: number; name: string }>
-  series: Array<{ service_id: number; t: number[]; d: number[] }>
+  series: Array<{ service_id: number; t: number[]; d: number[]; loss?: (number | null)[] }>
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -551,6 +551,7 @@ export function mapHistoryData(res: HistoryApiResponse): HistoryData {
       serviceId: item.service_id,
       t: item.t,
       d: item.d,
+      ...(item.loss ? { loss: item.loss } : {}),
     })),
   }
 }

@@ -82,6 +82,7 @@ fake_command() {
                 fi
                 ;;
             */nexttrace_linux_amd64) cp -- "$fixture/nexttrace" "$3" ;;
+            */pikalot.sh) cp -- "$fixture/release-manager.sh" "$3" ;;
             http://127.0.0.1:9012/api/v1/health)
                 if [[ "$scenario" == health-failure ]]; then printf '503'; else printf '200'; fi
                 ;;
@@ -89,10 +90,10 @@ fake_command() {
         esac
         ;;
     runuser)
-        [[ "$1 $2 $3" == '-u pikalot --' && ( "$5" == migrate || "$5" == panel-port ) ]]
+        [[ "$1 $2 $3" == '-u pikalot --' ]]
         printf 'runuser %s\n' "$*" >> "$events"
         shift 3
-        exec "$@"
+        "$@"
         ;;
     systemctl)
         service="${!#}"
@@ -326,13 +327,15 @@ esac
 EOF
     local asset="pikalot-$component-linux-amd64.tar.gz"
     tar -czf "$fixture/$asset" -C "$fixture" "pikalot-$component"
-    (cd "$fixture" && sha256sum "$asset") > "$fixture/SHA256SUMS"
+    cp -- "$script_dir/pikalot.sh" "$fixture/release-manager.sh"
+    (cd "$fixture" && sha256sum "$asset" && sha256sum release-manager.sh | sed 's/release-manager\.sh$/pikalot.sh/') > "$fixture/SHA256SUMS"
 
     # 测试副本只替换固定安装路径和虚构 nexttrace 的预期摘要。
     local nexttrace_sha
     nexttrace_sha="$(sha256sum "$fixture/nexttrace")"
     sed -e "s|^readonly OPT_BASE_DIR=.*|readonly OPT_BASE_DIR=\"$fixture/opt\"|" \
         -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$fixture/etc\"|" \
+        -e "s|^readonly MASTER_UPDATE_UNIT=.*|readonly MASTER_UPDATE_UNIT=\"$fixture/etc/pikalot-master-update\"|" \
         -e 's|^readonly REPO_URL=.*|readonly REPO_URL="https://example.com"|' \
         -e 's|^readonly REPO_API_URL=.*|readonly REPO_API_URL="https://example.com/api"|' \
         -e 's|^readonly NEXTTRACE_URL_BASE=.*|readonly NEXTTRACE_URL_BASE="https://example.com/nexttrace"|' \
@@ -401,12 +404,9 @@ EOF
         [[ "$(cat "$db-shm")" == 'original SHM' && ! -e "$history-shm" ]]
     fi
     if [[ "$scenario" == migration-failure || "$scenario" == health-failure || "$scenario" == panel-port-failure ]]; then
-        grep -Fxq "chown pikalot:pikalot -- $db" "$events"
-        grep -Fxq "chown pikalot:pikalot -- $db-wal" "$events"
-        grep -Fxq "chown pikalot:pikalot -- $db-shm" "$events"
-        grep -Fxq "chmod 0600 -- $db" "$events"
-        grep -Fxq "chmod 0600 -- $db-wal" "$events"
-        grep -Fxq "chmod 0600 -- $db-shm" "$events"
+        grep -F "runuser -u pikalot -- install -m 0600 -- $data_dir/backup/1/pikalot.db $db" "$events"
+        grep -F "runuser -u pikalot -- install -m 0600 -- $data_dir/backup/1/pikalot.db-wal $db-wal" "$events"
+        grep -F "runuser -u pikalot -- install -m 0600 -- $data_dir/backup/1/pikalot.db-shm $db-shm" "$events"
         if [[ "$OSTYPE" == linux* ]]; then
             [[ "$(stat -c '%a' "$db" "$db-wal" "$db-shm")" == $'600\n600\n600' ]]
         fi

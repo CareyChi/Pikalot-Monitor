@@ -6,6 +6,7 @@ mod api_tokens;
 pub mod http;
 pub mod listeners;
 mod maintenance;
+mod master_update;
 mod mcp;
 mod nat;
 mod nat_proxy;
@@ -350,6 +351,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
                 .layer(axum::Extension(task_runner))
                 .layer(axum::Extension(alert_engine.changes().clone()))
                 .layer(axum::Extension(oauth))
+                .layer(axum::Extension(master_update::UpdateChannel(config.channel.clone())))
                 .layer(axum::Extension(mcp)),
         );
         listeners.open_port(port)?;
@@ -579,6 +581,7 @@ fn routes(
         node_removal::mount,
         connection_settings::mount,
         system_settings::mount,
+        master_update::mount,
         theme::mount,
         monitoring::mount,
         extensions::mount,

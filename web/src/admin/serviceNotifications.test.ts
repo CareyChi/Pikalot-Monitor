@@ -37,6 +37,7 @@ function makeService(overrides: Partial<AdminService> = {}): AdminService {
     weight: 10,
     type: 'http',
     target: 'https://status.example.com/health',
+    operator: 'other', ip_family: 'ipv4',
     interval_secs: 30,
     probe_mode: null,
     cover: 'exclude',
@@ -204,7 +205,7 @@ describe('P5 服务通知和触发字段', () => {
     expect(form.html).toContain('value="4, 5"')
     const page = await renderComponent(ServicesPage, {}, true)
     for (const key of ['notificationGroup', 'trigger', 'failureTasks', 'recoverTasks']) expect(page.html).toContain(i18n.global.t(`services.columns.${key}`))
-    expect(page.html.match(/<th(?:\s|>)/g)).toHaveLength(13)
+    expect(page.html.match(/<th(?:\s|>)/g)).toHaveLength(15)
     expect(page.html).toContain('4,5')
     expect(page.html).toContain('Example HTTPS')
   })

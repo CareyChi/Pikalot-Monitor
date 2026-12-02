@@ -407,9 +407,9 @@ mod tests {
             assert!(!migrations::check(&path, &groups).unwrap());
             let connection = open_read_only(&path).unwrap();
             for (table, expected) in [
-                ("schema_migrations_core", 5),
+                ("schema_migrations_core", 6),
                 ("schema_migrations_traffic", 2),
-                ("schema_migrations_netcard", 1),
+                ("schema_migrations_netcard", 2),
             ] {
                 let version: i64 = connection
                     .query_row(&format!("SELECT max(version) FROM {table}"), [], |row| {

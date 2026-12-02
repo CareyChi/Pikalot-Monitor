@@ -7,7 +7,7 @@ use pikalot_ext_api::{
 use pikalot_ext_netcard::{aggregate, Group, Settings, Summary};
 use rusqlite::{params, Connection, Result};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
@@ -44,10 +44,10 @@ pub(super) fn clean_orphans(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-const HISTORY: &str = "SELECT ts, service_id, latency_ms FROM probe_records
+const HISTORY: &str = "SELECT ts, service_id, latency_ms, packet_loss FROM probe_records
     WHERE node_id = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts, service_id";
 
-struct Reader<'a>(&'a Connection);
+struct Reader<'a>(&'a Connection, bool);
 
 impl MonitoringReader for Reader<'_> {
     type Error = rusqlite::Error;
@@ -69,6 +69,20 @@ impl MonitoringReader for Reader<'_> {
         rows.collect()
     }
 
+    fn operator_targets(&self, node_id: i64) -> Result<BTreeMap<String, Vec<i64>>> {
+        let mut query = self.0.prepare("SELECT s.operator, s.id FROM nodes n CROSS JOIN services s
+            WHERE n.id = ?1 AND s.ip_family = 'ipv4' AND (?2 OR s.hidden_for_guest = 0)
+              AND s.owner_id IN (SELECT id FROM users WHERE id = n.owner_id OR role = 'admin')
+              AND (s.cover = 'include') = EXISTS (SELECT 1 FROM json_each(s.server_ids) WHERE value = n.id)
+            ORDER BY s.id")?;
+        let mut rows = query.query(params![node_id, self.1])?;
+        let mut groups = BTreeMap::<String, Vec<i64>>::new();
+        while let Some(row) = rows.next()? {
+            groups.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        Ok(groups)
+    }
+
     fn history(&self, node_id: i64, from_ms: i64, to_ms: i64) -> Result<Vec<MonitoringSample>> {
         let mut query = self.0.prepare_cached(HISTORY)?;
         let rows = query.query_map(params![node_id, from_ms, to_ms], |row| {
@@ -76,6 +90,7 @@ impl MonitoringReader for Reader<'_> {
                 ts: row.get(0)?,
                 service_id: row.get(1)?,
                 latency_ms: row.get(2)?,
+                packet_loss: row.get(3)?,
             })
         })?;
         rows.collect()
@@ -90,8 +105,8 @@ struct StoredGroup {
 }
 
 fn load_settings(conn: &Connection) -> StorageResult<Settings> {
-    let (groups, window_start, window_hours, reference_service_id) = conn.query_row(
-        "SELECT groups, window_start, window_hours, reference_service_id
+    let (groups, window_start, window_hours, reference_service_id, auto_by_operator) = conn.query_row(
+        "SELECT groups, window_start, window_hours, reference_service_id, auto_by_operator
          FROM ext_netcard_settings WHERE id = 1",
         [],
         |row| {
@@ -100,6 +115,7 @@ fn load_settings(conn: &Connection) -> StorageResult<Settings> {
                 row.get(1)?,
                 row.get(2)?,
                 row.get(3)?,
+                row.get(4)?,
             ))
         },
     )?;
@@ -118,6 +134,7 @@ fn load_settings(conn: &Connection) -> StorageResult<Settings> {
         )
         .collect();
     let settings = Settings {
+        auto_by_operator,
         groups,
         window_start,
         window_hours,
@@ -157,7 +174,7 @@ fn save_settings(conn: &Connection, settings: &Settings) -> StorageResult<()> {
             return Err(SettingsError::DuplicateGroupKey(index).into());
         }
     }
-    let targets: HashSet<_> = Reader(conn)
+    let targets: HashSet<_> = Reader(conn, true)
         .targets()?
         .into_iter()
         .map(|target| target.id)
@@ -180,12 +197,13 @@ fn save_settings(conn: &Connection, settings: &Settings) -> StorageResult<()> {
     }).collect();
     conn.execute(
         "UPDATE ext_netcard_settings SET groups = ?1, window_start = ?2,
-         window_hours = ?3, reference_service_id = ?4 WHERE id = 1",
+         window_hours = ?3, reference_service_id = ?4, auto_by_operator = ?5 WHERE id = 1",
         params![
             serde_json::to_string(&groups)?,
             settings.window_start,
             settings.window_hours,
-            settings.reference_service_id
+            settings.reference_service_id,
+            settings.auto_by_operator
         ],
     )?;
     Ok(())
@@ -302,7 +320,7 @@ struct Summaries {
 }
 
 fn compute_summaries(conn: &Connection, settings: Settings, now_ms: i64) -> Result<Summaries> {
-    let reader = Reader(conn);
+    let reader = Reader(conn, true);
     let authenticated = Arc::new(aggregate(&reader, &settings, now_ms)?);
     let mut query = conn.prepare("SELECT id FROM services WHERE hidden_for_guest = 1")?;
     let hidden = query
@@ -318,10 +336,10 @@ fn compute_summaries(conn: &Connection, settings: Settings, now_ms: i64) -> Resu
     {
         public_settings.reference_service_id = None;
     }
-    let public = if public_settings == settings {
+    let public = if hidden.is_empty() || (!settings.auto_by_operator && public_settings == settings) {
         authenticated.clone()
     } else {
-        Arc::new(aggregate(&reader, &public_settings, now_ms)?)
+        Arc::new(aggregate(&Reader(conn, false), &public_settings, now_ms)?)
     };
     Ok(Summaries {
         public,
@@ -363,8 +381,12 @@ mod tests {
             "../../../core/migrations/V0002__p2_monitor.sql"
         ))
         .unwrap();
+        conn.execute_batch(include_str!(
+            "../../../core/migrations/V0006__monitor_service_classification.sql"
+        ))
+        .unwrap();
         conn.execute_batch(
-            "INSERT INTO probe_records VALUES
+            "INSERT INTO probe_records (node_id, ts, service_id, latency_ms) VALUES
             (1, 99, 1, 5), (1, 100, 1, 7), (1, 199, 2, 0), (1, 200, 1, 8), (2, 150, 1, 9)",
         )
         .unwrap();
@@ -381,7 +403,7 @@ mod tests {
             plan.contains("USING PRIMARY KEY (node_id=? AND ts>? AND ts<?)"),
             "{plan}"
         );
-        let rows = Reader(&conn).history(1, 100, 200).unwrap();
+        let rows = Reader(&conn, true).history(1, 100, 200).unwrap();
         assert_eq!(
             rows.iter()
                 .map(|row| (row.ts, row.service_id, row.latency_ms))

@@ -26,6 +26,7 @@ const SAMPLE_SERVICES: AdminService[] = [
     weight: 10,
     type: 'tcp',
     target: 'ct-gz.example.com:443',
+    operator: 'ct', ip_family: 'ipv4',
     interval_secs: 30,
     probe_mode: 'large',
     packet_size: null,
@@ -50,6 +51,7 @@ const SAMPLE_SERVICES: AdminService[] = [
     weight: 9,
     type: 'tcp',
     target: 'cu-sh.example.com:443',
+    operator: 'cu', ip_family: 'ipv4',
     interval_secs: 30,
     probe_mode: 'large',
     packet_size: null,
@@ -74,6 +76,7 @@ const SAMPLE_SERVICES: AdminService[] = [
     weight: 5,
     type: 'icmp',
     target: 'ref.example.com',
+    operator: 'other', ip_family: 'ipv4',
     interval_secs: 30,
     probe_mode: null,
     packet_size: null,
@@ -92,6 +95,7 @@ const SAMPLE_SERVICES: AdminService[] = [
 ]
 
 const FACTORY_SETTINGS: NetcardSettings = {
+  auto_by_operator: true,
   groups: [
     { key: 'ct', name: '电信', service_ids: [] },
     { key: 'cu', name: '联通', service_ids: [] },
@@ -235,6 +239,8 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(controller.form.window_hours).toBe('12')
     expect(controller.form.reference_service_id).toBe(REFERENCE_SERVICE_NONE)
 
+    expect(controller.form.auto_by_operator).toBe(true)
+    controller.form.auto_by_operator = false
     controller.form.groups[0]!.service_ids = [11]
     controller.form.groups[1]!.service_ids = [12]
     controller.moveGroup(1, -1)
@@ -245,6 +251,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     const saved = await controller.save()
     expect(saved).toBe(true)
     expect(put).toHaveBeenCalledWith('/api/v1/ext/netcard/settings', {
+      auto_by_operator: false,
       groups: [
         { key: 'cu', name: '联通', service_ids: [12] },
         { key: 'ct', name: '电信', service_ids: [11] },
@@ -381,6 +388,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     const p2 = controller.load()
 
     resolveSecondSettings({
+      auto_by_operator: true,
       groups: [],
       window_start: '09:00',
       window_hours: 12,
@@ -391,6 +399,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(controller.loading.value).toBe(false)
 
     resolveFirstSettings({
+      auto_by_operator: true,
       groups: [],
       window_start: '01:00',
       window_hours: 6,

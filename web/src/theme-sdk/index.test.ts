@@ -208,7 +208,7 @@ describe('H01 条目 1 与 2：公开导出、函数签名与类型契约', () =
       groups: NetcardGroup[]
     }>()
     expectTypeOf<HistoryService>().toEqualTypeOf<{ id: number; name: string }>()
-    expectTypeOf<HistorySeries>().toEqualTypeOf<{ serviceId: number; t: number[]; d: number[] }>()
+    expectTypeOf<HistorySeries>().toEqualTypeOf<{ serviceId: number; t: number[]; d: number[]; loss?: (number | null)[] }>()
     expectTypeOf<HistoryData>().toEqualTypeOf<{
       nodeId: number
       services: HistoryService[]

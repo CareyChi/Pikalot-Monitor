@@ -204,14 +204,14 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn records(&self) -> Vec<f64> {
+    async fn records(&self) -> Vec<(f64, f64)> {
         self.database
             .read(|connection| {
                 let mut statement =
-                    connection.prepare("SELECT latency_ms FROM probe_records ORDER BY ts")?;
+                    connection.prepare("SELECT latency_ms, packet_loss FROM probe_records ORDER BY ts")?;
                 let rows = statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<f64>>>()?;
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(f64, f64)>>>()?;
                 Ok(rows)
             })
             .await
@@ -253,11 +253,11 @@ async fn p5_monitor_scheduler_notifies_raw_failures_and_triggers_before_latency_
         error: None,
     });
     f.result(true, Some(100.0), None).await;
-    assert_eq!(f.records().await, vec![50.0]);
+    assert_eq!(f.records().await, vec![(100.0, 50.0)]);
     f.result(true, Some(200.0), None).await;
-    assert_eq!(f.records().await, vec![50.0]);
+    assert_eq!(f.records().await, vec![(100.0, 50.0)]);
     f.result(true, Some(200.0), None).await;
-    assert_eq!(f.records().await, vec![50.0, 200.0]);
+    assert_eq!(f.records().await, vec![(100.0, 50.0), (200.0, 0.0)]);
     let message = f.message().await;
     assert!(
         message.contains("[Latency]") && message.contains("200 ms") && message.contains("50 ms")

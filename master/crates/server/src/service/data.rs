@@ -636,7 +636,7 @@ mod tests {
                         (3, 1, '无数据', 'https://example.com', 0, 0, 0);",
             )?;
             tx.execute(
-                "INSERT INTO probe_records VALUES
+                "INSERT INTO probe_records (node_id, ts, service_id, latency_ms) VALUES
                     (1, ?1, 1, 1.009), (1, ?3 - 1, 1, 0), (1, ?3, 1, 12.345),
                     (1, ?2 - 1, 1, 0),
                     (1, ?1 - 1, 1, 99), (1, ?2, 1, 99), (1, ?2 + 1, 1, 99),

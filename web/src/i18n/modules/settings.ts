@@ -130,6 +130,7 @@ export default defineLocaleMessages('settings', {
       },
       fields: {
         groupName: '组名',
+        autoByOperator: '按运营商自动汇总节点的 IPv4 监测点',
         serviceIds: '监测目标',
         serviceIdsPlaceholder: '选择监测服务',
         serviceSearchPlaceholder: '搜索监测服务名称、目标或 ID',
@@ -319,6 +320,14 @@ export default defineLocaleMessages('settings', {
       toast: {
         unblockSuccess: '已解除封禁',
       },
+    },
+    update: {
+      title: '主控更新', current: '当前版本', automatic: '自动更新（每 6 小时检查）',
+      check: '检测新版本', manual: '手动更新', confirm: '确定更新主控？更新期间面板可能短暂中断。',
+      unavailable: '升级服务未安装，请先通过管理脚本升级主控。',
+      loading: '正在读取更新状态...', newVersion: '发现新版本 v{version}',
+      latest: '当前渠道无更新（最新 v{version}）', noRelease: '当前渠道暂无发布版本',
+      states: { pending: '等待升级', running: '正在升级', succeeded: '上次更新检查或升级成功', failed: '上次升级失败，请查看主控升级服务日志' },
     },
     loadFailed: '加载系统设置失败',
     retry: '重试',
@@ -526,6 +535,7 @@ export default defineLocaleMessages('settings', {
       },
       fields: {
         groupName: 'Group Name',
+        autoByOperator: 'Average IPv4 monitors by operator',
         serviceIds: 'Monitor Targets',
         serviceIdsPlaceholder: 'Select monitors',
         serviceSearchPlaceholder: 'Search by monitor name, target, or ID',
@@ -715,6 +725,14 @@ export default defineLocaleMessages('settings', {
       toast: {
         unblockSuccess: 'Unblocked successfully',
       },
+    },
+    update: {
+      title: 'Master update', current: 'Current version', automatic: 'Automatic updates (check every 6 hours)',
+      check: 'Check for updates', manual: 'Update now', confirm: 'Update the master? The panel may be briefly unavailable.',
+      unavailable: 'The update service is not installed. Upgrade the master using the management script first.',
+      loading: 'Loading update status...', newVersion: 'New version v{version} available',
+      latest: 'No update on this channel (latest v{version})', noRelease: 'No release on this channel',
+      states: { pending: 'Update pending', running: 'Updating', succeeded: 'Last update check or upgrade succeeded', failed: 'Last update failed; see the master update service log' },
     },
     loadFailed: 'Failed to load system settings',
     retry: 'Retry',

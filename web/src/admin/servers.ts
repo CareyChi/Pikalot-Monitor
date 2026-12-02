@@ -517,14 +517,32 @@ export async function copyTextToClipboard(
       return false
     }
   }
-  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-    return false
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      return false
+    }
   }
+  // HTTP 页面不提供 Clipboard API，使用当前页面内的临时选区复制。
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false
+  const previous = document.activeElement
+  const field = document.createElement('textarea')
+  field.value = text
+  field.readOnly = true
+  field.style.position = 'fixed'
+  field.style.opacity = '0'
+  document.body.append(field)
   try {
-    await navigator.clipboard.writeText(text)
-    return true
+    field.focus()
+    field.select()
+    return document.execCommand('copy')
   } catch {
     return false
+  } finally {
+    field.remove()
+    if (previous instanceof HTMLElement) previous.focus()
   }
 }
 

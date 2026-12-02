@@ -89,6 +89,8 @@ pub struct ServiceConfig {
     #[serde(rename = "type")]
     pub kind: String,
     pub target: String,
+    pub operator: String,
+    pub ip_family: String,
     pub interval_secs: i64,
     pub probe_mode: Option<ProbeMode>,
     pub packet_size: Option<i64>,
@@ -112,6 +114,8 @@ impl Default for ServiceConfig {
             weight: 0,
             kind: "http".into(),
             target: String::new(),
+            operator: "other".into(),
+            ip_family: "ipv4".into(),
             interval_secs: 30,
             probe_mode: None,
             packet_size: None,
@@ -225,6 +229,8 @@ impl ServiceConfig {
                 matches!(self.kind.as_str(), "http" | "icmp" | "tcp"),
             ),
             ("target", valid_target(&self.kind, &self.target)),
+            ("operator", matches!(self.operator.as_str(), "ct" | "cu" | "cm" | "other")),
+            ("ip_family", matches!(self.ip_family.as_str(), "ipv4" | "ipv6")),
             ("interval_secs", self.interval_secs >= 1),
             (
                 "probe_mode",
@@ -283,7 +289,7 @@ const SELECT_SERVICES: &str = "SELECT s.id, s.owner_id, s.created_at, s.updated_
     s.name, s.weight, s.type, s.target, s.interval_secs, s.probe_mode, s.packet_size,
     s.cover, s.server_ids, s.hidden_for_guest, s.notification_group_id, s.notify_failure,
     s.max_latency_ms, s.min_latency_ms, s.notify_latency, s.enable_trigger_tasks,
-    s.failure_task_ids, s.recover_task_ids, c.not_after, c.issuer, c.sha256
+    s.failure_task_ids, s.recover_task_ids, c.not_after, c.issuer, c.sha256, s.operator, s.ip_family
     FROM services s LEFT JOIN service_certificates c ON c.service_id = s.id";
 
 fn read_service(row: &Row<'_>) -> Result<MonitoringService> {
@@ -314,6 +320,8 @@ fn read_service(row: &Row<'_>) -> Result<MonitoringService> {
             weight: row.get(5)?,
             kind,
             target,
+            operator: row.get(25)?,
+            ip_family: row.get(26)?,
             interval_secs: row.get(8)?,
             probe_mode: probe_mode
                 .map(|mode| serde_json::from_value(serde_json::Value::String(mode)))
@@ -486,6 +494,7 @@ pub async fn save_with_completion(
         let values = named_params! {
             ":id": id, ":owner": owner_id, ":name": config.name, ":weight": config.weight,
             ":type": config.kind, ":target": config.target, ":interval": config.interval_secs,
+            ":operator": config.operator, ":ip_family": config.ip_family,
             ":mode": config.probe_mode.map(ProbeMode::as_str), ":size": config.packet_size,
             ":cover": config.cover, ":nodes": serde_json::to_string(&config.server_ids)?,
             ":hidden": config.hidden_for_guest, ":group": config.notification_group_id,
@@ -497,7 +506,7 @@ pub async fn save_with_completion(
         let id = if let Some(id) = id {
             tx.execute(
                 "UPDATE services SET owner_id = :owner, name = :name, weight = :weight,
-                    type = :type, target = :target, interval_secs = :interval, probe_mode = :mode,
+                    type = :type, target = :target, operator = :operator, ip_family = :ip_family, interval_secs = :interval, probe_mode = :mode,
                     packet_size = :size, cover = :cover, server_ids = :nodes,
                     hidden_for_guest = :hidden, notification_group_id = :group,
                     notify_failure = :failure, max_latency_ms = :max, min_latency_ms = :min,
@@ -515,10 +524,10 @@ pub async fn save_with_completion(
                 "INSERT INTO services (id, owner_id, name, weight, type, target, interval_secs,
                     probe_mode, packet_size, cover, server_ids, hidden_for_guest, notification_group_id,
                     notify_failure, max_latency_ms, min_latency_ms, notify_latency, enable_trigger_tasks,
-                    failure_task_ids, recover_task_ids, created_at, updated_at)
+                    failure_task_ids, recover_task_ids, created_at, updated_at, operator, ip_family)
                  VALUES (:id, :owner, :name, :weight, :type, :target, :interval, :mode,
                     :size, :cover, :nodes, :hidden, :group, :failure, :max, :min, :latency,
-                    :trigger, :failure_tasks, :recover_tasks, :now, :now)",
+                    :trigger, :failure_tasks, :recover_tasks, :now, :now, :operator, :ip_family)",
                 values,
             )?;
             tx.last_insert_rowid()
@@ -629,6 +638,7 @@ pub struct ProbeWrite {
     pub target: String,
     pub received_at: i64,
     pub latency_ms: Option<f64>,
+    pub packet_loss: Option<f64>,
     pub certificate: Option<Certificate>,
 }
 
@@ -654,9 +664,9 @@ pub async fn write_probe_result(
             }
             if let Some(latency) = result.latency_ms {
                 tx.execute(
-                    "INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![result.node_id, result.received_at, result.service_id, latency],
+                    "INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![result.node_id, result.received_at, result.service_id, latency, result.packet_loss],
                 )?;
             }
             if let Some(cert) = result.certificate {

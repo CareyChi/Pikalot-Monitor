@@ -34,15 +34,20 @@ pub(super) fn mount(router: Router) -> Router {
 
 #[derive(Deserialize, Serialize)]
 struct SettingsBody {
+    #[serde(default = "default_auto_by_operator")]
+    auto_by_operator: bool,
     groups: Vec<StoredGroup>,
     window_start: String,
     window_hours: serde_json::Number,
     reference_service_id: Option<i64>,
 }
 
+fn default_auto_by_operator() -> bool { true }
+
 impl From<Settings> for SettingsBody {
     fn from(settings: Settings) -> Self {
         Self {
+            auto_by_operator: settings.auto_by_operator,
             groups: settings
                 .groups
                 .into_iter()
@@ -99,6 +104,7 @@ async fn write_settings(
         .filter(|hours| (1..=24).contains(hours))
         .ok_or_else(|| validation(SettingsError::InvalidWindowHours))? as u8;
     let settings = Settings {
+        auto_by_operator: body.auto_by_operator,
         groups: body
             .groups
             .into_iter()

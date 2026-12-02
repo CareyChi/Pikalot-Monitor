@@ -153,7 +153,7 @@
 | 方法与路径 | `GET /data/v1/node/<id>/net-1d.json` |
 | 权限 | 游客；节点须游客可见 |
 | 请求 | 路径 `id` |
-| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，0 表示无回应）。不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点）；不含丢包字段 |
+| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，0 表示无回应；可选 `loss` 丢包百分比数组，与时间数组等长，未知为 `null`）。不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点） |
 | 错误 | 404：节点不存在或对游客隐藏，两种情况响应完全相同 |
 | 幂等与副作用 | 幂等；按需生成并缓存 60 秒，同一节点的并发请求合并生成。`Cache-Control: public, max-age=60` |
 | 任务来源 | D02、D04、F10 |
@@ -690,6 +690,8 @@
 本节各资源仅管理员可访问。列表返回对象数组；新增返回 201 与对象；修改以完整对象整体替换，返回对象；删除用 `batch-delete`（§1.6）返回 204。对象均含只读字段 `id`、`owner_id`、`created_at`、`updated_at`；`owner_id` 保留历史数据库关联，不作为权限边界。 API 令牌还须满足 §7.1 的 scope 与节点覆盖要求。
 
 ### 6.1 监测服务
+
+分类字段：`operator`（`ct` 电信、`cu` 联通、`cm` 移动、`other` 其他，默认 `other`）；`ip_family`（`ipv4` 默认、`ipv6`）。用于卡片自动分组，旧服务迁移时采用默认值。
 
 对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（整数 ≥ 1，默认 30）；`probe_mode`（`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖管理员可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
 
@@ -1261,7 +1263,7 @@ P5设置校验：reserved_hosts 为ASCII DNS主机名数组（可用localhost）
 | --- | --- |
 | 方法与路径 | `GET /api/v1/ext/netcard/settings`；`PUT` 同路径 |
 | 权限 | 管理员 |
-| 请求 | `groups`（有序，每组 `key`、`name`、`service_ids`）；`window_start`（`HH:MM`，默认 `14:00`）；`window_hours`（整数 1–24，默认 12）；`reference_service_id`（可 `null`）。出厂分组键 `ct`、`cu`、`cm`（电信、联通、移动），目标为空 |
+| 请求 | `auto_by_operator`（布尔，默认 true，按节点覆盖范围自动匹配 IPv4 运营商分类）；`groups`（有序，每组 `key`、`name`、`service_ids`，关闭自动匹配时使用目标列表）；`window_start`（`HH:MM`，默认 `14:00`）；`window_hours`（整数 1–24，默认 12）；`reference_service_id`（可 `null`）。出厂分组键 `ct`、`cu`、`cm`（电信、联通、移动） |
 | 响应 | 设置对象 |
 | 错误 | 422：分组键重复、引用不存在的监测服务、时间或时长非法 |
 | 幂等与副作用 | 幂等；保存后立即重新计算一次 |
