@@ -105,20 +105,21 @@ struct StoredGroup {
 }
 
 fn load_settings(conn: &Connection) -> StorageResult<Settings> {
-    let (groups, window_start, window_hours, reference_service_id, auto_by_operator) = conn.query_row(
-        "SELECT groups, window_start, window_hours, reference_service_id, auto_by_operator
+    let (groups, window_start, window_hours, reference_service_id, auto_by_operator) = conn
+        .query_row(
+            "SELECT groups, window_start, window_hours, reference_service_id, auto_by_operator
          FROM ext_netcard_settings WHERE id = 1",
-        [],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        },
-    )?;
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
     let groups = serde_json::from_str::<Vec<StoredGroup>>(&groups)?
         .into_iter()
         .map(
@@ -336,7 +337,8 @@ fn compute_summaries(conn: &Connection, settings: Settings, now_ms: i64) -> Resu
     {
         public_settings.reference_service_id = None;
     }
-    let public = if hidden.is_empty() || (!settings.auto_by_operator && public_settings == settings) {
+    let public = if hidden.is_empty() || (!settings.auto_by_operator && public_settings == settings)
+    {
         authenticated.clone()
     } else {
         Arc::new(aggregate(&Reader(conn, false), &public_settings, now_ms)?)

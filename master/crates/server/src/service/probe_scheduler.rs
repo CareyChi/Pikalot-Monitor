@@ -466,7 +466,8 @@ impl Scheduler {
             None => 0.0,
         };
         if result.success {
-            history.average += (latency - history.average) / (history.count - history.failures) as f64;
+            history.average +=
+                (latency - history.average) / (history.count - history.failures) as f64;
         }
         let packet_loss = (history.count == self.avg_ping_count)
             .then(|| 100.0 * history.failures as f64 / history.count as f64);

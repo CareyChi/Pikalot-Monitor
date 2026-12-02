@@ -351,7 +351,9 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
                 .layer(axum::Extension(task_runner))
                 .layer(axum::Extension(alert_engine.changes().clone()))
                 .layer(axum::Extension(oauth))
-                .layer(axum::Extension(master_update::UpdateChannel(config.channel.clone())))
+                .layer(axum::Extension(master_update::UpdateChannel(
+                    config.channel.clone(),
+                )))
                 .layer(axum::Extension(mcp)),
         );
         listeners.open_port(port)?;

@@ -2157,10 +2157,12 @@ backup_upgrade_databases() {
     fi
 
     run_as_master_user install -d -m 0700 -- "$destination" || return 1
-    run_as_master_user bash -c 'umask 077; printf "previous_version=%s\ntarget_version=%s\n" "$2" "$3" > "$1"' -- "$destination/versions" "$previous" "$target" || return 1
+    (umask 077; printf 'previous_version=%s\ntarget_version=%s\n' "$previous" "$target" |
+        run_as_master_user tee "$destination/versions" >/dev/null) || return 1
     for database in "$@"; do
         index=$((index + 1))
-        run_as_master_user bash -c 'printf "database_%s=%s\n" "$2" "$3" >> "$1"' -- "$destination/versions" "$index" "$database" || return 1
+        printf 'database_%s=%s\n' "$index" "$database" |
+            run_as_master_user tee -a "$destination/versions" >/dev/null || return 1
         run_as_master_user install -d -m 0700 -- "$destination/$index" || return 1
         for suffix in "" -wal -shm; do
             file="${database}${suffix}"
@@ -2341,9 +2343,10 @@ cmd_upgrade() {
             local manager_work
             manager_work="$(mktemp -d)" || die "$EXIT_FAIL" "创建升级服务目录失败"
             TMP_DIRS+=("$manager_work")
-            prepare_master_update_manager "$current_version" "$manager_work" &&
-                install_master_update_service "$manager_work/pikalot.sh" ||
+            if ! prepare_master_update_manager "$current_version" "$manager_work" ||
+                ! install_master_update_service "$manager_work/pikalot.sh"; then
                 die "$EXIT_FAIL" "安装主控升级服务失败"
+            fi
         fi
         printf '%s 已是最新版本（当前 v%s）。\n' "$component" "$current_version"
         return "$EXIT_OK"

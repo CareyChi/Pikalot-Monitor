@@ -891,7 +891,11 @@ impl SnapshotStore {
                             service_id: item.service_id,
                             t: item.timestamps,
                             d: item.delays,
-                            loss: item.losses.iter().any(Option::is_some).then_some(item.losses),
+                            loss: item
+                                .losses
+                                .iter()
+                                .any(Option::is_some)
+                                .then_some(item.losses),
                         });
                     }
                     let bytes = serde_json::to_vec(&payload).map_err(|error| {
@@ -989,7 +993,11 @@ impl SnapshotStore {
                             service_id: item.service_id,
                             t: item.timestamps,
                             d: item.delays,
-                            loss: item.losses.iter().any(Option::is_some).then_some(item.losses),
+                            loss: item
+                                .losses
+                                .iter()
+                                .any(Option::is_some)
+                                .then_some(item.losses),
                         });
                     }
                     Ok(Arc::new(payload))

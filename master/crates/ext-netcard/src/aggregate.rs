@@ -109,22 +109,32 @@ pub fn aggregate<R: MonitoringReader>(
         } else {
             BTreeMap::new()
         };
-        let group_ids: Vec<&[i64]> = settings.groups.iter().map(|group| {
-            if settings.auto_by_operator {
-                automatic.get(&group.key).map(Vec::as_slice).unwrap_or(&[])
-            } else {
-                group.service_ids.as_slice()
-            }
-        }).collect();
+        let group_ids: Vec<&[i64]> = settings
+            .groups
+            .iter()
+            .map(|group| {
+                if settings.auto_by_operator {
+                    automatic.get(&group.key).map(Vec::as_slice).unwrap_or(&[])
+                } else {
+                    group.service_ids.as_slice()
+                }
+            })
+            .collect();
         let selected: HashSet<i64> = if settings.auto_by_operator {
-            group_ids.iter().flat_map(|ids| ids.iter().copied()).collect()
+            group_ids
+                .iter()
+                .flat_map(|ids| ids.iter().copied())
+                .collect()
         } else {
             manual_selected.clone()
         };
         let mut series = HashMap::<i64, Vec<MonitoringSample>>::new();
         if !selected.is_empty() || settings.reference_service_id.is_some() {
             for point in reader.history(node.id, now_ms - DAY_MS, now_ms + 1)? {
-                if targets.contains(&point.service_id) && (selected.contains(&point.service_id) || Some(point.service_id) == settings.reference_service_id) {
+                if targets.contains(&point.service_id)
+                    && (selected.contains(&point.service_id)
+                        || Some(point.service_id) == settings.reference_service_id)
+                {
                     series.entry(point.service_id).or_default().push(point);
                 }
             }
@@ -329,7 +339,10 @@ mod tests {
                 .collect())
         }
 
-        fn operator_targets(&self, _node_id: i64) -> Result<BTreeMap<String, Vec<i64>>, Self::Error> {
+        fn operator_targets(
+            &self,
+            _node_id: i64,
+        ) -> Result<BTreeMap<String, Vec<i64>>, Self::Error> {
             Ok(BTreeMap::from([("ct".into(), vec![1, 2])]))
         }
 

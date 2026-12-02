@@ -207,8 +207,8 @@ impl Fixture {
     async fn records(&self) -> Vec<(f64, f64)> {
         self.database
             .read(|connection| {
-                let mut statement =
-                    connection.prepare("SELECT latency_ms, packet_loss FROM probe_records ORDER BY ts")?;
+                let mut statement = connection
+                    .prepare("SELECT latency_ms, packet_loss FROM probe_records ORDER BY ts")?;
                 let rows = statement
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<rusqlite::Result<Vec<(f64, f64)>>>()?;

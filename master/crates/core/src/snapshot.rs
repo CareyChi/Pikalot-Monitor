@@ -282,7 +282,8 @@ pub async fn auth_node_exists(database: &Database, node_id: i64) -> Result<bool>
 }
 
 // 固定连接顺序，先按节点与时间读取主键范围，再查当前服务。
-const PROBE_HISTORY: &str = "SELECT p.service_id, p.ts, p.latency_ms, s.name, s.weight, p.packet_loss
+const PROBE_HISTORY: &str =
+    "SELECT p.service_id, p.ts, p.latency_ms, s.name, s.weight, p.packet_loss
     FROM probe_records p CROSS JOIN services s ON s.id = p.service_id
     WHERE p.node_id = ?1 AND p.ts >= ?2 AND p.ts < ?3
       AND (?4 OR s.hidden_for_guest = 0)

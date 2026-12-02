@@ -3,7 +3,10 @@ pub trait MonitoringReader {
 
     fn nodes(&self) -> Result<Vec<Node>, Self::Error>;
     fn targets(&self) -> Result<Vec<MonitoringTarget>, Self::Error>;
-    fn operator_targets(&self, node_id: i64) -> Result<std::collections::BTreeMap<String, Vec<i64>>, Self::Error>;
+    fn operator_targets(
+        &self,
+        node_id: i64,
+    ) -> Result<std::collections::BTreeMap<String, Vec<i64>>, Self::Error>;
 
     /// 按节点查询 UTC 毫秒时间窗 [from_ms, to_ms)。
     fn history(

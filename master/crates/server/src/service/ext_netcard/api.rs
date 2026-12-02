@@ -42,7 +42,9 @@ struct SettingsBody {
     reference_service_id: Option<i64>,
 }
 
-fn default_auto_by_operator() -> bool { true }
+fn default_auto_by_operator() -> bool {
+    true
+}
 
 impl From<Settings> for SettingsBody {
     fn from(settings: Settings) -> Self {

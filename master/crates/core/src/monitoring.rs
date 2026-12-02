@@ -229,8 +229,14 @@ impl ServiceConfig {
                 matches!(self.kind.as_str(), "http" | "icmp" | "tcp"),
             ),
             ("target", valid_target(&self.kind, &self.target)),
-            ("operator", matches!(self.operator.as_str(), "ct" | "cu" | "cm" | "other")),
-            ("ip_family", matches!(self.ip_family.as_str(), "ipv4" | "ipv6")),
+            (
+                "operator",
+                matches!(self.operator.as_str(), "ct" | "cu" | "cm" | "other"),
+            ),
+            (
+                "ip_family",
+                matches!(self.ip_family.as_str(), "ipv4" | "ipv6"),
+            ),
             ("interval_secs", self.interval_secs >= 1),
             (
                 "probe_mode",
