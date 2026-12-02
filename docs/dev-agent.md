@@ -59,7 +59,7 @@ agent/
 | N19 | 节点端骨架 | `agent/Cargo.toml`（二进制包，版本 `0.1.0`，`[[bin]] name = "pikalot-agent"`，与 ci.yml 的产物名一致）、`agent/Cargo.lock`（`--locked` 必需）与最小入口代码，不含业务功能；依赖 N18 骨架中的协议包（同批内排在 N18 之后）。与 M25、N18、F13、S08 同批提交；节点端的齐备判定还需 `script/pikalot.ps1`、`script/pikalot.sh` 与 `agent/protocol/VERSION`（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业（fmt、clippy、test）与 `check-windows` 作业（clippy、test）通过；`cargo metadata` 中二进制包版本为 `X.Y.Z`，二进制目标名为 `pikalot-agent` | P1 | 进行中 |
 | N20 | 协议消息定义 | `agent/protocol/` 中的协议定义：[api.md](api.md) §10 的全部消息、字段编号与枚举（§10.2–§10.5），主控经路径依赖引用本包（[dev-master.md](dev-master.md) §7）。依赖 N18 骨架。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；协议消息与字段编号与 api.md §10.2、§10.3 的表逐项一致（读取子智能体比对） | P1 | 进行中 |
 
-P5 本地验收记录见 [P5 审查总表](review/p5-summary.md)。N10 命令执行、N15 穿透的 Windows 定向验证与回环联调已通过；Linux 原生命令、进程组及其他跨平台行为未验证。
+P5 本地验收：N10 命令执行、N15 穿透的 Windows 定向验证与回环联调已通过；Linux 原生命令、进程组及其他跨平台行为未验证。
 
 N06 的 P5 证书校验标志已实现并通过 Windows 定向验证，N06 原总体状态保留。N12 的 MCP 单项删除增量已实现、独立代码审查通过；普通文件、空目录、错误后继续会话及 Junction 目标保留已有通过证据，但文件、目录和悬空符号链接用例因 Windows 创建权限错误 1314 未验证，T19 保持待验证。N12 原总体状态保留。
 

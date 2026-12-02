@@ -59,7 +59,7 @@
 
 ### 3.1 骨架、第一批与依赖
 
-开工分三步，同一步内互不依赖的任务可并行，每轮不超过 6 个且不改同一文件（[workflow.md](workflow.md) 第 2、3 步）。
+开工分三步，同一步内互不依赖的任务可并行。
 
 1. **骨架**：M25（主控）、F13（网页）、S08（管理脚本），以及 N18 的 `agent/protocol/VERSION` 与协议 crate 骨架；N19（节点端）排在 N18 骨架之后，依赖协议包。五组文件须在同一次提交中加入。`.github/workflows/ci.yml` 的齐备判定如下：
    - 主控齐备：`master/Cargo.toml`、`web/package.json`、`script/pikalot.sh`、`agent/protocol/VERSION` 全部存在；专属文件为前两者。
@@ -98,7 +98,7 @@
 | M24 | 节点删除与远程卸载 | 实现见 §9.1，接口见 [api.md](api.md) API25。验收：不勾选卸载时只删除节点数据；在线节点回报 `accepted` 后才删除，超时或失败时保留节点并给出原因；离线节点按所选方式处理；待卸载节点上线后收到 `Uninstall` 且不重新登记；禁用远程卸载的节点不下发指令、保留节点，版本与数据不变；请求标识相符的迟到结果按同一规则处理；卸载进行中的节点对任何删除返回 `CONFLICT`；待卸载下发在删除互斥的串行段内确认节点仍为待卸载；待卸载节点按禁用状态与所属用户密钥处理；主控重启后待卸载状态保持；删除节点数据时同一事务内引用该节点的内网穿透规则置为停用（`nat_rules.enabled = 0`，M15 完成后补验）；API30 对待卸载或卸载进行中的节点返回 `CONFLICT`（判定见 M23） | P1 | 进行中 |
 | M25 | 主控骨架 | `master/Cargo.toml`（工作区，二进制包版本 `0.1.0`；二进制包为 `server` crate，`[[bin]] name = "pikalot-master"`，与 ci.yml 的产物名一致）、`master/Cargo.lock`（`--locked` 必需）、`master/crates/{core,ext-api,ext-traffic,ext-netcard,server}/` 各含 `Cargo.toml` 与最小源码，依赖关系按 §7（`core` 不依赖任何 `ext-*`，`ext-*` 只依赖 `ext-api`）；配置文件加载（§12.3 的键，解析与校验）与 §7.1 全部子命令的参数解析骨架；`serve --config <文件>` 的入口与配置加载在本任务，启动时迁移见 M03，监听见 M22；`init`、`migrate`、`migrate --check` 的动作见 M03；`set-connection` 的动作见 M22；`--version` 在本任务实现，四行输出的取值来源为：主控版本取 `server` 包版本（`master/Cargo.toml` 工作区）、内嵌网页版本取 `web/package.json` 的 `version`、协议版本取 `agent/protocol/VERSION`、配套节点端版本取 `master/agent-release`（发版流水线写入，本地构建无该文件时该行输出 `-`，[api.md](api.md) §11.1），均在构建时读取；不含业务功能。与 N18、N19、F13、S08 同批提交（§3.1）。验收：在 `master/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；`cargo metadata` 中二进制包版本为 `X.Y.Z`，二进制目标名为 `pikalot-master`；ci.yml 的依赖图检查通过；`pikalot-master --version` 输出四行，取值与上述来源一致（协议版本依赖 N18 骨架，同批提交）；`pikalot-master serve --config <无效文件>` 以非 0 退出 | P1 | 进行中 |
 
-P5 本地验收记录见 [P5 审查总表](review/p5-summary.md)。跨批任务的原总体状态保留，本批部分按下表记录。
+P5 跨批任务的原总体状态保留，本批部分按下表记录。
 
 | 范围 | P5 验收结果 |
 | --- | --- |

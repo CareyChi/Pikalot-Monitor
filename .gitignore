@@ -1,12 +1,14 @@
-# 仅本机使用，含现网信息，不入库
+# 本机开发规则、过程记录与工具状态
+/AGENTS.md
 /AGENTS.local.md
+/CLAUDE.md
 /reference/
-
-# 子智能体与外部 CLI 运行目录
-/.claude/codex-runs/
-/.claude/agent-runs/
-/.claude/worktrees/
-/.claude/settings.local.json
+/.claude/
+/.local/
+/docs/workflow.md
+/docs/quota.md
+/docs/trae.md
+/docs/review/
 
 # 构建输出与依赖
 target/
@@ -20,11 +22,20 @@ dist-theme/
 *.db-wal
 *.db-shm
 *.env
+.env.*
+!.env.example
 *.pem
 *.key
+*.pfx
+*.p12
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
 *.log
 
-# 本机过程文件与工具目录（不入库）
-/.claude/p[0-9]*-*
+# 本机界面工具目录（不入库）
 /.trae/
 /.screenshots/

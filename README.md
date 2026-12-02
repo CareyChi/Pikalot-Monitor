@@ -12,9 +12,7 @@
 
 开发文档：[开发批次](docs/milestones.md) · [主控](docs/dev-master.md) · [节点端](docs/dev-agent.md) · [网页](docs/dev-web.md) · [后端 API 开发与上线](docs/api.md)
 
-文档入口：[架构](docs/architecture.md) · [数据分发](docs/data-delivery.md) · [扩展功能](docs/extensions.md) · [主题](docs/themes.md) · [界面](docs/ui.md) · [脚本](docs/scripts.md) · [工作流](docs/workflow.md) · [额度与替补](docs/quota.md)
-
-协作规则见 [AGENTS.md](AGENTS.md)。
+文档入口：[架构](docs/architecture.md) · [数据分发](docs/data-delivery.md) · [扩展功能](docs/extensions.md) · [主题](docs/themes.md) · [界面](docs/ui.md) · [脚本](docs/scripts.md)
 
 ## 许可证
 
