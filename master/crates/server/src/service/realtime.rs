@@ -381,9 +381,6 @@ mod tests {
         for path in ["/api/v1/meta", "/api/v1/live"] {
             let response = get_auth(&env.app, path, Some(env.legacy_token)).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
-            pikalot_core::waf::clear_token(&env.db, "192.0.2.1")
-                .await
-                .unwrap();
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
                 "private, no-store"
@@ -611,9 +608,6 @@ mod tests {
                 serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap())
                     .unwrap();
             assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
-            pikalot_core::waf::clear_token(&env.db, "192.0.2.1")
-                .await
-                .unwrap();
         }
         let missing = get_auth(&env.app, "/api/v1/nodes/99/net", Some(&env.admin.token)).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);

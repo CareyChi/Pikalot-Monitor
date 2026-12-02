@@ -16,19 +16,20 @@ use pikalot_core::{
         SessionUser,
     },
     storage::Database,
-    waf::{self, Failure},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    future::Future,
     net::IpAddr,
     sync::{Arc, Mutex},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, TryAcquireError};
 use tokio_util::task::TaskTracker;
 
 pub const SESSION_COOKIE_NAME: &str = "pikalot_session";
 const CSRF_HEADER_NAME: &str = "x-csrf-token";
 const LOGIN_VERIFICATION_LIMIT: usize = 2;
+const TOKEN_VERIFICATION_LIMIT: usize = 64;
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -38,8 +39,9 @@ pub struct AuthContext {
     clock: Clock,
     login_locks: Arc<rate_limit::LoginLocks>,
     login_verifications: Arc<Semaphore>,
-    login_tasks: TaskTracker,
-    login_admission: Arc<Mutex<()>>,
+    token_verifications: Arc<Semaphore>,
+    auth_tasks: TaskTracker,
+    auth_admission: Arc<Mutex<()>>,
     relays: Relays,
     #[cfg(test)]
     verification_counts: Arc<tests::VerificationCounts>,
@@ -56,8 +58,9 @@ impl AuthContext {
             clock,
             login_locks: Arc::default(),
             login_verifications: Arc::new(Semaphore::new(LOGIN_VERIFICATION_LIMIT)),
-            login_tasks: TaskTracker::new(),
-            login_admission: Arc::default(),
+            token_verifications: Arc::new(Semaphore::new(TOKEN_VERIFICATION_LIMIT)),
+            auth_tasks: TaskTracker::new(),
+            auth_admission: Arc::default(),
             relays: Relays::default(),
             #[cfg(test)]
             verification_counts: Arc::default(),
@@ -69,14 +72,15 @@ impl AuthContext {
         self
     }
 
-    pub(super) fn login_tasks(&self) -> TaskTracker {
-        self.login_tasks.clone()
+    pub(super) fn auth_tasks(&self) -> TaskTracker {
+        self.auth_tasks.clone()
     }
 
-    pub(super) fn stop_login_admission(&self) {
-        let _admission = self.login_admission.lock().unwrap();
+    pub(super) fn stop_auth_admission(&self) {
+        let _admission = self.auth_admission.lock().unwrap();
         self.login_verifications.close();
-        self.login_tasks.close();
+        self.token_verifications.close();
+        self.auth_tasks.close();
     }
 
     pub(super) fn relays(&self) -> &Relays {
@@ -85,6 +89,48 @@ impl AuthContext {
 
     pub fn database(&self) -> &Database {
         &self.database
+    }
+
+    pub(super) async fn verify_token<T: Send + 'static>(
+        &self,
+        verify: impl Future<Output = pikalot_core::storage::Result<T>> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let task = {
+            let _admission = self.auth_admission.lock().unwrap();
+            let permit = self
+                .token_verifications
+                .clone()
+                .try_acquire_owned()
+                .map_err(|error| match error {
+                    TryAcquireError::Closed => login_stopping(),
+                    TryAcquireError::NoPermits => rate_limit::limited(),
+                })?;
+            let token = self.auth_tasks.token();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _token = token;
+                verify.await
+            })
+        };
+        task.await
+            .map_err(|error| {
+                tracing::error!(%error, "令牌校验任务异常结束");
+                ApiError::new(ErrorCode::Internal, "主控内部错误")
+            })?
+            .map_err(rate_limit::database_error)
+    }
+
+    pub(super) async fn lookup_session(
+        &self,
+        token: String,
+        ip: IpAddr,
+    ) -> Result<SessionLookup, ApiError> {
+        let db = self.database.clone();
+        let now = self.now_ms();
+        self.verify_token(async move {
+            account::authenticate_session(&db, &token, &ip.to_string(), now).await
+        })
+        .await
     }
 
     pub fn now_ms(&self) -> i64 {
@@ -131,26 +177,12 @@ impl<S: Send + Sync> FromRequestParts<S> for OptionalAuth {
         let Some(token) = extract_session_cookie(&parts.headers) else {
             return Ok(Self(None));
         };
-        let ip = client_ip.0.to_string();
-        match account::authenticate_session(context.database(), token, &ip, context.now_ms()).await
+        match context
+            .lookup_session(token.to_owned(), client_ip.0)
+            .await?
         {
-            Ok(SessionLookup::Valid(session)) => {
-                waf::clear_token(context.database(), &ip)
-                    .await
-                    .map_err(rate_limit::database_error)?;
-                Ok(Self(Some(AuthUser { session })))
-            }
-            Ok(SessionLookup::InvalidOrExpired) => {
-                waf::record_failure(context.database(), &ip, Failure::Token, context.now_ms())
-                    .await
-                    .map_err(rate_limit::database_error)?;
-                Ok(Self(None))
-            }
-            Ok(SessionLookup::IpMismatch) => Ok(Self(None)),
-            Err(error) => {
-                tracing::error!(%error, "查询会话失败");
-                Err(ApiError::new(ErrorCode::Internal, "主控内部错误"))
-            }
+            SessionLookup::Valid(session) => Ok(Self(Some(AuthUser { session }))),
+            SessionLookup::InvalidOrExpired | SessionLookup::IpMismatch => Ok(Self(None)),
         }
     }
 }
@@ -161,10 +193,19 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         api_auth::reject_bearer(parts).await?;
         let OptionalAuth(Some(auth)) = OptionalAuth::from_request_parts(parts, state).await? else {
-            return Err(ApiError::new(
-                ErrorCode::Unauthenticated,
-                "未登录或会话已过期",
-            ));
+            let mut error = ApiError::new(ErrorCode::Unauthenticated, "未登录或会话已过期");
+            if matches!(
+                parts.uri.path(),
+                "/api/v1/session" | "/api/v1/session/refresh"
+            ) && extract_session_cookie(&parts.headers).is_some()
+            {
+                let secure = parts
+                    .extensions
+                    .get::<IsHttps>()
+                    .is_some_and(|https| https.0);
+                error.set_cookie = Some(clear_session_cookie(secure));
+            }
+            return Err(error);
         };
         if requires_csrf(&parts.method) {
             let provided = parts
@@ -305,27 +346,34 @@ async fn login(
     Extension(is_https): Extension<IsHttps>,
     ApiJson(payload): ApiJson<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    let lock = context.login_locks.lock(client_ip.0).await;
     rate_limit::check(&context, client_ip).await?;
-    #[cfg(test)]
-    context
-        .verification_counts
-        .queued
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let lock = context
+        .login_locks
+        .try_lock(client_ip.0)
+        .ok_or_else(rate_limit::limited)?;
+    if context
+        .database()
+        .waf()
+        .login_limited(client_ip.0, context.now_ms())
+    {
+        return Err(rate_limit::limited());
+    }
     let permit = Arc::new(
         context
             .login_verifications
             .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| login_stopping())?,
+            .try_acquire_owned()
+            .map_err(|error| match error {
+                TryAcquireError::Closed => login_stopping(),
+                TryAcquireError::NoPermits => rate_limit::limited(),
+            })?,
     );
     let task = {
-        let _admission = context.login_admission.lock().unwrap();
-        if context.login_tasks.is_closed() {
+        let _admission = context.auth_admission.lock().unwrap();
+        if context.auth_tasks.is_closed() {
             return Err(login_stopping());
         }
-        let token = context.login_tasks.token();
+        let token = context.auth_tasks.token();
         let verification_permit = permit.clone();
         #[cfg(test)]
         let counts = context.verification_counts.clone();
@@ -371,9 +419,6 @@ async fn complete_login<G>(
     .await
     {
         Ok(created) => {
-            waf::clear_login(context.database(), &ip, created.session.user.id)
-                .await
-                .map_err(rate_limit::database_error)?;
             let mut response = session_response(&created.session);
             response.headers_mut().insert(
                 header::SET_COOKIE,
@@ -381,15 +426,11 @@ async fn complete_login<G>(
             );
             Ok(response)
         }
-        Err(LoginError::Failed { user_id }) => {
-            waf::record_failure(
-                context.database(),
-                &ip,
-                Failure::Login(user_id),
-                context.now_ms(),
-            )
-            .await
-            .map_err(rate_limit::database_error)?;
+        Err(LoginError::Failed { .. }) => {
+            context
+                .database()
+                .waf()
+                .record_login_failure(client_ip, context.now_ms());
             Err(ApiError::new(ErrorCode::LoginFailed, "用户名或密码错误"))
         }
         Err(LoginError::Internal(error)) => {
@@ -407,6 +448,7 @@ async fn current_session(auth: AuthUser) -> Response {
 /// API11 会话续期：`POST /api/v1/session/refresh`
 async fn refresh_session(
     Extension(context): Extension<AuthContext>,
+    Extension(is_https): Extension<IsHttps>,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
     match account::refresh_session(
@@ -417,7 +459,11 @@ async fn refresh_session(
     .await
     {
         Ok(Some(expires_at)) => Ok(ok_data(RefreshResponse { expires_at })),
-        Ok(None) => Err(ApiError::new(ErrorCode::Unauthenticated, "会话已过期")),
+        Ok(None) => {
+            let mut error = ApiError::new(ErrorCode::Unauthenticated, "会话已过期");
+            error.set_cookie = Some(clear_session_cookie(is_https.0));
+            Err(error)
+        }
         Err(error) => {
             tracing::error!(%error, "续期会话失败");
             Err(ApiError::new(ErrorCode::Internal, "主控内部错误"))
@@ -547,7 +593,6 @@ mod tests {
 
     #[derive(Default)]
     pub(super) struct VerificationCounts {
-        pub(super) queued: AtomicUsize,
         active: AtomicUsize,
         peak: AtomicUsize,
     }
@@ -658,20 +703,8 @@ mod tests {
             self.router.clone().oneshot(request).await.unwrap()
         }
 
-        async fn waf_records(&self) -> Vec<(String, String, i64, String)> {
-            self.db
-                .read(|conn| {
-                    let mut statement = conn.prepare(
-                        "SELECT ip, block_identifier, count, last_reason FROM waf_records
-                         ORDER BY ip, block_identifier",
-                    )?;
-                    let rows = statement.query_map([], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?;
-                    Ok(rows.collect::<Result<_, _>>()?)
-                })
-                .await
-                .unwrap()
+        fn waf_records(&self) -> Vec<pikalot_core::waf::Record> {
+            self.db.waf().list_records(self.auth.now_ms(), 100, 0).items
         }
     }
 
@@ -704,122 +737,132 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_logins_recheck_block_and_cancel_queued_requests() {
+    async fn login_cooldown_is_fixed_and_does_not_block_other_requests() {
         let app = TestApp::new(vec![]);
-        let ip = "198.51.100.41".parse().unwrap();
         let peer = "198.51.100.41:6000";
-        let permit = app
-            .auth
-            .login_verifications
-            .clone()
-            .acquire_many_owned(2)
-            .await
-            .unwrap();
-        let first = app.send(peer, wrong_login());
-        tokio::pin!(first);
-        tokio::select! {
-            _ = wait_until(|| app.auth.verification_counts.queued.load(Ordering::SeqCst) == 1) => {}
-            _ = &mut first => panic!("没有许可时不能完成登录"),
-        }
-        let later = async {
-            futures_util::future::join_all((0..3).map(|_| app.send(peer, wrong_login()))).await
-        };
-        tokio::pin!(later);
-        let mut cancelled = Box::pin(app.send(peer, wrong_login()));
-        tokio::select! {
-            _ = wait_until(|| app.auth.login_locks.users(ip) == 5) => {}
-            _ = &mut later => panic!("同一地址必须等待上一次尝试"),
-            _ = &mut cancelled => panic!("取消前必须在排队"),
-        }
-        drop(cancelled);
-        assert_eq!(app.auth.login_locks.users(ip), 4);
-        assert!(app.auth.login_tasks.is_empty());
-        drop(permit);
-        let (first, later) = tokio::join!(first, later);
+        let ip = "198.51.100.41".parse().unwrap();
+        let held = app.auth.login_locks.try_lock(ip).unwrap();
+        assert_eq!(
+            app.send(peer, wrong_login()).await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        drop(held);
+        let first = app.send(peer, wrong_login()).await;
         assert_eq!(first.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(read_json(first).await["error"]["code"], "LOGIN_FAILED");
-        for response in later {
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-            assert_eq!(read_json(response).await["error"]["code"], "BLOCKED");
-        }
-        let records = app.waf_records().await;
+        let started = app.auth.now_ms();
+        app.clock.fetch_add(9_999, Ordering::SeqCst);
+        let later = app.send(peer, wrong_login()).await;
+        assert_eq!(later.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(read_json(later).await["error"]["code"], "RATE_LIMITED");
+        let guest = app
+            .send(
+                peer,
+                Request::builder()
+                    .uri("/api/v1/test-guest")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(guest.status(), StatusCode::OK);
+        let records = app.waf_records();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].2, 1);
+        assert_eq!(records[0].expires_at, Some(started + 10_000));
+        assert_eq!(records[0].kind, "login_cooldown");
+        app.clock.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            app.send(peer, wrong_login()).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(app.waf_records()[0].expires_at, Some(started + 20_000));
         assert_eq!(app.auth.login_locks.users(ip), 0);
     }
 
     #[tokio::test]
     async fn cancelled_request_leaves_started_login_tracked_until_failure_is_recorded() {
         let app = TestApp::new(vec![]);
-        let (started, writer_started) = tokio::sync::oneshot::channel();
-        let (release, writer_release) = tokio::sync::oneshot::channel();
-        let db = app.db.clone();
-        let writer = tokio::spawn(async move {
-            db.write(move |_tx| {
-                started.send(()).unwrap();
-                writer_release.blocking_recv()?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        });
-        writer_started.await.unwrap();
-
         let mut request = Box::pin(app.send("198.51.100.42:6000", wrong_login()));
         tokio::select! {
-            _ = wait_until(|| app.auth.login_tasks.len() == 1) => {}
-            _ = &mut request => panic!("写线程释放前不能完成登录"),
+            _ = wait_until(|| app.auth.auth_tasks.len() == 1) => {}
+            _ = &mut request => panic!("登录任务应先进入跟踪"),
         }
         drop(request);
-        app.auth.stop_login_admission();
-        let drained = app.auth.login_tasks.wait();
-        tokio::pin!(drained);
-        assert!(futures_util::poll!(&mut drained).is_pending());
-        release.send(()).unwrap();
-        writer.await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), drained)
+        app.auth.stop_auth_admission();
+        tokio::time::timeout(Duration::from_secs(5), app.auth.auth_tasks.wait())
             .await
             .unwrap();
-        let records = app.waf_records().await;
+        let records = app.waf_records();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].0, "198.51.100.42");
-        assert_eq!(records[0].2, 1);
+        assert_eq!(records[0].ip.to_string(), "198.51.100.42");
+        assert_eq!(records[0].kind, "login_cooldown");
     }
 
     #[tokio::test]
-    async fn cancelled_verification_queue_does_not_start_or_delay_shutdown() {
+    async fn saturated_verification_capacity_rejects_without_queueing() {
         let app = TestApp::new(vec![]);
-        let counts = &app.auth.verification_counts;
         let permits = app.auth.login_verifications.acquire_many(2).await.unwrap();
         let peers: Vec<_> = (51..67).map(|n| format!("198.51.100.{n}:6000")).collect();
-        let mut cancelled = Box::pin(futures_util::future::join_all(
-            peers.iter().map(|peer| app.send(peer, wrong_login())),
-        ));
-        let mut pending = Box::pin(app.send("198.51.100.67:6000", wrong_login()));
-        tokio::select! {
-            _ = wait_until(|| counts.queued.load(Ordering::SeqCst) == 17) => {}
-            _ = &mut cancelled => panic!("口令校验许可已耗尽"),
-            _ = &mut pending => panic!("口令校验许可已耗尽"),
+        let results =
+            futures_util::future::join_all(peers.iter().map(|peer| app.send(peer, wrong_login())))
+                .await;
+        for response in results {
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         }
-        assert!(app.auth.login_tasks.is_empty());
-        drop(cancelled);
         for peer in peers {
-            let ip = peer.parse::<SocketAddr>().unwrap().ip();
-            assert_eq!(app.auth.login_locks.users(ip), 0);
+            assert_eq!(
+                app.auth
+                    .login_locks
+                    .users(peer.parse::<SocketAddr>().unwrap().ip()),
+                0
+            );
         }
-
-        app.auth.stop_login_admission();
-        let drained = app.auth.login_tasks.wait();
-        tokio::pin!(drained);
-        assert!(futures_util::poll!(&mut drained).is_ready());
+        assert!(app.auth.auth_tasks.is_empty());
+        assert!(app.waf_records().is_empty());
+        assert_eq!(app.auth.verification_counts.peak.load(Ordering::SeqCst), 0);
+        app.auth.stop_auth_admission();
         drop(permits);
-        assert_eq!(pending.await.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
-            app.auth.login_locks.users("198.51.100.67".parse().unwrap()),
-            0
+            app.send("198.51.100.67:6000", wrong_login()).await.status(),
+            StatusCode::INTERNAL_SERVER_ERROR
         );
-        assert_eq!(counts.peak.load(Ordering::SeqCst), 0);
-        assert!(app.waf_records().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_token_verification_keeps_capacity_until_database_work_finishes() {
+        let app = TestApp::new(vec![]);
+        let held = app
+            .auth
+            .token_verifications
+            .acquire_many((TOKEN_VERIFICATION_LIMIT - 1) as u32)
+            .await
+            .unwrap();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, finish) = tokio::sync::oneshot::channel();
+        let mut request = Box::pin(app.auth.verify_token(async move {
+            started.send(()).unwrap();
+            finish.await.unwrap();
+            Ok(())
+        }));
+        tokio::select! {
+            _ = running => {},
+            _ = &mut request => panic!("校验任务应等待释放"),
+        }
+        drop(request);
+        assert!(matches!(
+            app.auth.verify_token(async { Ok(()) }).await,
+            Err(ApiError {
+                code: ErrorCode::RateLimited,
+                ..
+            })
+        ));
+        assert_eq!(app.auth.auth_tasks.len(), 1);
+        release.send(()).unwrap();
+        app.auth.stop_auth_admission();
+        tokio::time::timeout(Duration::from_secs(5), app.auth.auth_tasks.wait())
+            .await
+            .unwrap();
+        drop(held);
+        assert!(app.auth.auth_tasks.is_empty());
     }
 
     #[tokio::test]
@@ -828,20 +871,26 @@ mod tests {
         let peers: Vec<_> = (71..87).map(|n| format!("198.51.100.{n}:6000")).collect();
         let requests =
             futures_util::future::join_all(peers.iter().map(|peer| app.send(peer, wrong_login())));
+        let mut verified = 0;
         for response in requests.await {
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            match response.status() {
+                StatusCode::UNAUTHORIZED => verified += 1,
+                StatusCode::TOO_MANY_REQUESTS => {}
+                status => panic!("unexpected status {status}"),
+            }
         }
         let counts = &app.auth.verification_counts;
         let peak = counts.peak.load(Ordering::SeqCst);
         assert!((1..=2).contains(&peak), "同时执行的口令校验峰值为 {peak}");
         assert_eq!(counts.active.load(Ordering::SeqCst), 0);
-        assert_eq!(app.waf_records().await.len(), peers.len());
+        assert_eq!(app.waf_records().len(), verified);
+        assert!((1..=2).contains(&verified));
     }
 
     #[tokio::test]
     async fn login_cookie_attributes_and_failures() {
         let app = TestApp::new(vec!["192.0.2.0/24"]);
-        let locked_id = app.add_member("locked", "memberpass", true).await;
+        app.add_member("locked", "memberpass", true).await;
 
         // 1. 不存在的用户 -> 401 LOGIN_FAILED
         let res = app
@@ -857,7 +906,7 @@ mod tests {
             .await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(read_json(res).await["error"]["code"], "LOGIN_FAILED");
-        app.clock.fetch_add(3_000, Ordering::SeqCst);
+        app.clock.fetch_add(10_000, Ordering::SeqCst);
 
         // 2. 密码错误 -> 401 LOGIN_FAILED
         let res = app
@@ -873,7 +922,7 @@ mod tests {
             .await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(read_json(res).await["error"]["code"], "LOGIN_FAILED");
-        app.clock.fetch_add(16_000, Ordering::SeqCst);
+        app.clock.fetch_add(10_000, Ordering::SeqCst);
 
         // 3. 禁用密码登录的账号 -> 401 LOGIN_FAILED
         let res = app
@@ -891,7 +940,7 @@ mod tests {
             .await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(read_json(res).await["error"]["code"], "LOGIN_FAILED");
-        app.clock.fetch_add(81_000, Ordering::SeqCst);
+        app.clock.fetch_add(10_000, Ordering::SeqCst);
 
         // 4. 非法 JSON -> 400 BAD_REQUEST
         let res = app
@@ -907,29 +956,7 @@ mod tests {
             .await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         assert_eq!(read_json(res).await["error"]["code"], "BAD_REQUEST");
-        assert_eq!(
-            app.waf_records().await,
-            [
-                (
-                    "198.51.100.10".into(),
-                    "unknown_user".into(),
-                    1,
-                    "login_failed".into()
-                ),
-                (
-                    "198.51.100.10".into(),
-                    "user:1".into(),
-                    1,
-                    "login_failed".into()
-                ),
-                (
-                    "198.51.100.10".into(),
-                    format!("user:{locked_id}"),
-                    1,
-                    "login_failed".into()
-                ),
-            ]
-        );
+        assert!(app.waf_records().is_empty());
 
         // 5. 非可信来源伪造 X-Forwarded-Proto: https -> 不带 Secure
         let res = app
@@ -958,15 +985,7 @@ mod tests {
             body["data"]["expires_at"],
             app.clock.load(Ordering::SeqCst) + SESSION_TTL_MS
         );
-        assert_eq!(
-            app.waf_records().await,
-            [(
-                "198.51.100.10".into(),
-                format!("user:{locked_id}"),
-                1,
-                "login_failed".into()
-            )]
-        );
+        assert!(app.waf_records().is_empty());
 
         // 6. 可信代理带 X-Forwarded-Proto: https -> 带 Secure
         let res = app
@@ -1131,7 +1150,7 @@ mod tests {
         assert_eq!(read_json(res).await["error"]["code"], "UNAUTHENTICATED");
 
         // 过期会话无法访问与续期
-        app.clock.fetch_add(3_000, Ordering::SeqCst);
+        app.clock.fetch_add(10_000, Ordering::SeqCst);
         let login2 = app
             .send(
                 peer,
@@ -1166,7 +1185,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_failure_uses_trusted_proxy_ip_and_success_clears_token_record() {
+    async fn invalid_session_clears_cookie_without_blocking_same_ip() {
         let app = TestApp::new(vec!["192.0.2.0/24"]);
         let proxy = "192.0.2.5:5000";
         let ip = "203.0.113.20";
@@ -1189,21 +1208,17 @@ mod tests {
                 .unwrap()
         };
         let invalid_cookie = "pikalot_session=invalid";
-        let invalid = app.send(proxy, request(invalid_cookie)).await;
-        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
-
-        let blocked = app.send(proxy, request(invalid_cookie)).await;
-        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
-        assert_eq!(read_json(blocked).await["error"]["code"], "BLOCKED");
-        assert_eq!(
-            app.waf_records().await,
-            [(ip.into(), "token".into(), 1, "token_invalid".into())]
-        );
-
-        app.clock.fetch_add(3_000, Ordering::SeqCst);
+        for _ in 0..3 {
+            let invalid = app.send(proxy, request(invalid_cookie)).await;
+            assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+            assert!(invalid.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0"));
+        }
         let valid = app.send(proxy, request(&valid_cookie)).await;
         assert_eq!(valid.status(), StatusCode::OK);
-        assert!(app.waf_records().await.is_empty());
+        assert!(app.waf_records().is_empty());
 
         let (started, writer_started) = tokio::sync::oneshot::channel();
         let (release, writer_release) = tokio::sync::oneshot::channel();
@@ -1356,7 +1371,7 @@ mod tests {
             "UNAUTHENTICATED"
         );
 
-        app.clock.fetch_add(3_000, Ordering::SeqCst);
+        app.clock.fetch_add(10_000, Ordering::SeqCst);
         let admin_ok = app
             .send(
                 peer,

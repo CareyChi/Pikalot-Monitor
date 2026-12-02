@@ -63,6 +63,7 @@ pub struct Database {
     path: PathBuf,
     writes: mpsc::Sender<WriteJob>,
     writer: JoinHandle<()>,
+    waf: crate::waf::AccessGuard,
 }
 
 impl Database {
@@ -76,6 +77,7 @@ impl Database {
     /// 在服务装配时为主库创建一个写线程，业务模块共享此实例。
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut connection = open_writable(&path)?;
+        let waf = crate::waf::AccessGuard::load(&connection)?;
         let (writes, mut queue) = mpsc::channel::<WriteJob>(64);
         let writer = thread::Builder::new()
             .name("pikalot-db-writer".into())
@@ -88,6 +90,7 @@ impl Database {
             path,
             writes,
             writer,
+            waf,
         })
     }
 
@@ -101,8 +104,16 @@ impl Database {
     }
 
     pub async fn migrate(&self, groups: Vec<migrations::MigrationGroup>) -> Result<()> {
-        self.call_writer(move |connection| migrations::apply(connection, &groups))
-            .await
+        let waf = self.waf.clone();
+        self.call_writer(move |connection| {
+            migrations::apply(connection, &groups)?;
+            waf.reload_manual(connection)
+        })
+        .await
+    }
+
+    pub fn waf(&self) -> &crate::waf::AccessGuard {
+        &self.waf
     }
 
     /// 将一批相关写入放在同一事务内，出错时整体回滚。

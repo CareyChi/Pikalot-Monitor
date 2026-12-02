@@ -57,7 +57,8 @@ async fn p5_alert_cycle_retention_resumes_in_bounded_batches_and_respects_covera
         let mut commits = 0;
         connection.commit_hook(Some(move || {
             commits += 1;
-            if commits == 3 {
+            // 会话清理后，首个流量清理批次提交即停止。
+            if commits == 2 {
                 flag.store(true, Ordering::SeqCst);
             }
             false

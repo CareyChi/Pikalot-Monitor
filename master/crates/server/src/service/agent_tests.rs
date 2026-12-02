@@ -164,18 +164,15 @@ impl TestServer {
             .unwrap();
     }
 
-    async fn agent_failure_record(&self) -> (i64, String) {
-        self.db
-            .read(|conn| {
-                Ok(conn.query_row(
-                    "SELECT count, last_reason FROM waf_records
-                     WHERE ip = '127.0.0.1' AND block_identifier = 'agent'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?)
-            })
-            .await
-            .unwrap()
+    fn assert_no_automatic_block(&self) {
+        assert_eq!(
+            self.db.waf().list_records(self.hub.now_ms(), 100, 0).total,
+            0
+        );
+        assert!(!self
+            .db
+            .waf()
+            .is_manually_blocked("127.0.0.1".parse().unwrap()));
     }
 
     async fn shutdown(self) {
@@ -799,22 +796,7 @@ async fn reject_invalid_secret_and_owner_mismatch() {
         other => panic!("expected Reject(AuthFailed), got {other:?}"),
     }
     expect_closed(&mut bad, Duration::from_secs(2)).await;
-    assert_eq!(
-        server.agent_failure_record().await,
-        (1, "agent_auth_failed".into())
-    );
-
-    let blocked = connect_async_with_config(server.ws_url(), None, false)
-        .await
-        .unwrap_err();
-    match blocked {
-        tokio_tungstenite::tungstenite::Error::Http(response) => {
-            assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
-        }
-        other => panic!("expected HTTP 403, got {other:?}"),
-    }
-    assert_eq!(server.agent_failure_record().await.0, 1);
-    server.clock.fetch_add(3_000, Ordering::SeqCst);
+    server.assert_no_automatic_block();
 
     // 2. 管理员密钥首次登记成功
     let mut admin_ws = server.connect().await;
@@ -844,35 +826,28 @@ async fn reject_invalid_secret_and_owner_mismatch() {
         other => panic!("expected Reject(OwnerMismatch), got {other:?}"),
     }
     expect_closed(&mut other_ws, Duration::from_secs(2)).await;
-    assert_eq!(
-        server.agent_failure_record().await,
-        (2, "agent_auth_failed".into())
-    );
+    server.assert_no_automatic_block();
 
     server.shutdown().await;
 }
 
 #[tokio::test]
-async fn changed_authentication_after_precheck_is_counted_once() {
+async fn changed_authentication_after_precheck_is_rejected_without_block() {
     let server = TestServer::start(AgentConfig::default()).await;
     let member_secret = "member-secret-0123456789abcdef01";
     server.add_member("member1", member_secret).await;
     let uuid = "550e8400-e29b-41d4-a716-446655440001";
 
-    for (expected, sql, count, duration_ms) in [
+    for (expected, sql) in [
         (
             RejectReason::OwnerMismatch,
             "INSERT INTO nodes (uuid, owner_id, name)
              SELECT ?1, id, '测试节点' FROM users WHERE username = 'member1'",
-            1,
-            3_000,
         ),
         (
             RejectReason::AuthFailed,
             "UPDATE users SET agent_secret = 'rotated-secret-0123456789abcdef'
              WHERE id = (SELECT owner_id FROM nodes WHERE uuid = ?1)",
-            2,
-            16_000,
         ),
     ] {
         let guard = server.hub.lock_uuid(uuid).await;
@@ -906,11 +881,7 @@ async fn changed_authentication_after_precheck_is_counted_once() {
             other => panic!("expected Reject({expected:?}), got {other:?}"),
         }
         expect_closed(&mut socket, Duration::from_secs(2)).await;
-        assert_eq!(
-            server.agent_failure_record().await,
-            (count, "agent_auth_failed".into())
-        );
-        server.clock.fetch_add(duration_ms, Ordering::SeqCst);
+        server.assert_no_automatic_block();
     }
 
     server.shutdown().await;
@@ -1997,7 +1968,6 @@ async fn serial_auth_registration_and_node_deletion() {
         CancellationToken::new(),
         1000,
     );
-
     let pre = node::precheck_hello(&server.db, server.admin_secret.clone(), uuid_del.into())
         .await
         .unwrap();

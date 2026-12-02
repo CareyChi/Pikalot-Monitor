@@ -5,20 +5,16 @@ import { formatApiError } from './errors'
 /** docs/dev-web.md §5.2：封禁记录每页 25 条 */
 export const WAF_PAGE_SIZE = 25
 
-export type WafBlockReason =
-  | 'login_failed'
-  | 'token_invalid'
-  | 'agent_auth_failed'
-  | 'manual'
-  | 'oauth2_failed'
+export type WafBlockReason = 'login_failed' | 'manual'
+export type WafBlockKind = 'manual' | 'login_cooldown'
 
-/** API54 封禁记录（docs/api.md §7）；时间字段为 UTC 毫秒 */
+/** API54 当前生效的封禁与冷却记录，时间字段为 UTC 毫秒 */
 export interface WafRecordItem {
   ip: string
-  count: number
-  last_reason: WafBlockReason | string
-  block_identifier: string
-  last_blocked_at: number
+  kind: WafBlockKind
+  reason: WafBlockReason | string
+  blocked_at: number
+  expires_at: number | null
 }
 
 /** API54 列表响应 */
@@ -32,13 +28,7 @@ export interface BatchUnblockIpsPayload {
   ips: string[]
 }
 
-const KNOWN_WAF_REASONS: ReadonlySet<string> = new Set([
-  'login_failed',
-  'token_invalid',
-  'agent_auth_failed',
-  'manual',
-  'oauth2_failed',
-])
+const KNOWN_WAF_REASONS: ReadonlySet<string> = new Set(['login_failed', 'manual'])
 
 export function formatWafReason(reason: string, t: (key: string) => string): string {
   if (KNOWN_WAF_REASONS.has(reason)) {
@@ -56,8 +46,8 @@ export function formatWafUnblockError(error: unknown): string {
   return formatted.message
 }
 
-export function getWafRecordKey(row: Pick<WafRecordItem, 'ip' | 'block_identifier'>): string {
-  return `${row.ip}\u0000${row.block_identifier}`
+export function getWafRecordKey(row: Pick<WafRecordItem, 'ip'>): string {
+  return row.ip
 }
 
 export function createWafController(options: {
@@ -93,12 +83,12 @@ export function createWafController(options: {
     () => selectedKeys.value.length > 0 && selectedKeys.value.length < items.value.length,
   )
 
-  function isRowSelected(row: Pick<WafRecordItem, 'ip' | 'block_identifier'>): boolean {
+  function isRowSelected(row: Pick<WafRecordItem, 'ip'>): boolean {
     return selectedKeys.value.includes(getWafRecordKey(row))
   }
 
   function toggleRowSelection(
-    row: Pick<WafRecordItem, 'ip' | 'block_identifier'>,
+    row: Pick<WafRecordItem, 'ip'>,
     checked: boolean,
   ): void {
     const key = getWafRecordKey(row)
@@ -144,6 +134,7 @@ export function createWafController(options: {
         total.value = adjusted.total
         items.value = adjusted.items
       } else {
+        if (nextTotal === 0) page.value = 1
         total.value = nextTotal
         items.value = response.items
       }

@@ -123,6 +123,7 @@ mod tests {
                 (2, "p2_monitor"),
                 (3, "p3_theme"),
                 (4, "p5_features"),
+                (5, "waf_manual_only"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -154,12 +155,43 @@ mod tests {
                 (2, "p2_monitor".to_owned()),
                 (3, "p3_theme".to_owned()),
                 (4, "p5_features".to_owned()),
+                (5, "waf_manual_only".to_owned()),
             ]
         );
 
         let altered_sql = group(CORE_HISTORY_TABLE, &[("V0001__p1_core", "SELECT 1;")]);
         assert!(check(&path, std::slice::from_ref(&altered_sql)).is_err());
         assert!(apply(&mut connection, &[altered_sql]).is_err());
+    }
+
+    #[test]
+    fn waf_upgrade_preserves_only_manual_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut connection = open_writable(&directory.path().join(MAIN_DB_FILENAME)).unwrap();
+        let current = core();
+        let previous = MigrationGroup::new(
+            CORE_HISTORY_TABLE,
+            Runner::new(&current.runner.get_migrations()[..4]),
+        );
+        apply(&mut connection, &[previous]).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO waf_records VALUES ('192.0.2.1', 'manual', 0, 'manual', 123),
+             ('192.0.2.1', 'token', 20, 'token_invalid', 456),
+             ('192.0.2.2', 'unknown_user', 5, 'login_failed', 789);",
+            )
+            .unwrap();
+        apply(&mut connection, &[core()]).unwrap();
+        let records = connection
+            .prepare("SELECT ip, blocked_at FROM waf_records")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(records, [("192.0.2.1".to_owned(), 123)]);
     }
 
     #[test]

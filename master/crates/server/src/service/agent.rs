@@ -8,13 +8,13 @@ use super::{
     account::Clock,
     connection_settings::MigrationHandler,
     geo::GeoService,
-    http::ClientIp,
+    http::{ApiError, ClientIp},
     listeners::{LocalPort, PortClosing},
     node_removal::UninstallHandler,
     node_upgrade::UpdateResultRecorder,
+    rate_limit::{self, HandshakeLimits},
     relay::{self, Relays},
     snapshot::HistoryCacheEvictor,
-    waf_management::is_manually_blocked,
 };
 use axum::{
     extract::{
@@ -34,7 +34,6 @@ use pikalot_core::{
     },
     node_management,
     storage::{Database, Result as CoreResult},
-    waf::{self, Failure},
 };
 use pikalot_protocol::{
     envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
@@ -54,7 +53,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, Notify},
+    sync::{broadcast, mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore},
     time::{interval_at, timeout, timeout_at, Instant, MissedTickBehavior},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -341,6 +340,8 @@ struct AgentHubInner {
     /// 当前活跃探测连接表：每条探测连接最长存活 10 秒后关闭并移除。
     probes: Mutex<HashMap<u64, ProbeConnection>>,
     sockets: Mutex<HashMap<u64, (IpAddr, CancellationToken)>>,
+    handshake_slots: Arc<Semaphore>,
+    handshake_limits: HandshakeLimits,
     /// 按节点 UUID 串行化“写库认证+内存注册”、“节点字段落库”与“节点删除+移除”。
     uuid_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     events: broadcast::Sender<NodeEvent>,
@@ -420,6 +421,8 @@ impl AgentHub {
                 }),
                 probes: Mutex::new(HashMap::new()),
                 sockets: Mutex::new(HashMap::new()),
+                handshake_slots: Arc::new(Semaphore::new(64)),
+                handshake_limits: HandshakeLimits::default(),
                 uuid_locks: Mutex::new(HashMap::new()),
                 events,
                 results,
@@ -1617,8 +1620,22 @@ async fn ws_handler(
     Extension(client_ip): Extension<ClientIp>,
     Extension(port_closing): Extension<PortClosing>,
     Extension(local_port): Extension<LocalPort>,
-) -> Response {
-    ws.max_frame_size(MAX_CONTROL_FRAME)
+) -> Result<Response, ApiError> {
+    let permit = hub
+        .inner
+        .handshake_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| rate_limit::limited())?;
+    if !hub
+        .inner
+        .handshake_limits
+        .admit(client_ip.0, Instant::now())
+    {
+        return Err(rate_limit::limited());
+    }
+    Ok(ws
+        .max_frame_size(MAX_CONTROL_FRAME)
         .max_message_size(MAX_CONTROL_FRAME)
         .on_upgrade(move |socket| async move {
             let _guard = hub.track_task();
@@ -1631,29 +1648,12 @@ async fn ws_handler(
                 .unwrap()
                 .insert(id, (ip, close.clone()));
             // 注册后复查封禁，覆盖 HTTP 检查与 WebSocket 升级之间的提交。
-            match is_manually_blocked(&hub.inner.database, ip).await {
-                Ok(false) => {
-                    handle_socket(socket, hub.clone(), client_ip, close, local_port.0).await
-                }
-                Ok(true) => {}
-                Err(error) => tracing::error!(%error, "检查节点连接封禁失败"),
+            if !hub.inner.database.waf().is_manually_blocked(ip) {
+                handle_socket(socket, hub.clone(), client_ip, close, local_port.0, permit).await;
             }
             hub.inner.sockets.lock().unwrap().remove(&id);
         })
-        .into_response()
-}
-
-async fn record_auth_failure(hub: &AgentHub, client_ip: ClientIp) {
-    if let Err(error) = waf::record_failure(
-        &hub.inner.database,
-        &client_ip.0.to_string(),
-        Failure::Agent,
-        hub.now_ms(),
-    )
-    .await
-    {
-        tracing::error!(%error, ip = %client_ip.0, "记录节点认证失败时发生数据库错误");
-    }
+        .into_response())
 }
 
 async fn handle_socket(
@@ -1662,6 +1662,7 @@ async fn handle_socket(
     client_ip: ClientIp,
     port_closing: CancellationToken,
     port: u16,
+    permit: OwnedSemaphorePermit,
 ) {
     let write_timeout = hub.config().write_timeout;
     let Some(hello) = recv_hello(&mut socket, hub.config().hello_timeout, &port_closing).await
@@ -1694,7 +1695,6 @@ async fn handle_socket(
 
     let expected_existing_node_id = match precheck {
         PreAuthOutcome::AuthFailed => {
-            record_auth_failure(&hub, client_ip).await;
             tracing::warn!(ip = %client_ip.0, "节点连接密钥无效，拒绝连接");
             let _ = send_envelope(
                 &mut socket,
@@ -1711,7 +1711,6 @@ async fn handle_socket(
             return;
         }
         PreAuthOutcome::OwnerMismatch => {
-            record_auth_failure(&hub, client_ip).await;
             tracing::warn!(ip = %client_ip.0, "节点 UUID 属于其他用户，拒绝连接");
             let _ = send_envelope(
                 &mut socket,
@@ -1728,6 +1727,7 @@ async fn handle_socket(
             return;
         }
         PreAuthOutcome::Allowed { .. } if hello.probe => {
+            drop(permit);
             handle_probe(socket, hub, port_closing, port).await;
             return;
         }
@@ -1780,7 +1780,6 @@ async fn handle_socket(
         match outcome {
             AuthOutcome::AuthFailed => {
                 drop(_uuid_guard);
-                record_auth_failure(&hub, client_ip).await;
                 tracing::warn!(ip = %client_ip.0, "节点连接密钥无效，拒绝连接");
                 let _ = send_envelope(
                     &mut socket,
@@ -1798,7 +1797,6 @@ async fn handle_socket(
             }
             AuthOutcome::OwnerMismatch => {
                 drop(_uuid_guard);
-                record_auth_failure(&hub, client_ip).await;
                 tracing::warn!(ip = %client_ip.0, "节点 UUID 属于其他用户，拒绝连接");
                 let _ = send_envelope(
                     &mut socket,
@@ -1832,6 +1830,7 @@ async fn handle_socket(
         }
     };
 
+    drop(permit);
     handle_control(
         socket,
         hub,

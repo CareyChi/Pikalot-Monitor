@@ -67,7 +67,7 @@ fn p5_cli_check_lists_each_pending_database_without_creating_it() {
             .query_row("SELECT max(version) FROM schema_migrations_core", [], |r| r
                 .get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
     assert_eq!(
         connection
@@ -116,8 +116,15 @@ fn p5_cli_upgrade_from_v3_preserves_old_schema_and_reports_only_main() {
                 .execute_batch(&format!("DROP TABLE {table};"))
                 .unwrap();
         }
+        connection.execute_batch("DROP TABLE waf_records;").unwrap();
+        let (_, legacy_waf) = include_str!("../../core/migrations/V0001__p1_core.sql")
+            .split_once("CREATE TABLE waf_records")
+            .unwrap();
         connection
-            .execute("DELETE FROM schema_migrations_core WHERE version=4", [])
+            .execute_batch(&format!("CREATE TABLE waf_records{legacy_waf}"))
+            .unwrap();
+        connection
+            .execute("DELETE FROM schema_migrations_core WHERE version>=4", [])
             .unwrap();
         connection.execute("INSERT INTO users(id,username,password_hash,role,agent_secret) VALUES(1,'fixture','fixture','admin','fake')",[]).unwrap();
     }

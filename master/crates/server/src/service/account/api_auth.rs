@@ -1,8 +1,5 @@
 use super::{AuthContext, AuthUser};
-use crate::service::{
-    http::{ApiError, ClientIp, ErrorCode},
-    rate_limit,
-};
+use crate::service::http::{ApiError, ErrorCode};
 use axum::{
     extract::FromRequestParts,
     http::{header, request::Parts, HeaderMap},
@@ -10,7 +7,6 @@ use axum::{
 use pikalot_core::{
     account::SessionUser,
     api_token::{self, AuthenticatedToken, NodeAccess},
-    waf::{self, Failure},
 };
 
 #[derive(Clone, Copy)]
@@ -125,27 +121,20 @@ async fn authenticate_bearer(parts: &Parts) -> Result<Option<AuthenticatedToken>
         .extensions
         .get::<AuthContext>()
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "缺少认证上下文"))?;
-    let ip = parts
-        .extensions
-        .get::<ClientIp>()
-        .ok_or_else(|| ApiError::new(ErrorCode::Internal, "缺少来源 IP"))?
-        .0
-        .to_string();
     let token = match candidate {
-        Ok(Some(value)) => api_token::authenticate(context.database(), value, context.now_ms())
-            .await
-            .map_err(rate_limit::database_error)?,
+        Ok(Some(value)) => {
+            let db = context.database.clone();
+            let value = value.to_owned();
+            let now = context.now_ms();
+            context
+                .verify_token(async move { api_token::authenticate(&db, &value, now).await })
+                .await?
+        }
         _ => None,
     };
     if let Some(token) = token {
-        waf::clear_token(context.database(), &ip)
-            .await
-            .map_err(rate_limit::database_error)?;
         Ok(Some(token))
     } else {
-        waf::record_failure(context.database(), &ip, Failure::Token, context.now_ms())
-            .await
-            .map_err(rate_limit::database_error)?;
         Err(ApiError::new(
             ErrorCode::Unauthenticated,
             "API 令牌无效或已过期",

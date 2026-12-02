@@ -284,6 +284,21 @@ pub async fn authenticate(
         return Ok(None);
     }
     let hash = account::hash_token(token);
+    let lookup_hash = hash.clone();
+    let exists = database
+        .read(move |connection| {
+            Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM api_tokens t JOIN users u ON u.id = t.user_id
+             WHERE t.token_hash = ?1 AND u.role = 'admin'
+               AND (t.expires_at IS NULL OR t.expires_at > ?2))",
+                params![lookup_hash, now],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+        .await?;
+    if !exists {
+        return Ok(None);
+    }
     database
         .write(move |tx| {
             let Some((id, user_id, username, scopes, ids, expires_at)) = tx

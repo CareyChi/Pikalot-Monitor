@@ -79,6 +79,8 @@ pub struct ApiError {
     pub fields: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(skip)]
+    pub(super) set_cookie: Option<HeaderValue>,
 }
 
 impl ApiError {
@@ -88,6 +90,7 @@ impl ApiError {
             message: message.into(),
             fields: None,
             detail: None,
+            set_cookie: None,
         }
     }
 
@@ -97,6 +100,7 @@ impl ApiError {
             message: message.into(),
             fields: Some(fields),
             detail: None,
+            set_cookie: None,
         }
     }
 }
@@ -130,12 +134,17 @@ where
 }
 
 impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+    fn into_response(mut self) -> Response {
         #[derive(Serialize)]
         struct Envelope {
             error: ApiError,
         }
-        (self.code.status(), Json(Envelope { error: self })).into_response()
+        let cookie = self.set_cookie.take();
+        let mut response = (self.code.status(), Json(Envelope { error: self })).into_response();
+        if let Some(cookie) = cookie {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
+        response
     }
 }
 
@@ -424,7 +433,7 @@ mod tests {
     use axum::{body::to_bytes, http::Method};
     use pikalot_core::{
         storage::{migrations, Database},
-        waf::{self, Failure},
+        waf,
     };
 
     async fn test_database() -> (tempfile::TempDir, Arc<Database>) {
@@ -590,7 +599,7 @@ mod tests {
     #[tokio::test]
     async fn blocked_ip_cannot_access_protected_namespaces_or_page_resources() {
         let (_dir, db) = test_database().await;
-        waf::record_failure(&db, "192.0.2.1", Failure::Token, 1_000)
+        waf::block_ips(&db, vec!["192.0.2.1".parse().unwrap()], 1_000)
             .await
             .unwrap();
         let app = finish(

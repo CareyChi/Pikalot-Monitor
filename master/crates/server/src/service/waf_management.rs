@@ -12,24 +12,9 @@ use axum::{
     routing::{get, post},
     Extension, Router,
 };
-use pikalot_core::{storage::Database, waf};
+use pikalot_core::waf;
 use serde_json::Value;
 use std::net::IpAddr;
-
-pub(super) async fn is_manually_blocked(
-    database: &Database,
-    ip: IpAddr,
-) -> pikalot_core::storage::Result<bool> {
-    database
-        .read(move |connection| {
-            Ok(connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM waf_records WHERE ip = ?1 AND block_identifier = 'manual')",
-                [ip.to_string()],
-                |row| row.get(0),
-            )?)
-        })
-        .await
-}
 
 pub(super) fn mount(router: Router) -> Router {
     router
@@ -79,29 +64,12 @@ async fn block(
         ));
     }
     let now_ms = auth.now_ms();
-    auth.database()
-        .write_with_completion(move |tx| {
-            let result = (|| {
-                let mut statement = tx.prepare(
-                    "INSERT INTO waf_records (ip, block_identifier, last_reason, last_blocked_at)
-                     VALUES (?1, 'manual', 'manual', ?2)
-                     ON CONFLICT (ip, block_identifier) DO UPDATE SET
-                        last_blocked_at = max(last_blocked_at, excluded.last_blocked_at)",
-                )?;
-                for ip in &ips {
-                    statement.execute(rusqlite::params![ip.to_string(), now_ms])?;
-                }
-                Ok(())
-            })();
-            (result, move |committed| {
-                if committed {
-                    presence.remove_ips(&ips);
-                    hub.disconnect_ips(&ips);
-                }
-            })
-        })
-        .await
-        .map_err(database_error)?;
+    waf::block_ips_with_completion(auth.database(), ips, now_ms, move |ips| {
+        presence.remove_ips(ips);
+        hub.disconnect_ips(ips);
+    })
+    .await
+    .map_err(database_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -144,9 +112,10 @@ async fn list(
     let query = query.as_deref().unwrap_or_default();
     let limit = page_value(query, "limit", 25, 1..=100)?;
     let offset = page_value(query, "offset", 0, 0..=i64::MAX)?;
-    let page = waf::list_records(auth.database(), limit, offset)
-        .await
-        .map_err(database_error)?;
+    let page = auth
+        .database()
+        .waf()
+        .list_records(auth.now_ms(), limit as usize, offset as usize);
     Ok(ok_data(page))
 }
 

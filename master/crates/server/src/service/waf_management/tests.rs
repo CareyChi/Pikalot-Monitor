@@ -97,21 +97,24 @@ async fn management_requires_admin_and_applies_batches_atomically() {
     let (_, page) = send(LIST, None, Some(&admin), false).await;
     assert_eq!(page["data"], json!({"total": 0, "items": []}));
 
-    waf::record_failure(&db, "192.0.2.2", waf::Failure::Token, NOW - 3_000)
-        .await
-        .unwrap();
+    db.waf()
+        .record_login_failure("192.0.2.2".parse().unwrap(), NOW - 3_000);
+    db.waf()
+        .record_login_failure("192.0.2.3".parse().unwrap(), NOW - 3_000);
     let (status, _) = send(BLOCK, Some(targets.clone()), Some(&admin), true).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     for ip in ["192.0.2.2", "2001:db8::2"] {
-        assert!(waf::is_blocked(&db, ip, NOW).await.unwrap());
+        assert!(db.waf().is_manually_blocked(ip.parse().unwrap()));
     }
 
     let (_, full) = send(LIST, None, Some(&admin), false).await;
     assert_eq!(full["data"]["total"], 3);
-    assert_eq!(full["data"]["items"][0]["last_blocked_at"], NOW);
-    assert_eq!(full["data"]["items"][0]["block_identifier"], "manual");
-    assert_eq!(full["data"]["items"][0]["last_reason"], "manual");
-    assert_eq!(full["data"]["items"][0]["count"], 0);
+    assert_eq!(full["data"]["items"][0]["blocked_at"], NOW);
+    assert_eq!(full["data"]["items"][0]["kind"], "manual");
+    assert_eq!(full["data"]["items"][0]["reason"], "manual");
+    assert_eq!(full["data"]["items"][0]["expires_at"], Value::Null);
+    assert_eq!(full["data"]["items"][2]["kind"], "login_cooldown");
+    assert_eq!(full["data"]["items"][2]["expires_at"], NOW + 7_000);
     let (status, page) = send("/api/v1/waf?limit=1&offset=2", None, Some(&admin), false).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["data"]["total"], 3);
@@ -128,8 +131,9 @@ async fn management_requires_admin_and_applies_batches_atomically() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     for ip in ["192.0.2.2", "2001:db8::2"] {
-        assert!(!waf::is_blocked(&db, ip, NOW).await.unwrap());
+        assert!(!db.waf().is_manually_blocked(ip.parse().unwrap()));
     }
+    assert!(!db.waf().login_limited("192.0.2.3".parse().unwrap(), NOW));
     let (_, page) = send(LIST, None, Some(&admin), false).await;
     assert_eq!(page["data"], json!({"total": 0, "items": []}));
 }

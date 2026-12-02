@@ -28,7 +28,6 @@ const NEXT_PROBE_SERVICE: &str = "SELECT service_id FROM probe_records INDEXED B
 #[derive(Clone, Copy)]
 enum Expired {
     Sessions(i64),
-    WafRecords(i64),
     TransferRecords { node_id: i64, before: i64, now: i64 },
     ProbeBefore { node_id: i64, before: i64 },
     ProbeNode(i64),
@@ -43,13 +42,6 @@ impl Expired {
                     SELECT rowid FROM sessions WHERE expires_at <= ?1 ORDER BY expires_at LIMIT ?2
                 )",
                 params![now, BATCH_SIZE],
-            ),
-            Self::WafRecords(before) => transaction.execute(
-                "DELETE FROM waf_records WHERE rowid IN (
-                    SELECT rowid FROM waf_records WHERE last_blocked_at < ?1
-                    ORDER BY last_blocked_at LIMIT ?2
-                )",
-                params![before, BATCH_SIZE],
             ),
             Self::TransferRecords {
                 node_id,
@@ -95,8 +87,6 @@ impl Database {
     ) -> Result<()> {
         let now = now_ms();
         self.delete_expired(Expired::Sessions(now), &stopped)
-            .await?;
-        self.delete_expired(Expired::WafRecords(now - 90 * DAY_MS), &stopped)
             .await?;
 
         let before = now - 30 * DAY_MS;
@@ -691,7 +681,6 @@ mod tests {
             .execute_batch(&format!("{TEST_USER}; {TEST_NODE};"))
             .unwrap();
         let now = 100 * DAY_MS;
-        let waf_cutoff = now - 90 * DAY_MS;
         let transfer_cutoff = now - 30 * DAY_MS;
         connection.execute(
             "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM seq WHERE n < 5001)
@@ -699,12 +688,12 @@ mod tests {
              SELECT printf('%064x', n), 1, 'fixture', '192.0.2.1', ?1 + n - 5000 FROM seq",
             [now],
         ).unwrap();
-        connection.execute(
-            "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM seq WHERE n < 5001)
-             INSERT INTO waf_records (ip, block_identifier, last_reason, last_blocked_at)
-             SELECT '192.0.2.1', 'user:' || (n + 1), 'login_failed', ?1 + n - 5001 FROM seq",
-            [waf_cutoff],
-        ).unwrap();
+        connection
+            .execute(
+                "INSERT INTO waf_records (ip, blocked_at) VALUES ('192.0.2.1', 0)",
+                [],
+            )
+            .unwrap();
         connection.execute(
             "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM seq WHERE n < 5001)
              INSERT INTO transfer_records (node_id, ts) SELECT 1, ?1 + n - 5001 FROM seq",
@@ -723,7 +712,6 @@ mod tests {
             .block_on(async {
                 for (expired, table, key) in [
                     (Expired::Sessions(now), "sessions", ""),
-                    (Expired::WafRecords(waf_cutoff), "waf_records", ""),
                     (
                         Expired::TransferRecords {
                             node_id: 1,
@@ -756,7 +744,7 @@ mod tests {
                     .read(move |connection| {
                         for (table, field, retained) in [
                             ("sessions", "expires_at", now + 1),
-                            ("waf_records", "last_blocked_at", waf_cutoff),
+                            ("waf_records", "blocked_at", 0),
                             ("transfer_records", "ts", transfer_cutoff),
                         ] {
                             let values = connection

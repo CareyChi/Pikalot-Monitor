@@ -133,17 +133,17 @@ defineExpose({
           <th class="pk-col-ip">
             {{ t('settings.waf.columns.ip') }}
           </th>
-          <th class="pk-col-count">
-            {{ t('settings.waf.columns.count') }}
+          <th class="pk-col-kind">
+            {{ t('settings.waf.columns.kind') }}
           </th>
           <th class="pk-col-reason">
-            {{ t('settings.waf.columns.lastReason') }}
-          </th>
-          <th class="pk-col-identifier">
-            {{ t('settings.waf.columns.blockIdentifier') }}
+            {{ t('settings.waf.columns.reason') }}
           </th>
           <th class="pk-col-time">
-            {{ t('settings.waf.columns.lastBlockedAt') }}
+            {{ t('settings.waf.columns.blockedAt') }}
+          </th>
+          <th class="pk-col-time">
+            {{ t('settings.waf.columns.expiresAt') }}
           </th>
           <th class="pk-col-actions">
             {{ t('settings.waf.columns.actions') }}
@@ -173,17 +173,21 @@ defineExpose({
           <td class="pk-col-ip">
             <span class="pk-mono-ip">{{ row.ip }}</span>
           </td>
-          <td class="pk-col-count">
-            <span class="pk-numeric">{{ row.count }}</span>
+          <td class="pk-col-kind">
+            {{ t(`settings.waf.kinds.${row.kind}`) }}
           </td>
           <td class="pk-col-reason">
-            <span>{{ reasonLabel(row.last_reason) }}</span>
-          </td>
-          <td class="pk-col-identifier">
-            <span class="pk-mono-id">{{ row.block_identifier }}</span>
+            <span>{{ reasonLabel(row.reason) }}</span>
           </td>
           <td class="pk-col-time">
-            <span class="pk-mono-time">{{ formatLocalTimestamp(row.last_blocked_at) }}</span>
+            <span class="pk-mono-time">{{ formatLocalTimestamp(row.blocked_at) }}</span>
+          </td>
+          <td class="pk-col-time">
+            <span
+              v-if="row.expires_at !== null"
+              class="pk-mono-time"
+            >{{ formatLocalTimestamp(row.expires_at) }}</span>
+            <span v-else>{{ t('settings.waf.permanent') }}</span>
           </td>
           <td class="pk-col-actions">
             <PkButton
@@ -276,8 +280,8 @@ defineExpose({
   max-width: 320px;
 }
 
-.pk-col-count {
-  min-width: 72px;
+.pk-col-kind {
+  min-width: 100px;
   white-space: nowrap;
 }
 
@@ -285,10 +289,6 @@ defineExpose({
   min-width: 130px;
 }
 
-.pk-col-identifier {
-  min-width: 120px;
-  max-width: 220px;
-}
 
 .pk-col-time {
   min-width: 210px;
@@ -300,8 +300,7 @@ defineExpose({
   white-space: nowrap;
 }
 
-.pk-mono-ip,
-.pk-mono-id {
+.pk-mono-ip {
   font-family: var(--pk-font-mono);
   overflow-wrap: anywhere;
 }
@@ -311,7 +310,4 @@ defineExpose({
   font-variant-numeric: tabular-nums;
 }
 
-.pk-numeric {
-  font-variant-numeric: tabular-nums;
-}
 </style>

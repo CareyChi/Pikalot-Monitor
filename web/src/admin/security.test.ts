@@ -190,10 +190,10 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
           items: [
             {
               ip: '2001:db8::1',
-              count: 5,
-              last_reason: 'manual',
-              block_identifier: 'manual',
-              last_blocked_at: 1_764_285_620_000,
+              kind: 'manual',
+              reason: 'manual',
+              blocked_at: 1_764_285_620_000,
+              expires_at: null,
             },
           ],
         }
@@ -203,10 +203,10 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
         items: [
           {
             ip: '198.51.100.20',
-            count: 3,
-            last_reason: 'login_failed',
-            block_identifier: 'user:2',
-            last_blocked_at: 1_764_285_610_000,
+            kind: 'login_cooldown',
+            reason: 'login_failed',
+            blocked_at: 1_764_285_610_000,
+            expires_at: 1_764_285_620_000,
           },
         ],
       }
@@ -226,7 +226,7 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
     expect(controller.totalPages.value).toBe(2)
 
     controller.toggleRowSelection(
-      { ip: '198.51.100.20', block_identifier: 'user:2' },
+      { ip: '198.51.100.20' },
       true,
     )
     await controller.unblockIps(controller.selectedIps.value)
@@ -251,35 +251,11 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
     expect(formatWafUnblockError(err422)).toContain('invalid address')
   })
 
-  test('同一 IP 多条封禁记录按 (ip, block_identifier) 独立选择，全选/半选按行计，解封提交按 IP 去重', async () => {
-    const rowA = {
-      ip: '198.51.100.30',
-      count: 2,
-      last_reason: 'login_failed',
-      block_identifier: 'user:1',
-      last_blocked_at: 1_764_285_610_000,
-    }
-    const rowB = {
-      ip: '198.51.100.30',
-      count: 4,
-      last_reason: 'token_invalid',
-      block_identifier: 'token',
-      last_blocked_at: 1_764_285_620_000,
-    }
-    const rowC = {
-      ip: '203.0.113.40',
-      count: 1,
-      last_reason: 'manual',
-      block_identifier: 'manual',
-      last_blocked_at: 1_764_285_630_000,
-    }
-
+  test('按 IP 选择当前封禁与冷却记录并批量解除', async () => {
+    const rowA = { ip: '198.51.100.30', kind: 'login_cooldown', reason: 'login_failed', blocked_at: 1_764_285_610_000, expires_at: 1_764_285_620_000 }
+    const rowB = { ip: '203.0.113.40', kind: 'manual', reason: 'manual', blocked_at: 1_764_285_630_000, expires_at: null }
     expect(getWafRecordKey(rowA)).not.toBe(getWafRecordKey(rowB))
-
-    const get = vi.fn(async () => ({
-      total: 3,
-      items: [rowA, rowB, rowC],
-    }))
+    const get = vi.fn(async () => ({ total: 2, items: [rowA, rowB] }))
     const post = vi.fn(async () => undefined)
     const controller = createWafController({
       http: {
@@ -287,34 +263,14 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
         post: post as unknown as HttpClient['post'],
       },
     })
-
     await controller.load(1)
-    expect(controller.allSelected.value).toBe(false)
-    expect(controller.someSelected.value).toBe(false)
-
-    // 只勾选同 IP 的第一行，不应影响第二行，半选为 true
     controller.toggleRowSelection(rowA, true)
     expect(controller.isRowSelected(rowA)).toBe(true)
     expect(controller.isRowSelected(rowB)).toBe(false)
-    expect(controller.allSelected.value).toBe(false)
     expect(controller.someSelected.value).toBe(true)
-    expect(controller.selectedIps.value).toEqual(['198.51.100.30'])
-
-    // 再勾选同 IP 的第二行，仍为半选（2/3 行），但 selectedIps 去重为 1 个 IP
-    controller.toggleRowSelection(rowB, true)
-    expect(controller.isRowSelected(rowA)).toBe(true)
-    expect(controller.isRowSelected(rowB)).toBe(true)
-    expect(controller.allSelected.value).toBe(false)
-    expect(controller.someSelected.value).toBe(true)
-    expect(controller.selectedIps.value).toEqual(['198.51.100.30'])
-
-    // 全选（3/3 行）
     controller.toggleSelectAll(true)
     expect(controller.allSelected.value).toBe(true)
-    expect(controller.someSelected.value).toBe(false)
-    expect(controller.selectedKeys.value).toHaveLength(3)
     expect(controller.selectedIps.value).toEqual(['198.51.100.30', '203.0.113.40'])
-
     await controller.unblockIps(controller.selectedIps.value)
     expect(post).toHaveBeenCalledWith('/api/v1/waf/batch-unblock', {
       ips: ['198.51.100.30', '203.0.113.40'],
@@ -343,8 +299,9 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
     wafApp.use(i18n)
     wafApp.use(wafRouter)
     const wafHtml = await renderToString(wafApp)
-    expect(wafHtml).toContain('最后封禁原因')
-    expect(wafHtml).toContain('封禁标识')
+    expect(wafHtml).toContain('原因')
+    expect(wafHtml).toContain('限制类型')
+    expect(wafHtml).toContain('解除时间')
     expect(wafHtml).toContain('没有内容')
     expect(wafHtml).toContain('总数：0')
   })

@@ -1,8 +1,7 @@
 use super::{
     account::{ApiAuth, AuthContext, TokenAccess, SESSION_COOKIE_NAME},
     http::{ok_data, ApiError, ClientIp, ErrorCode},
-    rate_limit::database_error,
-    waf_management::{is_manually_blocked, page_value},
+    waf_management::page_value,
 };
 use axum::{
     body::Bytes,
@@ -12,7 +11,7 @@ use axum::{
     routing::{get, post},
     Extension, Router,
 };
-use pikalot_core::account::{authenticate_session, SessionLookup};
+use pikalot_core::account::SessionLookup;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
@@ -230,18 +229,12 @@ async fn heartbeat(
             ApiError::validation("参数无效", [("page_id".into(), "invalid".into())].into())
         })?;
     // 在内存登记限速后复查，避免并发封禁与 HTTP 检查之间的请求重建页面。
-    if is_manually_blocked(auth.database(), ip)
-        .await
-        .map_err(database_error)?
-    {
+    if auth.database().waf().is_manually_blocked(ip) {
         return Err(ApiError::new(ErrorCode::Blocked, "来源 IP 处于封禁期"));
     }
     let now_ms = auth.now_ms();
     let user_id = match token.filter(|_| !body.leave) {
-        Some(token) => match authenticate_session(auth.database(), &token, &ip.to_string(), now_ms)
-            .await
-            .map_err(database_error)?
-        {
+        Some(token) => match auth.lookup_session(token, ip).await? {
             SessionLookup::Valid(session) => Some(session.user.id),
             SessionLookup::InvalidOrExpired | SessionLookup::IpMismatch => None,
         },

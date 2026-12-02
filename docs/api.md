@@ -104,12 +104,11 @@
 ### 1.8 来源 IP、限速与封禁
 
 - 主控配置项 `trusted_proxies`（CIDR 列表，默认只含本机回环地址）指定可信代理。只有连接来自可信代理时，才从系统设置的真实 IP 请求头读取来源地址；网页请求用“前端真实 IP 请求头”，节点接入用“节点真实 IP 请求头”。勾选“使用直连 IP”时一律取连接来源地址。
-- 计入失败的事件：密码登录失败（含已禁用密码登录的账号）、令牌或会话令牌无效、节点认证失败、OAuth2 回调缺少授权码或换取失败。
-- 记录按“来源 IP + 封禁标识”累计 `count`，不随时间衰减。封禁标识为用户 ID，或下列类别：未知用户、令牌、节点接入、手动。
-- 对同一 IP 的全部记录求 `count` 之和 S，取最近一次时间 T，封禁到 `T + max(S⁴, 3)` 秒；手动封禁持续到解封或记录到期。
-- 同一 IP 对某用户登录成功时清除该用户与“未知用户”的记录；令牌认证成功时清除“令牌”记录。
-- 封禁期内 `/api/v1/`、`/agent/v1/`、`/mcp` 与页面资源返回 403 `BLOCKED`。`/data/v1/` 不检查来源地址，保证响应对所有访问者一致。
-- 记录保留 90 天。M17 的限速部分指上述按累计次数增长的封禁时长，不另设固定频率阈值；在线心跳另按 API08 限制。
+- 手动封禁按规范化来源 IP 持久化，启动时加载到内存，直到管理员解封。手动封禁的请求返回 403 `BLOCKED`；页面、API、Agent、MCP、内网穿透均检查手动封禁。`/data/v1/` 的普通公开缓存数据仍不检查来源地址。
+- 密码登录失败（含未知用户名、禁用密码登录）后，仅限制同 IP 的密码登录 10 秒，首次失败返回 401 `LOGIN_FAILED`，冷却期间返回 429 `RATE_LIMITED`。不累计失败次数，不延长已有冷却，冷却到期自动解除；登录验证最多 2 个并发，同 IP 最多 1 个，无等待队列。
+- 会话失效、令牌无效或过期、权限不足、CSRF 错误、Agent 密钥或归属不匹配、OAuth2 授权取消、回调或提供方错误不触发 IP 封禁。无效会话按未登录处理，会话查询与续期接口的会话失效响应清除旧 Cookie；其他私有接口仅返回 401，避免并行旧请求的响应清除新登录 Cookie。
+- 会话与 Bearer 认证共享最多 64 个并发校验许可（请求取消后，已开始的校验仍占用许可直到结束；无效或过期 Bearer 令牌仅走只读索引查询），Agent 控制连接握手最多 64 个并发许可且每来源 IP 每 60 秒最多准入 64 次控制连接握手。认证与握手容量不足返回 429，不封禁其他入口；OAuth2 与 MCP 沿用各自的准入限制。在线心跳另按 API08 限制。
+- 自动冷却与准入状态仅存内存，过期后清理并设置容量上限，不写数据库。封禁管理只展示当前生效的手动封禁与密码登录冷却。
 
 ### 1.9 节点远程操作
 
@@ -339,8 +338,8 @@
 | 权限 | 游客，校验 `state` |
 | 请求 | `code`、`state` |
 | 响应 | 登录成功建立会话并302到 `/admin/servers`；绑定成功302到 `/admin/profile`；失败分别302到 `/login` 或 `/admin/profile` 并带错误代码 |
-| 错误 | `state` 不匹配；该第三方账号未绑定管理员（不自动创建账号）；缺少授权码或换取失败按 §1.8 计数。回调本身带跨站导航，绑定时的管理员身份取自发起时记录的 `state`，不依赖会话 Cookie 随回调发送 |
-| 幂等与副作用 | Cookie 值、查询 state 与内存记录三者一致，state 一次有效；同一 OAuth 实例的全部提供方共享 8 个并发交换许可，覆盖 token 与 userinfo 两阶段，不排队。许可已满时消费本次 state、清除校验 Cookie 并按 exchange_failed 跳转，不计入 WAF 失败。交换完成、异常或请求取消均释放许可。管理员每提供方最多一个绑定，事务内校验，外部账号不可重复绑定。失败跳转的 oauth_error 为 invalid_state、not_bound、exchange_failed、already_bound |
+| 错误 | `state` 不匹配；该第三方账号未绑定管理员（不自动创建账号）；缺少授权码或换取失败不触发封禁。回调本身带跨站导航，绑定时的管理员身份取自发起时记录的 `state`，不依赖会话 Cookie 随回调发送 |
+| 幂等与副作用 | Cookie 值、查询 state 与内存记录三者一致，state 一次有效；同一 OAuth 实例的全部提供方共享 8 个并发交换许可，覆盖 token 与 userinfo 两阶段，不排队。许可已满时消费本次 state、清除校验 Cookie 并按 exchange_failed 跳转，不触发封禁。交换完成、异常或请求取消均释放许可。管理员每提供方最多一个绑定，事务内校验，外部账号不可重复绑定。失败跳转的 oauth_error 为 invalid_state、not_bound、exchange_failed、already_bound |
 | 任务来源 | M20 |
 | 完成状态 | 未开始 |
 
@@ -926,7 +925,7 @@ DDNS域名使用ASCII/Punycode主机名，小写并去末尾点，不接受IP字
 | 方法与路径 | `GET /api/v1/waf` |
 | 权限 | 管理员 |
 | 请求 | `limit`、`offset` |
-| 响应 | `total`；`items`：`ip`、`count`、`last_reason`（`login_failed`、`token_invalid`、`agent_auth_failed`、`manual`、`oauth2_failed`）、`block_identifier`（`user:<id>`、`unknown_user`、`token`、`agent`、`manual`）、`last_blocked_at` |
+| 响应 | `total`；`items`：`ip`、`kind`（`manual`、`login_cooldown`）、`reason`（`manual`、`login_failed`）、`blocked_at`、`expires_at`（手动封禁为 null） |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | M17、A16 |
@@ -962,7 +961,7 @@ DDNS域名使用ASCII/Punycode主机名，小写并去末尾点，不接受IP字
 | `pikalot:admin:*` | API32–API35、API52–API55、API61–API70（仅管理员可签发；扩展接口拒绝令牌） |
 | `pikalot:*` | 全部权限（仅管理员可签发） |
 
-全部 API 令牌由唯一管理员创建，以管理员身份调用接口；历史成员不能通过令牌获得权限。文件管理（API38、API39）同时需要 server:read、server:write 与 server:delete；API25 的 uninstall=true 还需 server:delete。未列出的认证接口默认拒绝令牌，API12–API14、API18、API56–API58 及 `/api/v1/ext/*` 均拒绝令牌。请求携带 Bearer 时优先按令牌认证，不回退 Cookie，也不检查 CSRF；失败计入令牌封禁计数，成功更新 last_used_at。
+全部 API 令牌由唯一管理员创建，以管理员身份调用接口；历史成员不能通过令牌获得权限。文件管理（API38、API39）同时需要 server:read、server:write 与 server:delete；API25 的 uninstall=true 还需 server:delete。未列出的认证接口默认拒绝令牌，API12–API14、API18、API56–API58 及 `/api/v1/ext/*` 均拒绝令牌。请求携带 Bearer 时优先按令牌认证，不回退 Cookie，也不检查 CSRF；无效或过期令牌返回 401，不触发封禁，成功更新 last_used_at。
 
 `server_ids` 非空的令牌只见其节点子集。服务、任务、警报与穿透资源的创建、修改、删除、执行要求实际覆盖为显式列出的子集，全部覆盖、排除式覆盖与 alert_node 均返回403；列表只返回满足该条件的资源，单项范围外返回404。警报的每条条件均须 only，所有 true 节点均为子集。节点级写操作引用 DDNS 配置时按节点范围检查；通知、通知组、DDNS配置本身不受节点限制。引用节点须存在且满足令牌节点范围，通知组、任务、DDNS 等引用须存在；owner_id 保留历史关联，不新增成员权限。
 
@@ -1301,7 +1300,7 @@ P5设置校验：reserved_hosts 为ASCII DNS主机名数组（可用localhost）
 | 断线期间 | 监测结果、任务结果与指标不缓存、不补发 |
 | 时间 | 结果的时间取主控接收时间 |
 
-`Reject` 原因：`auth_failed`（密钥无效）、`owner_mismatch`（UUID 关联到其他账号）。封禁期内的节点接入统一为握手请求返回 HTTP 403（§1.8），不发送 `Reject`。节点记录原因后按重连间隔继续尝试；`reason` 为未知取值时同样记录原值并继续尝试（§10.2）。
+`Reject` 原因：`auth_failed`（密钥无效）、`owner_mismatch`（UUID 关联到其他账号）。手动封禁期内的节点接入返回 HTTP 403，握手准入超限返回 HTTP 429（§1.8），均不发送 `Reject`。节点记录原因后按重连间隔继续尝试；`reason` 为未知取值时同样记录原值并继续尝试（§10.2）。
 
 ### 10.2 基础通道消息
 

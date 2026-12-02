@@ -16,14 +16,9 @@ use axum::{
     routing::{get, post},
     Extension, Router,
 };
-use futures_util::{future::BoxFuture, FutureExt};
+use futures_util::FutureExt;
 use oauth2::{CsrfToken, RedirectUrl};
-use pikalot_core::{
-    account::hash_token,
-    nat::host_from_authority,
-    oauth,
-    waf::{self, Failure},
-};
+use pikalot_core::{account::hash_token, nat::host_from_authority, oauth};
 use serde::Deserialize;
 use serde_json::json;
 use state::{Flow, Pending, States};
@@ -227,17 +222,9 @@ async fn callback(
         .and_then(|(token, _)| oauth.states.lock().unwrap().take(token, Instant::now()));
     let code = query.code.filter(|code| !code.is_empty());
     let Some(pending) = pending else {
-        if code.is_none() {
-            failure(auth, ip, None).await?;
-        }
         return Ok(failed(Flow::Login, "invalid_state", https.0));
     };
-    let owner = match pending.flow {
-        Flow::Login => None,
-        Flow::Bind(user) => Some(user),
-    };
     let Some(code) = code else {
-        failure(auth, ip, owner).await?;
         return Ok(failed(pending.flow, "exchange_failed", https.0));
     };
     let provider = oauth
@@ -253,7 +240,6 @@ async fn callback(
         Ok(id) => id,
         Err(()) => {
             tracing::warn!("OAuth2 提供方请求失败");
-            failure(auth, ip, owner).await?;
             return Ok(failed(pending.flow, "exchange_failed", https.0));
         }
     };
@@ -272,11 +258,6 @@ async fn callback(
             let Some(created) = created else {
                 return Ok(failed(pending.flow, "not_bound", https.0));
             };
-            let ip = ip.0.to_string();
-            waf::clear_login(auth.database(), &ip, created.session.user.id)
-                .boxed()
-                .await
-                .map_err(|_| database_error())?;
             let mut response = redirect(pending.flow.success_path());
             response.headers_mut().append(
                 header::SET_COOKIE,
@@ -304,20 +285,6 @@ async fn callback(
         .headers_mut()
         .append(header::SET_COOKIE, state_cookie("", https.0, true));
     Ok(response)
-}
-
-fn failure(
-    auth: AuthContext,
-    ip: ClientIp,
-    user_id: Option<i64>,
-) -> BoxFuture<'static, Result<(), ApiError>> {
-    Box::pin(async move {
-        let ip = ip.0.to_string();
-        waf::record_failure(auth.database(), &ip, Failure::OAuth(user_id), auth.now_ms())
-            .boxed()
-            .await
-            .map_err(|_| database_error())
-    })
 }
 
 fn failed(flow: Flow, code: &'static str, secure: bool) -> Response {

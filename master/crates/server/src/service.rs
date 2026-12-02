@@ -135,7 +135,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     let database = Arc::new(Database::open(path)?);
     let agent_hub = agent::AgentHub::new(database.clone());
     let auth = account::AuthContext::new(database.clone()).with_relays(agent_hub.relays().clone());
-    let login_tasks = auth.login_tasks();
+    let auth_tasks = auth.auth_tasks();
     let startup_ms = agent_hub.now_ms();
     let listeners = Listeners::new();
     let mut maintenance_stop = None;
@@ -385,7 +385,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         result = startup_and_serve => result,
     };
 
-    auth.stop_login_admission();
+    auth.stop_auth_admission();
     drop(auth);
     agent_hub.relays().stop();
     let deadline = Instant::now() + SHUTDOWN_LIMIT;
@@ -436,7 +436,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         if let Some(mcp) = mcp_handle.take() {
             mcp.wait().await;
         }
-        login_tasks.wait().await;
+        auth_tasks.wait().await;
         agent_hub.shutdown().await;
         let extension_result = match extension_cleanup {
             Some((stop, worker)) => {

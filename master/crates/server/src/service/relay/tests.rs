@@ -549,9 +549,6 @@ async fn handshake_checks_permissions_origin_type_and_concurrent_claim() {
         let unauthed = request(app.port, "POST", &path, body.clone(), None).await;
         assert_eq!(response(unauthed).await.0, 401);
         assert_eq!(app.request("POST", &path, body, &legacy).await.0, 401);
-        pikalot_core::waf::clear_token(&app.database, WEB_IP)
-            .await
-            .unwrap();
     }
     assert_eq!(
         app.data("wrong-token").await.unwrap_err(),
@@ -576,9 +573,6 @@ async fn handshake_checks_permissions_origin_type_and_concurrent_claim() {
         app.browser(&id, "files", &legacy).await.unwrap_err(),
         StatusCode::UNAUTHORIZED
     );
-    pikalot_core::waf::clear_token(&app.database, WEB_IP)
-        .await
-        .unwrap();
     assert_eq!(
         app.browser(&id, "files", &app.other).await.unwrap_err(),
         StatusCode::NOT_FOUND

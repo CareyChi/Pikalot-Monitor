@@ -2,88 +2,121 @@ use super::{
     account::AuthContext,
     http::{ApiError, ClientIp, ErrorCode},
 };
-use pikalot_core::waf;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::IpAddr,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::time::{Duration, Instant};
 
 #[derive(Default)]
-pub(super) struct LoginLocks(Mutex<HashMap<IpAddr, LoginLockEntry>>);
+pub(super) struct LoginLocks(Mutex<HashSet<IpAddr>>);
 
-#[derive(Default)]
-struct LoginLockEntry {
-    mutex: Arc<AsyncMutex<()>>,
-    users: usize,
-}
-
-struct LoginLockLease {
+pub(super) struct LoginLock {
     locks: Arc<LoginLocks>,
     ip: IpAddr,
 }
 
-pub(super) struct LoginLock {
-    _guard: OwnedMutexGuard<()>,
-    _lease: LoginLockLease,
-}
-
 impl LoginLocks {
-    pub(super) async fn lock(self: &Arc<Self>, ip: IpAddr) -> LoginLock {
-        let mutex = {
-            let mut locks = self.0.lock().unwrap();
-            let entry = locks.entry(ip).or_default();
-            entry.users += 1;
-            entry.mutex.clone()
-        };
-        // 排队期间也持有登记，取消时和持锁结束时走同一清理路径。
-        let lease = LoginLockLease {
+    pub(super) fn try_lock(self: &Arc<Self>, ip: IpAddr) -> Option<LoginLock> {
+        let ip = ip.to_canonical();
+        self.0.lock().unwrap().insert(ip).then(|| LoginLock {
             locks: self.clone(),
             ip,
-        };
-        LoginLock {
-            _guard: mutex.lock_owned().await,
-            _lease: lease,
-        }
+        })
     }
 
     #[cfg(test)]
     pub(super) fn users(&self, ip: IpAddr) -> usize {
-        self.0
-            .lock()
-            .unwrap()
-            .get(&ip)
-            .map_or(0, |entry| entry.users)
+        usize::from(self.0.lock().unwrap().contains(&ip.to_canonical()))
     }
 }
 
-impl Drop for LoginLockLease {
+impl Drop for LoginLock {
     fn drop(&mut self) {
-        let mut locks = self.locks.0.lock().unwrap();
-        let entry = locks.get_mut(&self.ip).unwrap();
-        entry.users -= 1;
-        if entry.users == 0 {
-            locks.remove(&self.ip);
-        }
+        self.locks.0.lock().unwrap().remove(&self.ip);
     }
 }
 
 pub(super) async fn check(context: &AuthContext, client_ip: ClientIp) -> Result<(), ApiError> {
-    if waf::is_blocked(
-        context.database(),
-        &client_ip.0.to_string(),
-        context.now_ms(),
-    )
-    .await
-    .map_err(database_error)?
-    {
+    if context.database().waf().is_manually_blocked(client_ip.0) {
         return Err(ApiError::new(ErrorCode::Blocked, "来源 IP 处于封禁期"));
     }
     Ok(())
 }
 
+pub(super) fn limited() -> ApiError {
+    ApiError::new(ErrorCode::RateLimited, "认证请求过于频繁，请稍后重试")
+}
+
+const HANDSHAKE_WINDOW: Duration = Duration::from_secs(60);
+const HANDSHAKE_BURST: usize = 64;
+const MAX_HANDSHAKE_SOURCES: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct HandshakeLimits(Mutex<HandshakeState>);
+
+#[derive(Default)]
+struct HandshakeState {
+    sources: HashMap<IpAddr, (Instant, usize)>,
+    next_cleanup: Option<Instant>,
+}
+
+impl HandshakeLimits {
+    pub(super) fn admit(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.next_cleanup.is_none_or(|next| now >= next) {
+            state
+                .sources
+                .retain(|_, (start, _)| now.duration_since(*start) < HANDSHAKE_WINDOW);
+            state.next_cleanup = Some(now + HANDSHAKE_WINDOW);
+        }
+        let ip = ip.to_canonical();
+        if let Some((start, count)) = state.sources.get_mut(&ip) {
+            if now.duration_since(*start) >= HANDSHAKE_WINDOW {
+                *start = now;
+                *count = 1;
+                return true;
+            }
+            if *count >= HANDSHAKE_BURST {
+                return false;
+            }
+            *count += 1;
+            return true;
+        }
+        if state.sources.len() >= MAX_HANDSHAKE_SOURCES {
+            state
+                .sources
+                .retain(|_, (start, _)| now.duration_since(*start) < HANDSHAKE_WINDOW);
+            if state.sources.len() >= MAX_HANDSHAKE_SOURCES {
+                return false;
+            }
+        }
+        state.sources.insert(ip, (now, 1));
+        true
+    }
+}
+
 pub(super) fn database_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
-    tracing::error!(%error, "操作认证失败记录时发生数据库错误");
+    tracing::error!(%error, "认证或访问防护数据库错误");
     ApiError::new(ErrorCode::Internal, "主控内部错误")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_rate_is_independent_and_recovers_after_window() {
+        let limiter = HandshakeLimits::default();
+        let ip = "192.0.2.1".parse().unwrap();
+        let other = "192.0.2.2".parse().unwrap();
+        let now = Instant::now();
+        for _ in 0..HANDSHAKE_BURST {
+            assert!(limiter.admit(ip, now));
+        }
+        assert!(!limiter.admit(ip, now + Duration::from_secs(59)));
+        assert!(limiter.admit(other, now + Duration::from_secs(59)));
+        assert!(limiter.admit(ip, now + HANDSHAKE_WINDOW));
+    }
 }

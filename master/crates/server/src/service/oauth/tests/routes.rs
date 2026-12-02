@@ -534,7 +534,7 @@ async fn oauth_profile_password_switch_and_unbind_enforce_the_last_binding_and_r
 }
 
 #[tokio::test]
-async fn oauth_callback_failures_use_existing_waf_identifiers_and_never_log_provider_credentials() {
+async fn oauth_callback_failures_do_not_block_or_log_provider_credentials() {
     let app = App::start().await;
     let logs = LogBuffer(Arc::default());
     let subscriber = tracing_subscriber::fmt()
@@ -566,18 +566,13 @@ async fn oauth_callback_failures_use_existing_waf_identifiers_and_never_log_prov
         location(&response),
         "/admin/profile?oauth_error=exchange_failed"
     );
-    app.database.read(|connection| {
-        for (identifier, count) in [("unknown_user", 3), ("user:1", 1)] {
-            let (actual, reason) = connection.query_row(
-                "SELECT count, last_reason FROM waf_records WHERE ip = ?1 AND block_identifier = ?2",
-                [IP, identifier], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            )?;
-            assert_eq!(actual, count);
-            assert_eq!(reason, "oauth2_failed");
-        }
-        Ok(())
-    }).await.unwrap();
-    assert!(waf::is_blocked(&app.database, IP, NOW).await.unwrap());
+    assert!(app
+        .database
+        .waf()
+        .list_records(NOW, 100, 0)
+        .items
+        .is_empty());
+    assert!(!app.database.waf().is_manually_blocked(IP.parse().unwrap()));
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("OAuth2 提供方请求失败"));
     for secret in [

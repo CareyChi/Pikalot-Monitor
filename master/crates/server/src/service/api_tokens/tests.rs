@@ -12,7 +12,6 @@ use axum::{
 use pikalot_core::{
     account,
     storage::{migrations, Database},
-    waf,
 };
 use serde_json::json;
 use std::{
@@ -307,15 +306,16 @@ async fn scope_and_node_limits_are_independent() {
         .0,
         StatusCode::FORBIDDEN
     );
-    assert!(waf::list_records(&app.database, 100, 0)
-        .await
-        .unwrap()
+    assert!(app
+        .database
+        .waf()
+        .list_records(app.clock.load(Ordering::SeqCst), 100, 0)
         .items
         .is_empty());
 }
 
 #[tokio::test]
-async fn invalid_and_expired_tokens_count_as_token_failures() {
+async fn invalid_and_expired_tokens_do_not_block_valid_requests() {
     let app = App::new().await;
     let (_, token) = app.token(&["pikalot:server:read"], &[]).await;
     assert_eq!(
@@ -331,25 +331,12 @@ async fn invalid_and_expired_tokens_count_as_token_failures() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    let records = waf::list_records(&app.database, 100, 0).await.unwrap();
-    assert_eq!(records.items.len(), 1);
-    assert_eq!(records.items[0].block_identifier, "token");
-    assert_eq!(records.items[0].last_reason, "token_invalid");
-    assert_eq!(records.items[0].count, 1);
-    assert_eq!(
-        app.send(
-            "GET",
-            "/api/v1/scoped",
-            false,
-            false,
-            Some(&token),
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    app.clock.store(NOW + 4_000, Ordering::SeqCst);
+    assert!(app
+        .database
+        .waf()
+        .list_records(NOW, 100, 0)
+        .items
+        .is_empty());
     assert_eq!(
         app.send(
             "GET",
@@ -363,9 +350,10 @@ async fn invalid_and_expired_tokens_count_as_token_failures() {
         .0,
         StatusCode::OK
     );
-    assert!(waf::list_records(&app.database, 100, 0)
-        .await
-        .unwrap()
+    assert!(app
+        .database
+        .waf()
+        .list_records(app.clock.load(Ordering::SeqCst), 100, 0)
         .items
         .is_empty());
     app.clock.store(NOW + 86_400_000, Ordering::SeqCst);
@@ -382,14 +370,12 @@ async fn invalid_and_expired_tokens_count_as_token_failures() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        waf::list_records(&app.database, 100, 0)
-            .await
-            .unwrap()
-            .items[0]
-            .count,
-        1
-    );
+    assert!(app
+        .database
+        .waf()
+        .list_records(app.clock.load(Ordering::SeqCst), 100, 0)
+        .items
+        .is_empty());
 }
 
 #[tokio::test]
@@ -455,12 +441,10 @@ async fn malformed_or_duplicate_bearer_never_falls_back_to_cookie() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         app.clock.fetch_add(1_000_000, Ordering::SeqCst);
     }
-    assert_eq!(
-        waf::list_records(&app.database, 100, 0)
-            .await
-            .unwrap()
-            .items[0]
-            .count,
-        3
-    );
+    assert!(app
+        .database
+        .waf()
+        .list_records(app.clock.load(Ordering::SeqCst), 100, 0)
+        .items
+        .is_empty());
 }

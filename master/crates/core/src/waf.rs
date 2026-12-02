@@ -1,189 +1,226 @@
 use crate::storage::{Database, Result};
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::net::IpAddr;
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, RwLock},
+};
 
-const RECORDS_BY_IP: &str =
-    "SELECT block_identifier, count, last_blocked_at FROM waf_records WHERE ip = ?1";
-const LIST_RECORDS: &str =
-    "SELECT ip, count, last_reason, block_identifier, last_blocked_at FROM waf_records
-     WHERE last_blocked_at >= ?1 ORDER BY last_blocked_at DESC LIMIT ?2 OFFSET ?3";
-const COUNT_RECORDS: &str = "SELECT count(*) FROM waf_records WHERE last_blocked_at >= ?1";
-const DELETE_BY_IP: &str = "DELETE FROM waf_records WHERE ip = ?1";
+pub const LOGIN_COOLDOWN_MS: i64 = 10_000;
+const MAX_COOLDOWNS: usize = 4096;
 
-#[derive(Serialize)]
-pub struct Record {
-    pub ip: String,
-    pub count: i64,
-    pub last_reason: String,
-    pub block_identifier: String,
-    pub last_blocked_at: i64,
+#[derive(Clone, Default)]
+pub struct AccessGuard(Arc<RwLock<State>>);
+
+#[derive(Default)]
+struct State {
+    manual: HashMap<IpAddr, i64>,
+    cooldowns: HashMap<IpAddr, i64>,
+    next_cleanup: i64,
 }
 
-#[derive(Serialize)]
+impl State {
+    fn expire(&mut self, now_ms: i64) {
+        if now_ms >= self.next_cleanup {
+            self.cooldowns
+                .retain(|_, &mut start| now_ms < start.saturating_add(LOGIN_COOLDOWN_MS));
+            self.next_cleanup = now_ms.saturating_add(LOGIN_COOLDOWN_MS);
+        }
+    }
+}
+
+impl AccessGuard {
+    pub(crate) fn load(connection: &Connection) -> Result<Self> {
+        let guard = Self::default();
+        guard.reload_manual(connection)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn reload_manual(&self, connection: &Connection) -> Result<()> {
+        // 空库、旧版主库和独立历史库在迁移前没有新版封禁表。
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('waf_records') WHERE name = 'blocked_at')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(());
+        }
+        let mut statement = connection.prepare("SELECT ip, blocked_at FROM waf_records")?;
+        let mut rows = statement.query([])?;
+        let mut manual = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let ip = row.get::<_, String>(0)?.parse::<IpAddr>()?.to_canonical();
+            let timestamp = row.get::<_, i64>(1)?;
+            manual
+                .entry(ip)
+                .and_modify(|at: &mut i64| *at = (*at).max(timestamp))
+                .or_insert(timestamp);
+        }
+        self.0.write().unwrap().manual = manual;
+        Ok(())
+    }
+
+    pub fn is_manually_blocked(&self, ip: IpAddr) -> bool {
+        self.0
+            .read()
+            .unwrap()
+            .manual
+            .contains_key(&ip.to_canonical())
+    }
+
+    pub fn login_limited(&self, ip: IpAddr, now_ms: i64) -> bool {
+        let ip = ip.to_canonical();
+        let mut state = self.0.write().unwrap();
+        state.expire(now_ms);
+        if let Some(&start) = state.cooldowns.get(&ip) {
+            if now_ms < start.saturating_add(LOGIN_COOLDOWN_MS) {
+                return true;
+            }
+            state.cooldowns.remove(&ip);
+        }
+        if state.cooldowns.len() >= MAX_COOLDOWNS {
+            state
+                .cooldowns
+                .retain(|_, &mut start| now_ms < start.saturating_add(LOGIN_COOLDOWN_MS));
+            return state.cooldowns.len() >= MAX_COOLDOWNS;
+        }
+        false
+    }
+
+    pub fn record_login_failure(&self, ip: IpAddr, now_ms: i64) {
+        let ip = ip.to_canonical();
+        let mut state = self.0.write().unwrap();
+        state.expire(now_ms);
+        if state.manual.contains_key(&ip) {
+            return;
+        }
+        if state
+            .cooldowns
+            .get(&ip)
+            .is_some_and(|start| now_ms < start.saturating_add(LOGIN_COOLDOWN_MS))
+        {
+            return;
+        }
+        state.cooldowns.remove(&ip);
+        if state.cooldowns.len() < MAX_COOLDOWNS {
+            state.cooldowns.insert(ip, now_ms);
+        }
+    }
+
+    fn block(&self, ips: &[IpAddr], now_ms: i64) {
+        let mut state = self.0.write().unwrap();
+        for &ip in ips {
+            state.manual.entry(ip).or_insert(now_ms);
+            state.cooldowns.remove(&ip);
+        }
+    }
+
+    fn unblock(&self, ips: &[IpAddr]) {
+        let mut state = self.0.write().unwrap();
+        for ip in ips {
+            state.manual.remove(ip);
+            state.cooldowns.remove(ip);
+        }
+    }
+
+    pub fn list_records(&self, now_ms: i64, limit: usize, offset: usize) -> RecordPage {
+        let mut state = self.0.write().unwrap();
+        state
+            .cooldowns
+            .retain(|_, &mut start| now_ms < start.saturating_add(LOGIN_COOLDOWN_MS));
+        let mut items = state
+            .manual
+            .iter()
+            .map(|(ip, &blocked_at)| Record {
+                ip: *ip,
+                kind: "manual",
+                reason: "manual",
+                blocked_at,
+                expires_at: None,
+            })
+            .chain(state.cooldowns.iter().map(|(ip, &blocked_at)| Record {
+                ip: *ip,
+                kind: "login_cooldown",
+                reason: "login_failed",
+                blocked_at,
+                expires_at: Some(blocked_at.saturating_add(LOGIN_COOLDOWN_MS)),
+            }))
+            .collect::<Vec<_>>();
+        drop(state);
+        items.sort_unstable_by(|a, b| b.blocked_at.cmp(&a.blocked_at).then(a.ip.cmp(&b.ip)));
+        let total = items.len();
+        let items = items.into_iter().skip(offset).take(limit).collect();
+        RecordPage { total, items }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub ip: IpAddr,
+    pub kind: &'static str,
+    pub reason: &'static str,
+    pub blocked_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct RecordPage {
-    pub total: i64,
+    pub total: usize,
     pub items: Vec<Record>,
 }
 
-pub async fn list_records(database: &Database, limit: i64, offset: i64) -> Result<RecordPage> {
-    database
-        .read(move |connection| {
-            let transaction = connection.unchecked_transaction()?;
-            // 时间下界覆盖全部记录，分页与总数均使用时间索引。
-            let total = transaction.query_row(COUNT_RECORDS, [i64::MIN], |row| row.get(0))?;
-            let items = {
-                let mut statement = transaction.prepare(LIST_RECORDS)?;
-                let rows = statement.query_map(params![i64::MIN, limit, offset], |row| {
-                    Ok(Record {
-                        ip: row.get(0)?,
-                        count: row.get(1)?,
-                        last_reason: row.get(2)?,
-                        block_identifier: row.get(3)?,
-                        last_blocked_at: row.get(4)?,
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            transaction.commit()?;
-            Ok(RecordPage { total, items })
-        })
-        .await
+pub async fn block_ips(database: &Database, ips: Vec<IpAddr>, now_ms: i64) -> Result<()> {
+    block_ips_with_completion(database, ips, now_ms, |_| {}).await
 }
 
-pub async fn block_ips(database: &Database, ips: Vec<IpAddr>, now_ms: i64) -> Result<()> {
-    database
-        .write(move |transaction| {
+pub async fn block_ips_with_completion(
+    database: &Database,
+    ips: Vec<IpAddr>,
+    now_ms: i64,
+    complete: impl FnOnce(&[IpAddr]) + Send + 'static,
+) -> Result<()> {
+    let ips: Vec<_> = ips.into_iter().map(|ip| ip.to_canonical()).collect();
+    let guard = database.waf().clone();
+    database.write_with_completion(move |transaction| {
+        let result = (|| {
             let mut statement = transaction.prepare(
-                "INSERT INTO waf_records (ip, block_identifier, last_reason, last_blocked_at)
-                 VALUES (?1, 'manual', 'manual', ?2)
-                 ON CONFLICT (ip, block_identifier) DO UPDATE SET
-                    last_blocked_at = max(last_blocked_at, excluded.last_blocked_at)",
+                "INSERT INTO waf_records (ip, blocked_at) VALUES (?1, ?2) ON CONFLICT(ip) DO NOTHING",
             )?;
-            for ip in ips {
+            for ip in &ips {
                 statement.execute(params![ip.to_string(), now_ms])?;
             }
             Ok(())
+        })();
+        (result, move |committed| {
+            if committed {
+                guard.block(&ips, now_ms);
+                complete(&ips);
+            }
         })
-        .await
+    }).await
 }
 
 pub async fn unblock_ips(database: &Database, ips: Vec<IpAddr>) -> Result<()> {
+    let ips: Vec<_> = ips.into_iter().map(|ip| ip.to_canonical()).collect();
+    let guard = database.waf().clone();
     database
-        .write(move |transaction| {
-            let mut statement = transaction.prepare(DELETE_BY_IP)?;
-            for ip in ips {
-                statement.execute([ip.to_string()])?;
-            }
-            Ok(())
-        })
-        .await
-}
-
-pub enum Failure {
-    Login(Option<i64>),
-    OAuth(Option<i64>),
-    Token,
-    Agent,
-}
-
-pub async fn record_failure(
-    database: &Database,
-    ip: &str,
-    failure: Failure,
-    now_ms: i64,
-) -> Result<()> {
-    let (identifier, reason) = match failure {
-        Failure::Login(Some(id)) => (format!("user:{id}"), "login_failed"),
-        Failure::Login(None) => ("unknown_user".into(), "login_failed"),
-        Failure::OAuth(Some(id)) => (format!("user:{id}"), "oauth2_failed"),
-        Failure::OAuth(None) => ("unknown_user".into(), "oauth2_failed"),
-        Failure::Token => ("token".into(), "token_invalid"),
-        Failure::Agent => ("agent".into(), "agent_auth_failed"),
-    };
-    let ip = ip.to_owned();
-    database
-        .write(move |transaction| {
-            transaction.execute(
-                "INSERT INTO waf_records (ip, block_identifier, count, last_reason, last_blocked_at)
-                 VALUES (?1, ?2, 1, ?3, ?4)
-                 ON CONFLICT (ip, block_identifier) DO UPDATE SET
-                    count = count + (count < 9223372036854775807),
-                    last_reason = excluded.last_reason,
-                    last_blocked_at = max(last_blocked_at, excluded.last_blocked_at)",
-                params![ip, identifier, reason, now_ms],
-            )?;
-            Ok(())
-        })
-        .await
-}
-
-pub async fn is_blocked(database: &Database, ip: &str, now_ms: i64) -> Result<bool> {
-    let ip = ip.to_owned();
-    database
-        .read(move |connection| {
-            let mut statement = connection.prepare(RECORDS_BY_IP)?;
-            let mut rows = statement.query([ip])?;
-            let mut total = 0u128;
-            let mut latest = None::<i64>;
-            while let Some(row) = rows.next()? {
-                if row.get::<_, String>(0)? == "manual" {
-                    return Ok(true);
+        .write_with_completion(move |transaction| {
+            let result = (|| {
+                let mut statement = transaction.prepare("DELETE FROM waf_records WHERE ip = ?1")?;
+                for ip in &ips {
+                    statement.execute([ip.to_string()])?;
                 }
-                let count = u128::try_from(row.get::<_, i64>(1)?)?;
-                total = total.saturating_add(count);
-                let recorded_at = row.get::<_, i64>(2)?;
-                latest = Some(latest.map_or(recorded_at, |time| time.max(recorded_at)));
-            }
-
-            Ok(latest.is_some_and(|time| {
-                // 比较经过时间，避免截止时间超出 i64 时间戳范围。
-                let elapsed_ms = i128::from(now_ms) - i128::from(time);
-                let duration_ms = total.saturating_pow(4).max(3).saturating_mul(1_000);
-                elapsed_ms < 0 || (elapsed_ms as u128) < duration_ms
-            }))
-        })
-        .await
-}
-
-pub async fn clear_login(database: &Database, ip: &str, user_id: i64) -> Result<()> {
-    let ip = ip.to_owned();
-    let identifier = format!("user:{user_id}");
-    database
-        .write(move |transaction| {
-            transaction.execute(
-                "DELETE FROM waf_records WHERE ip = ?1 AND block_identifier IN (?2, 'unknown_user')",
-                params![ip, identifier],
-            )?;
-            Ok(())
-        })
-        .await
-}
-
-pub async fn clear_token(database: &Database, ip: &str) -> Result<()> {
-    let lookup_ip = ip.to_owned();
-    let exists = database
-        .read(move |connection| {
-            Ok(connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM waf_records WHERE ip = ?1 AND block_identifier = 'token')",
-                [lookup_ip],
-                |row| row.get::<_, bool>(0),
-            )?)
-        })
-        .await?;
-    if exists {
-        let ip = ip.to_owned();
-        database
-            .write(move |transaction| {
-                transaction.execute(
-                    "DELETE FROM waf_records WHERE ip = ?1 AND block_identifier = 'token'",
-                    [ip],
-                )?;
                 Ok(())
+            })();
+            (result, move |committed| {
+                if committed {
+                    guard.unblock(&ips);
+                }
             })
-            .await?;
-    }
-    Ok(())
+        })
+        .await
 }
 
 #[cfg(test)]
@@ -191,103 +228,67 @@ mod tests {
     use super::*;
     use crate::storage::migrations;
 
-    async fn setup() -> (tempfile::TempDir, Database) {
+    #[tokio::test]
+    async fn cooldown_is_fixed_and_never_persisted_or_global() {
         let dir = tempfile::tempdir().unwrap();
-        let database = Database::open(dir.path().join("test.db")).unwrap();
-        database.migrate(vec![migrations::core()]).await.unwrap();
-        (dir, database)
+        let path = dir.path().join("test.db");
+        let db = Database::open(path.clone()).unwrap();
+        db.migrate(vec![migrations::core()]).await.unwrap();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        let other = "192.0.2.2".parse().unwrap();
+        db.waf().record_login_failure(ip, 1_000);
+        db.waf().record_login_failure(ip, 9_000);
+        assert!(db.waf().login_limited(ip, 10_999));
+        assert!(!db.waf().is_manually_blocked(ip));
+        assert!(!db.waf().login_limited(other, 10_999));
+        let page = db.waf().list_records(10_999, 100, 0);
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].expires_at, Some(11_000));
+        assert!(!db.waf().login_limited(ip, 11_000));
+        assert_eq!(db.waf().list_records(11_000, 100, 0).total, 0);
+        db.waf().record_login_failure(ip, 12_000);
+        db.close().await.unwrap();
+        let db = Database::open(path).unwrap();
+        assert!(!db.waf().login_limited(ip, 12_001));
     }
 
     #[tokio::test]
-    async fn block_uses_total_count_and_latest_timestamp() {
-        let (_dir, db) = setup().await;
-        let ip = "192.0.2.1";
-        assert!(!is_blocked(&db, ip, 1_000).await.unwrap());
-        record_failure(&db, ip, Failure::Token, 1_000)
-            .await
-            .unwrap();
-        assert!(is_blocked(&db, ip, 3_999).await.unwrap());
-        assert!(!is_blocked(&db, ip, 4_000).await.unwrap());
-
-        record_failure(&db, ip, Failure::Agent, 4_000)
-            .await
-            .unwrap();
-        record_failure(&db, ip, Failure::Token, 5_000)
-            .await
-            .unwrap();
-        assert!(is_blocked(&db, ip, 85_999).await.unwrap());
-        assert!(!is_blocked(&db, ip, 86_000).await.unwrap());
-        assert!(!is_blocked(&db, "192.0.2.2", 5_000).await.unwrap());
+    async fn manual_blocks_persist_and_unblock_clears_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Database::open(path.clone()).unwrap();
+        db.migrate(vec![migrations::core()]).await.unwrap();
+        let ip = "192.0.2.1".parse().unwrap();
+        db.waf().record_login_failure(ip, 1_000);
+        block_ips(&db, vec![ip], 2_000).await.unwrap();
+        block_ips(&db, vec![ip], 3_000).await.unwrap();
+        assert!(db.waf().is_manually_blocked(ip));
+        let record = db.waf().list_records(4_000, 100, 0).items.pop().unwrap();
+        assert_eq!(record.kind, "manual");
+        assert_eq!(record.blocked_at, 2_000);
+        assert_eq!(record.expires_at, None);
+        db.close().await.unwrap();
+        let db = Database::open(path).unwrap();
+        assert!(db.waf().is_manually_blocked(ip));
+        unblock_ips(&db, vec![ip]).await.unwrap();
+        assert!(!db.waf().is_manually_blocked(ip));
+        assert!(!db.waf().login_limited(ip, 4_000));
+        db.waf().record_login_failure(ip, 5_000);
+        unblock_ips(&db, vec![ip]).await.unwrap();
+        assert!(!db.waf().login_limited(ip, 5_001));
     }
 
-    #[tokio::test]
-    async fn huge_counts_and_timestamps_do_not_wrap_and_manual_records_always_block() {
-        let (_dir, db) = setup().await;
-        db.write(|tx| {
-            tx.execute(
-                "INSERT INTO waf_records VALUES
-                 ('192.0.2.1', 'token', ?1, 'token_invalid', ?2),
-                 ('192.0.2.1', 'agent', ?1, 'agent_auth_failed', ?2),
-                 ('192.0.2.2', 'manual', 0, 'manual', ?2),
-                 ('192.0.2.3', 'token', 1, 'token_invalid', ?1)",
-                params![i64::MAX, i64::MIN],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-        record_failure(&db, "192.0.2.1", Failure::Token, i64::MIN + 1)
-            .await
-            .unwrap();
-        assert!(is_blocked(&db, "192.0.2.1", i64::MAX).await.unwrap());
-        assert!(is_blocked(&db, "192.0.2.2", i64::MAX).await.unwrap());
-        assert!(is_blocked(&db, "192.0.2.3", i64::MAX).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn block_query_uses_primary_key_prefix_without_scan() {
-        let (_dir, db) = setup().await;
-        let plan = db
-            .read(|conn| {
-                let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {RECORDS_BY_IP}"))?;
-                let details = statement.query_map(["192.0.2.1"], |row| row.get::<_, String>(3))?;
-                Ok(details.collect::<rusqlite::Result<Vec<_>>>()?)
-            })
-            .await
-            .unwrap();
-        assert!(
-            plan.iter()
-                .any(|line| line.contains("SEARCH waf_records") && line.contains("(ip=?)")),
-            "{plan:?}"
-        );
-        assert!(plan.iter().all(|line| !line.contains("SCAN")), "{plan:?}");
-    }
-
-    #[tokio::test]
-    async fn page_and_total_use_timestamp_index_without_scan() {
-        let (_dir, db) = setup().await;
-        db.read(|connection| {
-            for (sql, bindings) in [
-                (LIST_RECORDS, vec![i64::MIN, 25, 0]),
-                (COUNT_RECORDS, vec![i64::MIN]),
-            ] {
-                let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                let details = statement.query_map(rusqlite::params_from_iter(bindings), |row| {
-                    row.get::<_, String>(3)
-                })?;
-                let plan = details.collect::<rusqlite::Result<Vec<_>>>()?;
-                assert!(
-                    plan.iter().any(|line| {
-                        line.contains("SEARCH waf_records")
-                            && line.contains("idx_waf_records_last_blocked_at")
-                    }),
-                    "{plan:?}"
-                );
-                assert!(plan.iter().all(|line| !line.contains("SCAN")), "{plan:?}");
-            }
-            Ok(())
-        })
-        .await
-        .unwrap();
+    #[test]
+    fn temporary_state_is_bounded_and_expiry_restores_admission() {
+        let guard = AccessGuard::default();
+        for n in 0..MAX_COOLDOWNS {
+            let ip = IpAddr::V4(std::net::Ipv4Addr::from(0xc0000000 + n as u32));
+            guard.record_login_failure(ip, 1_000);
+        }
+        let other = "198.51.100.1".parse().unwrap();
+        assert!(guard.login_limited(other, 1_001));
+        assert_eq!(guard.list_records(1_001, 1, 0).total, MAX_COOLDOWNS);
+        assert!(!guard.login_limited(other, 11_000));
+        assert_eq!(guard.list_records(11_000, 1, 0).total, 0);
     }
 }

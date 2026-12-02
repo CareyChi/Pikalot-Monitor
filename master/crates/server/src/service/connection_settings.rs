@@ -287,6 +287,7 @@ impl ConnectionMigrationService {
                     message: "新端口监听失败".into(),
                     fields: None,
                     detail: Some(error.to_string()),
+                    set_cookie: None,
                 });
             }
             opened_new_port = true;

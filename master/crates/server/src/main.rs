@@ -407,7 +407,7 @@ mod tests {
             assert!(!migrations::check(&path, &groups).unwrap());
             let connection = open_read_only(&path).unwrap();
             for (table, expected) in [
-                ("schema_migrations_core", 4),
+                ("schema_migrations_core", 5),
                 ("schema_migrations_traffic", 2),
                 ("schema_migrations_netcard", 1),
             ] {
