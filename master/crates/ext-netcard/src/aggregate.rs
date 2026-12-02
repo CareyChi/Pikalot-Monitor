@@ -11,6 +11,58 @@ pub struct Group {
     pub service_ids: Vec<i64>,
 }
 
+/// 将已有分组键和名称规范为三网运营商键，同时保留各组的手选服务映射。
+pub fn normalize_groups(groups: Vec<Group>) -> Vec<Group> {
+    let mut normalized = vec![
+        Group {
+            key: "ct".into(),
+            name: "电信".into(),
+            service_ids: Vec::new(),
+        },
+        Group {
+            key: "cu".into(),
+            name: "联通".into(),
+            service_ids: Vec::new(),
+        },
+        Group {
+            key: "cm".into(),
+            name: "移动".into(),
+            service_ids: Vec::new(),
+        },
+    ];
+    let mut seen = [HashSet::new(), HashSet::new(), HashSet::new()];
+    for group in groups {
+        let key = operator_key(&group.key).or_else(|| operator_key(&group.name));
+        let Some(key) = key else {
+            continue;
+        };
+        let index = match key {
+            "ct" => 0,
+            "cu" => 1,
+            "cm" => 2,
+            _ => unreachable!(),
+        };
+        for service_id in group.service_ids {
+            if seen[index].insert(service_id) {
+                normalized[index].service_ids.push(service_id);
+            }
+        }
+    }
+    normalized
+}
+
+pub fn operator_key(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "ct" | "telecom" | "china telecom" | "china_telecom" | "china-telecom" | "电信"
+        | "中国电信" => Some("ct"),
+        "cu" | "unicom" | "china unicom" | "china_unicom" | "china-unicom" | "联通"
+        | "中国联通" => Some("cu"),
+        "cm" | "mobile" | "china mobile" | "china_mobile" | "china-mobile" | "移动"
+        | "中国移动" => Some("cm"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub auto_by_operator: bool,
@@ -93,11 +145,6 @@ pub fn aggregate<R: MonitoringReader>(
     let mut summary = settings.empty_summary(now_ms);
     let start = summary.window_start;
     let end = now_ms.min(start + i64::from(settings.window_hours) * 3_600_000);
-    let manual_selected: HashSet<_> = settings
-        .groups
-        .iter()
-        .flat_map(|group| group.service_ids.iter().copied())
-        .collect();
     let targets: HashSet<_> = reader
         .targets()?
         .into_iter()
@@ -109,25 +156,30 @@ pub fn aggregate<R: MonitoringReader>(
         } else {
             BTreeMap::new()
         };
-        let group_ids: Vec<&[i64]> = settings
+        let uncategorized: HashSet<i64> = automatic
+            .get("other")
+            .map(|ids| ids.iter().copied().collect())
+            .unwrap_or_default();
+        let group_ids: Vec<Vec<i64>> = settings
             .groups
             .iter()
             .map(|group| {
                 if settings.auto_by_operator {
-                    automatic.get(&group.key).map(Vec::as_slice).unwrap_or(&[])
+                    match automatic.get(&group.key).filter(|ids| !ids.is_empty()) {
+                        Some(ids) => ids.clone(),
+                        None => group
+                            .service_ids
+                            .iter()
+                            .copied()
+                            .filter(|id| uncategorized.contains(id))
+                            .collect(),
+                    }
                 } else {
-                    group.service_ids.as_slice()
+                    group.service_ids.clone()
                 }
             })
             .collect();
-        let selected: HashSet<i64> = if settings.auto_by_operator {
-            group_ids
-                .iter()
-                .flat_map(|ids| ids.iter().copied())
-                .collect()
-        } else {
-            manual_selected.clone()
-        };
+        let selected: HashSet<i64> = group_ids.iter().flatten().copied().collect();
         let mut series = HashMap::<i64, Vec<MonitoringSample>>::new();
         if !selected.is_empty() || settings.reference_service_id.is_some() {
             for point in reader.history(node.id, now_ms - DAY_MS, now_ms + 1)? {
@@ -159,7 +211,6 @@ pub fn aggregate<R: MonitoringReader>(
             let mut positive = Vec::new();
             for ((point, delay), loss) in points.iter().zip(delays).zip(loss) {
                 if (start..=end).contains(&point.ts) {
-                    let loss = point.packet_loss.unwrap_or(loss);
                     stats.loss_sum += loss;
                     stats.loss_count += 1;
                     stats.has_non_total_loss |= loss != 100.0;
@@ -184,7 +235,7 @@ pub fn aggregate<R: MonitoringReader>(
             let mut seen = HashSet::new();
             for id in ids {
                 if let Some(stats) = metrics
-                    .get(id)
+                    .get(&id)
                     .filter(|s| s.loss_count > 0 && seen.insert(id))
                 {
                     if stats.delay_count > 0 {
@@ -318,8 +369,60 @@ mod tests {
         assert_eq!(loss[53], 25.3);
     }
 
+    #[test]
+    fn normalizes_legacy_carrier_groups_and_preserves_unique_service_mappings() {
+        assert_eq!(
+            normalize_groups(vec![
+                Group {
+                    key: "telecom".into(),
+                    name: "old label".into(),
+                    service_ids: vec![1, 2],
+                },
+                Group {
+                    key: "old-telecom-key".into(),
+                    name: "China Telecom".into(),
+                    service_ids: vec![2, 6],
+                },
+                Group {
+                    key: "old-unicom-key".into(),
+                    name: "中国联通".into(),
+                    service_ids: vec![3],
+                },
+                Group {
+                    key: "cm".into(),
+                    name: "old mobile label".into(),
+                    service_ids: vec![4],
+                },
+                Group {
+                    key: "legacy".into(),
+                    name: "Legacy".into(),
+                    service_ids: vec![5],
+                },
+            ]),
+            [
+                Group {
+                    key: "ct".into(),
+                    name: "电信".into(),
+                    service_ids: vec![1, 2, 6],
+                },
+                Group {
+                    key: "cu".into(),
+                    name: "联通".into(),
+                    service_ids: vec![3],
+                },
+                Group {
+                    key: "cm".into(),
+                    name: "移动".into(),
+                    service_ids: vec![4],
+                },
+            ]
+        );
+    }
+
     struct Fixture {
         rows: Vec<(i64, i64, i64, Option<f64>)>,
+        stored_packet_loss: Option<f64>,
+        automatic: BTreeMap<String, Vec<i64>>,
         fail: bool,
     }
 
@@ -343,7 +446,7 @@ mod tests {
             &self,
             _node_id: i64,
         ) -> Result<BTreeMap<String, Vec<i64>>, Self::Error> {
-            Ok(BTreeMap::from([("ct".into(), vec![1, 2])]))
+            Ok(self.automatic.clone())
         }
 
         fn history(
@@ -364,7 +467,7 @@ mod tests {
                             ts,
                             service_id,
                             latency_ms,
-                            packet_loss: None,
+                            packet_loss: self.stored_packet_loss,
                         },
                     )
                 })
@@ -407,6 +510,8 @@ mod tests {
                 (4, 1, START - 1, Some(10.0)),
                 (4, 1, START, Some(0.0)),
             ],
+            stored_packet_loss: Some(0.0),
+            automatic: BTreeMap::from([("ct".into(), vec![1, 2])]),
             fail: false,
         };
         let summary = aggregate(&fixture, &settings(), end + HOUR).unwrap();
@@ -431,11 +536,37 @@ mod tests {
     fn propagates_history_failure() {
         let fixture = Fixture {
             rows: vec![],
+            stored_packet_loss: Some(0.0),
+            automatic: BTreeMap::new(),
             fail: true,
         };
         assert_eq!(
             aggregate(&fixture, &settings(), START).unwrap_err(),
             "读取失败"
         );
+    }
+
+    #[test]
+    fn automatic_groups_fall_back_to_manual_mapping_only_when_unmatched() {
+        let mut settings = settings();
+        settings.auto_by_operator = true;
+        settings.groups[0].service_ids = vec![1, 3];
+        let legacy = Fixture {
+            rows: vec![(1, 1, START, Some(20.0)), (1, 3, START, Some(80.0))],
+            stored_packet_loss: Some(0.0),
+            automatic: BTreeMap::from([("other".into(), vec![1])]),
+            fail: false,
+        };
+        let summary = aggregate(&legacy, &settings, START + HOUR).unwrap();
+        assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(20.0));
+
+        let classified = Fixture {
+            rows: vec![(1, 1, START, Some(20.0)), (1, 2, START, Some(40.0))],
+            stored_packet_loss: Some(0.0),
+            automatic: BTreeMap::from([("ct".into(), vec![2]), ("other".into(), vec![1])]),
+            fail: false,
+        };
+        let summary = aggregate(&classified, &settings, START + HOUR).unwrap();
+        assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(40.0));
     }
 }

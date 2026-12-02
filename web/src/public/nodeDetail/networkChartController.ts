@@ -3,6 +3,14 @@ import type { HistoryRange } from '../../theme-sdk/parse'
 import { measureYAxisSize } from './format'
 import { formatNetworkXAxisTick } from './networkData'
 
+export interface NetworkChartHoverState {
+  readonly idx: number
+  readonly left: number
+  readonly top: number
+  readonly plotWidth: number
+  readonly plotHeight: number
+}
+
 export interface NetworkChartParams {
   readonly data: uPlot.AlignedData
   readonly seriesColors: ReadonlyArray<string>
@@ -10,6 +18,7 @@ export interface NetworkChartParams {
   readonly range: HistoryRange
   readonly maxLatencyMs: number
   readonly height: number
+  readonly onHover?: (state: NetworkChartHoverState | null) => void
 }
 
 export interface NetworkChartController {
@@ -85,27 +94,27 @@ export function createNetworkChartController(
     const axisFont = `${axisFontSize}px ${fontFamily}`
     const yAxisGap = 8
 
-    const seriesOpts: uPlot.Series[] = [
-      {},
-      ...current.seriesColors.map((colorVar): uPlot.Series => {
-        const stroke = resolveCssColor(el, colorVar) || axisTextColor
-        return {
-          scale: 'y',
-          stroke,
-          width: 1.5,
-          points: { show: false },
-          spanGaps: false,
-        }
-      }),
-    ]
+    const seriesOpts: uPlot.Series[] = [{}]
 
+    // 单选时丢包面积在延迟线下层渲染，无独立彩色边线，使用右侧百分比轴（docs/ui.md §3.4）
     if (current.showLossOverlay) {
-      const lossStroke = resolveCssColor(el, '--pk-net-loss-color') || axisTextColor
+      const lossColor = resolveCssColor(el, '--pk-net-loss-color') || axisTextColor
       seriesOpts.push({
         scale: 'loss',
-        stroke: withAlpha(lossStroke, 0.55),
-        fill: withAlpha(lossStroke, 0.16),
-        width: 1,
+        stroke: 'transparent',
+        fill: withAlpha(lossColor, 0.25),
+        width: 0,
+        points: { show: false },
+        spanGaps: false,
+      })
+    }
+
+    for (const colorVar of current.seriesColors) {
+      const stroke = resolveCssColor(el, colorVar) || axisTextColor
+      seriesOpts.push({
+        scale: 'y',
+        stroke,
+        width: 1.5,
         points: { show: false },
         spanGaps: false,
       })
@@ -181,11 +190,48 @@ export function createNetworkChartController(
       height: current.height,
       padding: [10, current.showLossOverlay ? 4 : 12, 0, 0],
       legend: { show: false },
-      cursor: { show: false },
+      cursor: {
+        show: true,
+        x: true,
+        y: false,
+        drag: { x: false, y: false },
+        points: {
+          show: true,
+          size: 6,
+        },
+      },
       select: { show: false, left: 0, top: 0, width: 0, height: 0 },
       scales,
       axes,
       series: seriesOpts,
+      hooks: {
+        setCursor: [
+          (u) => {
+            const idx = u.cursor.idx
+            const left = u.cursor.left
+            const top = u.cursor.top
+            if (
+              idx === null ||
+              idx === undefined ||
+              left === undefined ||
+              top === undefined ||
+              left < 0 ||
+              top < 0
+            ) {
+              current.onHover?.(null)
+              return
+            }
+            const pxRatio = uPlot.pxRatio || 1
+            current.onHover?.({
+              idx,
+              left: u.bbox.left / pxRatio + left,
+              top: u.bbox.top / pxRatio + top,
+              plotWidth: u.width,
+              plotHeight: u.height,
+            })
+          },
+        ],
+      },
     }
   }
 
@@ -199,6 +245,7 @@ export function createNetworkChartController(
 
   function destroyPlot(): void {
     cancelPendingResize()
+    current.onHover?.(null)
     if (chart) {
       chart.destroy()
       chart = null

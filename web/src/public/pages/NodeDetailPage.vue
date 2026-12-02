@@ -242,6 +242,20 @@ function goHome(): void {
           </div>
 
           <div class="pk-meta-item">
+            <span class="pk-meta-label">{{ t('nodeDetail.fields.bootTime') }}</span>
+            <span class="pk-meta-value pk-tabular-nums">
+              {{ formatLocalDateTime(currentNode.host.bootTime) }}
+            </span>
+          </div>
+
+          <div class="pk-meta-item">
+            <span class="pk-meta-label">{{ t('nodeDetail.fields.lastReport') }}</span>
+            <span class="pk-meta-value pk-tabular-nums">
+              {{ formatLocalDateTime(currentNode.lastActive) }}
+            </span>
+          </div>
+
+          <div class="pk-meta-item">
             <span class="pk-meta-label">{{ t('nodeDetail.fields.uptime') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
               {{ formatUptime(currentNode.live.uptime, currentLocale) }}
@@ -308,9 +322,7 @@ function goHome(): void {
               {{ formatCpuInfo(currentNode.host.cpuModel, currentNode.host.cpuCores, currentLocale) }}
             </span>
           </div>
-        </div>
 
-        <div class="pk-detail-meta-row">
           <div class="pk-meta-item">
             <span class="pk-meta-label">{{ t('nodeDetail.fields.load') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
@@ -329,22 +341,6 @@ function goHome(): void {
             <span class="pk-meta-label">{{ t('nodeDetail.fields.download') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
               {{ formatBinaryBytes(currentNode.live.netDownTotal) }}
-            </span>
-          </div>
-        </div>
-
-        <div class="pk-detail-meta-row">
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.bootTime') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatLocalDateTime(currentNode.host.bootTime) }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.lastReport') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatLocalDateTime(currentNode.lastActive) }}
             </span>
           </div>
         </div>

@@ -181,6 +181,9 @@ defineExpose({
           <th class="pk-col-name">
             {{ t('services.columns.name') }}
           </th>
+          <th class="pk-col-actions">
+            {{ t('services.columns.actions') }}
+          </th>
           <th class="pk-col-target">
             {{ t('services.columns.target') }}
           </th>
@@ -205,9 +208,6 @@ defineExpose({
           </th>
           <th class="pk-col-servers">
             {{ t('services.columns.recoverTasks') }}
-          </th>
-          <th class="pk-col-actions">
-            {{ t('services.columns.actions') }}
           </th>
         </tr>
       </thead>
@@ -238,33 +238,6 @@ defineExpose({
               {{ service.name }}
             </div>
           </td>
-          <td class="pk-col-target">
-            <div class="pk-cell-target">
-              {{ service.target }}
-            </div>
-          </td>
-          <td class="pk-cell-nowrap">{{ t(`services.operators.${service.operator}`) }}</td>
-          <td class="pk-cell-nowrap">{{ service.ip_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</td>
-          <td class="pk-col-cover pk-cell-nowrap">
-            {{ serviceCoverLabel(service) }}
-          </td>
-          <td class="pk-col-servers">
-            <span class="pk-cell-servers">{{ formatServerIdsList(service.server_ids) }}</span>
-          </td>
-          <td class="pk-col-type pk-cell-nowrap">
-            {{ serviceTypeLabel(service) }}
-          </td>
-          <td class="pk-col-interval pk-cell-nowrap">
-            {{ service.interval_secs }}
-          </td>
-          <td>{{ service.notification_group_id ?? '—' }}</td>
-          <td>{{ t(service.enable_trigger_tasks ? 'notifications.yes' : 'notifications.no') }}</td>
-          <td class="pk-col-servers">
-            {{ formatServerIdsList(service.failure_task_ids) }}
-          </td>
-          <td class="pk-col-servers">
-            {{ formatServerIdsList(service.recover_task_ids) }}
-          </td>
           <td class="pk-col-actions">
             <div class="pk-row-actions">
               <PkButton
@@ -292,6 +265,33 @@ defineExpose({
                 />
               </PkButton>
             </div>
+          </td>
+          <td class="pk-col-target">
+            <div class="pk-cell-target">
+              {{ service.target }}
+            </div>
+          </td>
+          <td class="pk-cell-nowrap">{{ t(`services.operators.${service.operator}`) }}</td>
+          <td class="pk-cell-nowrap">{{ service.ip_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</td>
+          <td class="pk-col-cover pk-cell-nowrap">
+            {{ serviceCoverLabel(service) }}
+          </td>
+          <td class="pk-col-servers">
+            <span class="pk-cell-servers">{{ formatServerIdsList(service.server_ids) }}</span>
+          </td>
+          <td class="pk-col-type pk-cell-nowrap">
+            {{ serviceTypeLabel(service) }}
+          </td>
+          <td class="pk-col-interval pk-cell-nowrap">
+            {{ service.interval_secs }}
+          </td>
+          <td>{{ service.notification_group_id ?? '—' }}</td>
+          <td>{{ t(service.enable_trigger_tasks ? 'notifications.yes' : 'notifications.no') }}</td>
+          <td class="pk-col-servers">
+            {{ formatServerIdsList(service.failure_task_ids) }}
+          </td>
+          <td class="pk-col-servers">
+            {{ formatServerIdsList(service.recover_task_ids) }}
           </td>
         </tr>
       </tbody>

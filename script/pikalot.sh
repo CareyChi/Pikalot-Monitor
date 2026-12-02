@@ -1268,11 +1268,76 @@ install_master_update_service() {
     install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$MASTER_UPDATE_DIR/requests" || return 1
     install -o root -g root -m 0755 -- "$manager" "$MASTER_UPDATE_DIR/manager.sh.new" || return 1
     mv -fT -- "$MASTER_UPDATE_DIR/manager.sh.new" "$MASTER_UPDATE_DIR/manager.sh" || return 1
-    cat > "$MASTER_UPDATE_DIR/run.sh.new" <<'EOF'
+    cat > "$MASTER_UPDATE_DIR/timer.sh.new" <<'EOF' || return 1
 #!/bin/bash
 set -eu
 cd /opt/pikalot/master-update
-if [[ ! -e requests/update && ! -e requests/auto ]]; then exit 0; fi
+unit=/etc/systemd/system/pikalot-master-update.timer
+exec 9>timer.lock
+flock -x 9
+
+mode="$1"
+if [[ "$mode" == reconcile ]]; then
+    mode=off
+    if [[ -f automatic || -f requests/auto ]]; then mode=on; fi
+fi
+
+case "$mode" in
+    on)
+        cat > "$unit" <<'UNIT'
+[Unit]
+Description=Pikalot Monitor Automatic Update
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00
+Persistent=true
+Unit=pikalot-master-update.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+        systemctl daemon-reload
+        systemctl enable --now pikalot-master-update.timer
+        systemctl is-enabled --quiet pikalot-master-update.timer
+        systemctl is-active --quiet pikalot-master-update.timer
+        touch automatic
+        ;;
+    off)
+        if [[ -f "$unit" ]]; then
+            systemctl disable --now pikalot-master-update.timer
+            rm -f -- "$unit"
+            systemctl daemon-reload
+        elif systemctl is-active --quiet pikalot-master-update.timer; then
+            systemctl stop pikalot-master-update.timer
+        fi
+        rm -f -- automatic
+        ;;
+    *) exit 1 ;;
+esac
+rm -f -- requests/auto
+EOF
+    mv -fT -- "$MASTER_UPDATE_DIR/timer.sh.new" "$MASTER_UPDATE_DIR/timer.sh" || return 1
+    cat > "$MASTER_UPDATE_DIR/run.sh.new" <<'EOF' || return 1
+#!/bin/bash
+set -eu
+cd /opt/pikalot/master-update
+timer_result=0
+handled_timer=0
+for mode in on off; do
+    request="requests/auto-$mode"
+    if [[ ! -e "$request" && ! -L "$request" ]]; then continue; fi
+    handled_timer=1
+    if /bin/bash ./timer.sh "$mode"; then
+        printf '%s\n' "$mode" > timer-result.new
+    else
+        printf 'failed\n' > timer-result.new
+        timer_result=1
+    fi
+    mv -fT -- timer-result.new timer-result
+    rm -f -- "$request"
+done
+if [[ ! -e requests/update ]] && (( handled_timer == 1 )); then exit "$timer_result"; fi
+if [[ ! -e requests/update && ! -f automatic ]]; then exit 0; fi
 printf 'running\n' > status
 rm -f -- requests/update
 if /bin/bash ./manager.sh upgrade master --non-interactive; then
@@ -1284,7 +1349,7 @@ fi
 EOF
     chmod 0755 "$MASTER_UPDATE_DIR/run.sh.new" &&
         mv -fT -- "$MASTER_UPDATE_DIR/run.sh.new" "$MASTER_UPDATE_DIR/run.sh" || return 1
-    cat > "$MASTER_UPDATE_UNIT.service" <<EOF
+    cat > "$MASTER_UPDATE_UNIT.service" <<EOF || return 1
 [Unit]
 Description=Pikalot Monitor Master Update
 After=network-online.target
@@ -1295,30 +1360,32 @@ Type=oneshot
 ExecStart=/bin/bash ${MASTER_UPDATE_DIR}/run.sh
 TimeoutStartSec=30min
 EOF
-    cat > "$MASTER_UPDATE_UNIT.path" <<EOF
+    cat > "$MASTER_UPDATE_UNIT.path" <<EOF || return 1
 [Unit]
-Description=Pikalot Monitor Manual Update Requests
+Description=Pikalot Monitor Master Update Requests
 
 [Path]
 PathExists=${MASTER_UPDATE_DIR}/requests/update
+PathExists=${MASTER_UPDATE_DIR}/requests/auto-on
+PathExists=${MASTER_UPDATE_DIR}/requests/auto-off
 Unit=pikalot-master-update.service
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    cat > "$MASTER_UPDATE_UNIT.timer" <<EOF
-[Unit]
-Description=Pikalot Monitor Automatic Update
+    systemctl daemon-reload &&
+        /bin/bash "$MASTER_UPDATE_DIR/timer.sh" reconcile &&
+        systemctl enable --now pikalot-master-update.path
+}
 
-[Timer]
-OnCalendar=*-*-* 00,06,12,18:00:00
-Persistent=true
-Unit=pikalot-master-update.service
-
-[Install]
-WantedBy=timers.target
-EOF
-    systemctl daemon-reload && systemctl enable --now pikalot-master-update.path pikalot-master-update.timer
+remove_master_update_service() {
+    systemctl disable --now pikalot-master-update.path >/dev/null 2>&1 || true
+    if [[ -f "$MASTER_UPDATE_UNIT.timer" ]]; then
+        systemctl disable --now pikalot-master-update.timer >/dev/null 2>&1 || true
+    fi
+    systemctl stop pikalot-master-update.service >/dev/null 2>&1 || true
+    rm -f -- "$MASTER_UPDATE_UNIT.service" "$MASTER_UPDATE_UNIT.path" "$MASTER_UPDATE_UNIT.timer"
+    rm -rf -- "$MASTER_UPDATE_DIR"
 }
 
 write_master_config_file() {
@@ -1630,7 +1697,7 @@ cmd_install_master() {
     local arch
     arch="$(detect_arch)"
     check_root
-    check_commands curl tar sha256sum systemctl useradd id chown chmod runuser
+    check_commands curl tar sha256sum systemctl useradd id chown chmod runuser flock timeout
 
     if is_component_installed master; then
         report_already_installed master
@@ -1690,11 +1757,15 @@ cmd_install_master() {
     local modified_master_config=0
     local config_backup=""
     local created_master_unit=0
+    local created_master_update=0
     local db_existed=0
     local ran_init=0
     [[ -f "${effective_data_dir}/pikalot.db" ]] && db_existed=1
 
     rollback_master_install() {
+        if (( created_master_update == 1 )); then
+            remove_master_update_service
+        fi
         if (( created_master_unit == 1 )); then
             systemctl disable --now "$MASTER_SERVICE" >/dev/null 2>&1 || true
             rm -f -- "$MASTER_UNIT"
@@ -1903,7 +1974,12 @@ cmd_install_master() {
     if ! systemctl enable --now "$MASTER_SERVICE"; then
         fail_master_install "启动服务" "systemctl enable --now ${MASTER_SERVICE} 失败"
     fi
-    install_master_update_service "$work_dir/pikalot.sh" || die "$EXIT_FAIL" "安装主控升级服务失败"
+    if [[ ! -e "$MASTER_UPDATE_DIR" && ! -e "$MASTER_UPDATE_UNIT.service" &&
+          ! -e "$MASTER_UPDATE_UNIT.path" && ! -e "$MASTER_UPDATE_UNIT.timer" ]]; then
+        created_master_update=1
+    fi
+    install_master_update_service "$work_dir/pikalot.sh" ||
+        fail_master_install "安装主控升级服务" "无法设置更新请求入口"
 
     printf '\n主控 v%s 安装完成并已启动。\n' "$target_version"
     if (( config_existed == 1 )); then
@@ -2339,12 +2415,16 @@ cmd_upgrade() {
         if [[ -n "$staged_config" ]]; then
             mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
         fi
-        if [[ "$component" == master && ! -f "$MASTER_UPDATE_DIR/manager.sh" ]]; then
-            local manager_work
-            manager_work="$(mktemp -d)" || die "$EXIT_FAIL" "创建升级服务目录失败"
-            TMP_DIRS+=("$manager_work")
-            if ! prepare_master_update_manager "$current_version" "$manager_work" ||
-                ! install_master_update_service "$manager_work/pikalot.sh"; then
+        if [[ "$component" == master ]]; then
+            local manager="$MASTER_UPDATE_DIR/manager.sh" manager_work
+            if [[ ! -f "$manager" ]]; then
+                manager_work="$(mktemp -d)" || die "$EXIT_FAIL" "创建升级服务目录失败"
+                TMP_DIRS+=("$manager_work")
+                prepare_master_update_manager "$current_version" "$manager_work" ||
+                    die "$EXIT_VERIFY" "主控升级管理脚本校验失败"
+                manager="$manager_work/pikalot.sh"
+            fi
+            if ! install_master_update_service "$manager"; then
                 die "$EXIT_FAIL" "安装主控升级服务失败"
             fi
         fi
@@ -2492,10 +2572,7 @@ cmd_uninstall() {
 
     if (( installed == 1 )); then
         if [[ "$component" == master ]]; then
-            systemctl disable --now pikalot-master-update.path pikalot-master-update.timer >/dev/null 2>&1 || true
-            systemctl stop pikalot-master-update.service >/dev/null 2>&1 || true
-            rm -f -- "$MASTER_UPDATE_UNIT.service" "$MASTER_UPDATE_UNIT.path" "$MASTER_UPDATE_UNIT.timer"
-            rm -rf -- "$MASTER_UPDATE_DIR"
+            remove_master_update_service
         fi
         systemctl disable --now "$service_name" >/dev/null 2>&1 || true
         rm -f -- "$unit_path"

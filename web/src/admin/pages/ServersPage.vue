@@ -351,6 +351,9 @@ onUnmounted(() => {
           </th>
           <th>{{ t('servers.columns.id') }}</th>
           <th>{{ t('servers.columns.name') }}</th>
+          <th class="pk-col-actions">
+            {{ t('servers.columns.actions') }}
+          </th>
           <th>{{ t('servers.columns.owner') }}</th>
           <th>{{ t('servers.columns.ip') }}</th>
           <th>{{ t('servers.columns.connected') }}</th>
@@ -359,9 +362,6 @@ onUnmounted(() => {
           <th>{{ t('servers.columns.hiddenForGuest') }}</th>
           <th>{{ t('servers.columns.note') }}</th>
           <th>{{ t('servers.columns.uuid') }}</th>
-          <th class="pk-col-actions">
-            {{ t('servers.columns.actions') }}
-          </th>
         </tr>
       </template>
 
@@ -399,6 +399,38 @@ onUnmounted(() => {
           >
             {{ t('servers.badges.noLargePacket') }}
           </p>
+        </td>
+
+        <td class="pk-col-actions">
+          <div class="pk-row-actions">
+            <PkButton
+              variant="outline"
+              icon-only
+              :aria-label="t('servers.actions.edit')"
+              @click="openEdit(server)"
+            >
+              <Pencil
+                :size="16"
+                aria-hidden="true"
+              />
+            </PkButton>
+            <ServerRowMenu
+              @terminal="openTerminal(server)"
+              @config="openConfig(server)"
+              @install-command="onInstallCommandSelect"
+            />
+            <PkButton
+              variant="danger"
+              icon-only
+              :aria-label="t('servers.actions.delete')"
+              @click="openDeleteSingle(server)"
+            >
+              <Trash2
+                :size="16"
+                aria-hidden="true"
+              />
+            </PkButton>
+          </div>
         </td>
 
         <td>
@@ -513,38 +545,6 @@ onUnmounted(() => {
               aria-hidden="true"
             />
           </PkButton>
-        </td>
-
-        <td class="pk-col-actions">
-          <div class="pk-row-actions">
-            <PkButton
-              variant="outline"
-              icon-only
-              :aria-label="t('servers.actions.edit')"
-              @click="openEdit(server)"
-            >
-              <Pencil
-                :size="16"
-                aria-hidden="true"
-              />
-            </PkButton>
-            <ServerRowMenu
-              @terminal="openTerminal(server)"
-              @config="openConfig(server)"
-              @install-command="onInstallCommandSelect"
-            />
-            <PkButton
-              variant="danger"
-              icon-only
-              :aria-label="t('servers.actions.delete')"
-              @click="openDeleteSingle(server)"
-            >
-              <Trash2
-                :size="16"
-                aria-hidden="true"
-              />
-            </PkButton>
-          </div>
         </td>
       </tr>
     </PkTable>

@@ -5,7 +5,15 @@ import { describe, expect, test } from 'vitest'
 import { i18n } from '../i18n'
 import { createAppRouter } from '../shared/router'
 import SettingsTabs from './components/SettingsTabs.vue'
-import { getAdminNavItems, getSettingsTabItems } from './navigation'
+import {
+  ADMIN_DEFAULT_GENERAL_PATH,
+  getAdminNavItems,
+  getSettingsTabItems,
+  isAdminSystemPath,
+  isValidAdminGeneralPath,
+  resolveAdminSection,
+  resolveGeneralReturnPath,
+} from './navigation'
 import { adminRoutes } from './routes'
 
 const p5Routes = [
@@ -43,6 +51,30 @@ describe('P5 导航与路由', () => {
     })
     const adminRoot = adminRoutes.find((route) => route.path === '/admin')
     expect(adminRoot?.children?.some((route) => route.path === 'settings/users')).toBe(false)
+    expect(adminRoot?.children?.some((route) => route.path === 'profile')).toBe(false)
+  })
+
+  test('常规/系统分段归属与最近常规路由回退逻辑正确', () => {
+    expect(isAdminSystemPath('/admin/settings')).toBe(true)
+    expect(isAdminSystemPath('/admin/settings/netcard')).toBe(true)
+    expect(isAdminSystemPath('/admin/settings/themes/default')).toBe(true)
+    expect(isAdminSystemPath('/admin/servers')).toBe(false)
+
+    expect(resolveAdminSection('/admin/settings')).toBe('system')
+    expect(resolveAdminSection('/admin/settings/waf')).toBe('system')
+    expect(resolveAdminSection('/admin/alert-rules')).toBe('general')
+
+    expect(isValidAdminGeneralPath('/admin/tasks')).toBe(true)
+    expect(isValidAdminGeneralPath('/admin/alert-rules?page=2')).toBe(true)
+    expect(isValidAdminGeneralPath('/admin/settings')).toBe(false)
+    expect(isValidAdminGeneralPath('/admin/profile')).toBe(false)
+    expect(isValidAdminGeneralPath('/unknown')).toBe(false)
+
+    expect(resolveGeneralReturnPath('/admin/ddns')).toBe('/admin/ddns')
+    expect(resolveGeneralReturnPath('/admin/notifications?tab=1')).toBe('/admin/notifications?tab=1')
+    expect(resolveGeneralReturnPath(null)).toBe(ADMIN_DEFAULT_GENERAL_PATH)
+    expect(resolveGeneralReturnPath('/admin/settings')).toBe(ADMIN_DEFAULT_GENERAL_PATH)
+    expect(resolveGeneralReturnPath('/admin/profile')).toBe(ADMIN_DEFAULT_GENERAL_PATH)
   })
 
   test.each(p5Routes)('已登录管理员可以访问 %s', async (path, name) => {

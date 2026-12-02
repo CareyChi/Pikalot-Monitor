@@ -67,7 +67,7 @@ describe('router 路由表与权限守卫', () => {
     expect(router.currentRoute.value.query.redirect).toBe('/admin/settings')
   })
 
-  test('管理员可访问服务器、个人信息与系统设置页', async () => {
+  test('管理员可访问服务器与系统设置页，已移除的个人信息路径跳回首页', async () => {
     const session = createMockSession({ isAuthenticated: true })
     const router = createAppRouter({
       history: createMemoryHistory(),
@@ -77,15 +77,16 @@ describe('router 路由表与权限守卫', () => {
     await router.push('/admin')
     expect(router.currentRoute.value.name).toBe('admin-servers')
 
+    expect(router.hasRoute('admin-profile')).toBe(false)
     await router.push('/admin/profile')
-    expect(router.currentRoute.value.name).toBe('admin-profile')
+    expect(router.currentRoute.value.path).toBe('/')
 
     await router.push('/admin/settings')
     expect(router.currentRoute.value.name).toBe('admin-settings')
   })
 
   test('resolveSafeRedirect 只接受站内相对路径', () => {
-    expect(resolveSafeRedirect('/admin/profile?tab=1')).toBe('/admin/profile?tab=1')
+    expect(resolveSafeRedirect('/admin/settings?tab=1')).toBe('/admin/settings?tab=1')
     expect(resolveSafeRedirect('https://example.com/evil')).toBe('/admin/servers')
     expect(resolveSafeRedirect('//example.com/evil')).toBe('/admin/servers')
     expect(resolveSafeRedirect(undefined)).toBe('/admin/servers')

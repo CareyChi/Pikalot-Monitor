@@ -390,7 +390,7 @@ defineExpose({
 }
 
 .pk-region-tabs__indicator--animated {
-  transition: transform 500ms ease-in-out, width 500ms ease-in-out;
+  transition: transform 200ms ease-in-out, width 200ms ease-in-out;
 }
 
 .pk-region-tab {
@@ -410,7 +410,7 @@ defineExpose({
   line-height: 1.5;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 500ms ease-in-out;
+  transition: color 200ms ease-in-out;
 }
 
 .pk-region-tab:hover:not(.pk-region-tab--active) {

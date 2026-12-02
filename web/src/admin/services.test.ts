@@ -556,6 +556,20 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
     expect(listHtml).toContain('1(10)')
     expect(listHtml).toContain('覆盖全部')
 
+    const headers = [...listHtml.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) =>
+      m[1]!.replace(/<[^>]+>/g, '').trim(),
+    )
+    const nameColIndex = headers.indexOf('名称')
+    expect(nameColIndex).toBeGreaterThan(-1)
+    expect(headers[nameColIndex + 1]).toBe('操作')
+
+    const bodyRow = [...listHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)]
+      .map((m) => m[1]!)
+      .find((row) => row.includes('<td')) ?? ''
+    const cells = [...bodyRow.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]!)
+    expect(cells[nameColIndex]).toContain('Example HTTPS')
+    expect(cells[nameColIndex + 1]).toContain('pk-row-actions')
+
     const deleteApp = createSSRApp({
       render: () =>
         h(ServiceDeleteDialog, {

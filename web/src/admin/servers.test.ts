@@ -769,6 +769,13 @@ describe('ServersPage 渲染检查', () => {
     expect(idxDelete).toBeLessThan(idxForce)
     expect(idxForce).toBeLessThan(idxBatch)
     expect(idxBatch).toBeLessThan(idxInstall)
+
+    const headers = [...html.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) =>
+      m[1]!.replace(/<[^>]+>/g, '').trim(),
+    )
+    const nameColIndex = headers.indexOf('名称')
+    expect(nameColIndex).toBeGreaterThan(-1)
+    expect(headers[nameColIndex + 1]).toBe('操作')
   })
 })
 

@@ -206,6 +206,7 @@ defineExpose({
         <NetworkChart
           v-if="chartModel.hasAnyPoints"
           :data="chartModel.data"
+          :visible-services="chartModel.visibleServices"
           :series-colors="chartSeriesColors"
           :show-loss-overlay="chartModel.showLossOverlay"
           :range="range"

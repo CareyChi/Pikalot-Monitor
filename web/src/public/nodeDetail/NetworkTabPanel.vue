@@ -98,7 +98,7 @@ defineExpose({
   --pk-net-series-7: var(--pk-status-red);
   --pk-net-series-8: var(--pk-warning);
   --pk-net-series-9: var(--pk-status-yellow);
-  --pk-net-loss-color: var(--pk-status-red);
+  --pk-net-loss-color: var(--pk-status-yellow);
 
   display: flex;
   flex-direction: column;

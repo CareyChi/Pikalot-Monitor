@@ -468,8 +468,18 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     expect(authHtml).toContain('0.1.0')
     expect(authHtml).toContain('debian 12')
     expect(authHtml).toContain('JP')
-    expect(authHtml.indexOf('运行时间')).toBeLessThan(authHtml.indexOf('版本'))
-    expect(authHtml.indexOf('版本')).toBeLessThan(authHtml.indexOf('架构'))
+    // 第一行字段顺序：状态 -> 启动时间 -> 最后上报时间 -> 运行时间 -> 版本 -> 架构 -> 内存 -> 磁盘 -> 区域
+    const row1Order = ['状态', '启动时间', '最后上报时间', '运行时间', '版本', '架构', '内存', '磁盘', '区域']
+    for (let i = 1; i < row1Order.length; i += 1) {
+      expect(authHtml.indexOf(row1Order[i - 1]!)).toBeLessThan(authHtml.indexOf(row1Order[i]!))
+    }
+    // 第二行字段顺序：系统 -> CPU -> Load -> 上传 -> 下载
+    const row2Order = ['系统', 'CPU', 'Load', '上传', '下载']
+    for (let i = 1; i < row2Order.length; i += 1) {
+      expect(authHtml.indexOf(row2Order[i - 1]!)).toBeLessThan(authHtml.indexOf(row2Order[i]!))
+    }
+    // 启动时间、最后上报时间在运行时间左边；Load、上传、下载在 CPU 右边且与系统同行（两行布局）
+    expect(authHtml.match(/class="pk-detail-meta-row"/g)).toHaveLength(2)
   })
 
   test('首次加载中显示加载指示且不跳转；节点不存在、无效 ID 或退出后隐藏节点不可见时跳回首页', async () => {

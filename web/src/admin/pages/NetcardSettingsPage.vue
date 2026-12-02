@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowDown, ArrowUp, X } from '@lucide/vue'
+import { X } from '@lucide/vue'
 import {
   PkBadge,
   PkButton,
@@ -18,6 +18,7 @@ import SettingsTabs from '../components/SettingsTabs.vue'
 import { useAdminHttp } from '../http'
 import {
   createNetcardController,
+  getNetcardOperatorLabelKey,
   REFERENCE_SERVICE_NONE,
 } from '../netcard'
 import { useToast } from '../useToast'
@@ -73,7 +74,7 @@ async function onSubmit(): Promise<void> {
   }
 }
 
-function getGroupFieldError(index: number, field?: 'name' | 'service_ids'): string | undefined {
+function getGroupFieldError(index: number, field?: 'service_ids'): string | undefined {
   const key = field ? `groups.${index}.${field}` : `groups.${index}`
   return controller.fieldErrors.value[key]
 }
@@ -206,17 +207,7 @@ defineExpose({
           {{ controller.fieldErrors.value.groups }}
         </p>
 
-        <div
-          v-if="controller.form.groups.length === 0"
-          class="pk-netcard-groups-empty"
-        >
-          <PkEmpty :text="t('settings.netcard.groups.empty')" />
-        </div>
-
-        <div
-          v-else
-          class="pk-netcard-groups"
-        >
+        <div class="pk-netcard-groups">
           <div
             v-for="(group, index) in controller.form.groups"
             :key="group.uid"
@@ -224,55 +215,14 @@ defineExpose({
           >
             <div class="pk-netcard-group-card__header">
               <span class="pk-netcard-group-card__title">
-                {{ group.name.trim() || t('settings.netcard.groups.unnamed', { index: index + 1 }) }}
+                {{ t(getNetcardOperatorLabelKey(group.key)) }}
               </span>
-              <div class="pk-netcard-group-card__actions">
-                <PkButton
-                  variant="outline"
-                  size="sm"
-                  icon-only
-                  type="button"
-                  :disabled="index === 0"
-                  :aria-label="t('settings.netcard.actions.moveUp', { name: group.name || group.key || index + 1 })"
-                  @click="controller.moveGroup(index, -1)"
-                >
-                  <ArrowUp
-                    :size="14"
-                    aria-hidden="true"
-                  />
-                </PkButton>
-                <PkButton
-                  variant="outline"
-                  size="sm"
-                  icon-only
-                  type="button"
-                  :disabled="index === controller.form.groups.length - 1"
-                  :aria-label="t('settings.netcard.actions.moveDown', { name: group.name || group.key || index + 1 })"
-                  @click="controller.moveGroup(index, 1)"
-                >
-                  <ArrowDown
-                    :size="14"
-                    aria-hidden="true"
-                  />
-                </PkButton>
-              </div>
             </div>
 
-            <div class="pk-netcard-field">
-              <label
-                class="pk-netcard-field__label"
-                :for="`netcard-group-name-${group.uid}`"
-              >
-                {{ t('settings.netcard.fields.groupName') }}
-              </label>
-              <PkInput
-                :id="`netcard-group-name-${group.uid}`"
-                v-model="group.name"
-                :error="getGroupFieldError(index, 'name')"
-              />
-            </div>
-
-            <div v-if="!controller.form.auto_by_operator" class="pk-netcard-field">
+            <div
+              v-if="!controller.form.auto_by_operator"
+              class="pk-netcard-field"
+            >
               <label
                 class="pk-netcard-field__label"
                 :for="`netcard-group-services-${group.uid}`"

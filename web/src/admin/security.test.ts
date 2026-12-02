@@ -5,7 +5,13 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, test, vi } from 'vitest'
 import { i18n } from '../i18n'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
-import { getAdminUserMenuItems, getSettingsTabItems } from './navigation'
+import AdminLayout from './AdminLayout.vue'
+import {
+  getAdminNavItems,
+  getSettingsTabItems,
+  isAdminSystemPath,
+  resolveAdminSection,
+} from './navigation'
 import {
   createOnlineUsersController,
   formatOnlineUserBlockError,
@@ -44,14 +50,20 @@ describe('在线用户与 WAF 权限与导航', () => {
     expect(onlineUsersRoute?.meta).toEqual({ area: 'admin', access: 'authenticated' })
     expect(wafRoute?.path).toBe('settings/waf')
     expect(wafRoute?.meta).toEqual({ area: 'admin', access: 'authenticated' })
+
+    const navPaths = getAdminNavItems().flatMap((item) =>
+      item.children ? item.children.map((child) => child.to) : [item.to],
+    )
+    expect(navPaths).not.toContain('/admin/settings/online-users')
+    expect(navPaths).not.toContain('/admin/settings/waf')
   })
 
-  test('管理员用户菜单显示系统设置入口，设置分段标签按文档顺序排列', () => {
-    const adminMenu = getAdminUserMenuItems({
-      username: 'admin-user',
-      t: (key) => i18n.global.t(key),
-    })
-    expect(adminMenu.some((item) => item.key === 'settings')).toBe(true)
+  test('系统分段导航判定与设置分段标签按文档顺序排列，且顶栏提供登出入口', async () => {
+    expect(isAdminSystemPath('/admin/settings/online-users')).toBe(true)
+    expect(isAdminSystemPath('/admin/settings/waf')).toBe(true)
+    expect(resolveAdminSection('/admin/settings/online-users')).toBe('system')
+    expect(resolveAdminSection('/admin/settings/waf')).toBe('system')
+    expect(resolveAdminSection('/admin/servers')).toBe('general')
 
     const tabs = getSettingsTabItems()
     expect(tabs.map((item) => item.value)).toEqual(['system', 'traffic', 'netcard', 'themes', 'online-users', 'waf', 'api-tokens'])
@@ -64,6 +76,32 @@ describe('在线用户与 WAF 权限与导航', () => {
       '/admin/settings/waf',
       '/admin/settings/api-tokens',
     ])
+
+    const pinia = createPinia()
+    const session = useSessionStore(pinia)
+    session.user = { id: 1, username: 'admin-user', role: 'admin' }
+    const logoutSpy = vi.spyOn(session, 'logout').mockResolvedValue()
+    const router = await createAdminTestRouter('/admin/settings/waf')
+    const replaceSpy = vi.spyOn(router, 'replace').mockResolvedValue()
+    let layoutVm: { handleLogout: () => Promise<void> } | null = null
+    const app = createSSRApp({ render: () => h(AdminLayout) })
+    app.use(pinia)
+    app.use(i18n)
+    app.use(router)
+    app.mixin({
+      created() {
+        const internal = (this as unknown as { $: { type: unknown; setupState: unknown } }).$
+        if (internal.type === AdminLayout) {
+          layoutVm = internal.setupState as { handleLogout: () => Promise<void> }
+        }
+      },
+    })
+    const html = await renderToString(app)
+    expect(html).toContain('登出')
+    expect(html).toContain('admin-user')
+    await layoutVm!.handleLogout()
+    expect(logoutSpy).toHaveBeenCalledOnce()
+    expect(replaceSpy).toHaveBeenCalledWith({ name: 'login' })
   })
 })
 

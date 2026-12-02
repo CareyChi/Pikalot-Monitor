@@ -29,9 +29,17 @@ export interface NetcardServiceOption {
   target: string
 }
 
+export const NETCARD_FIXED_OPERATORS = [
+  { key: 'ct', name: '电信', labelKey: 'services.operators.ct' },
+  { key: 'cu', name: '联通', labelKey: 'services.operators.cu' },
+  { key: 'cm', name: '移动', labelKey: 'services.operators.cm' },
+] as const
+
+export type NetcardOperatorKey = (typeof NETCARD_FIXED_OPERATORS)[number]['key']
+
 export interface NetcardGroupFormItem {
   uid: number
-  key: string
+  key: NetcardOperatorKey
   name: string
   service_ids: number[]
 }
@@ -39,6 +47,7 @@ export interface NetcardGroupFormItem {
 export interface NetcardFormState {
   auto_by_operator: boolean
   groups: NetcardGroupFormItem[]
+  legacy_groups: NetcardGroup[]
   window_start: string
   window_hours: string
   reference_service_id: string
@@ -61,6 +70,90 @@ function allocateGroupUid(): number {
   return uid
 }
 
+/** 将历史组键或组名识别为标准运营商代码 */
+export function resolveNetcardOperatorKey(raw: string): NetcardOperatorKey | null {
+  switch (raw.trim().toLowerCase()) {
+    case 'ct':
+    case 'telecom':
+    case 'china telecom':
+    case 'china_telecom':
+    case 'china-telecom':
+    case '电信':
+    case '中国电信':
+      return 'ct'
+    case 'cu':
+    case 'unicom':
+    case 'china unicom':
+    case 'china_unicom':
+    case 'china-unicom':
+    case '联通':
+    case '中国联通':
+      return 'cu'
+    case 'cm':
+    case 'mobile':
+    case 'china mobile':
+    case 'china_mobile':
+    case 'china-mobile':
+    case '移动':
+    case '中国移动':
+      return 'cm'
+    default:
+      return null
+  }
+}
+
+/** 返回运营商代码对应的界面文案键 */
+export function getNetcardOperatorLabelKey(key: NetcardOperatorKey): string {
+  const found = NETCARD_FIXED_OPERATORS.find((item) => item.key === key)
+  return found ? found.labelKey : `services.operators.${key}`
+}
+
+/**
+ * 按固定三网顺序（ct、cu、cm）规范化分组：
+ * - 已有旧组按运营商代码或名称规范化并保留手选 service_ids（去重保序）
+ * - 缺失的运营商组初始化为空映射
+ * - 非三网遗留组原样保留在 legacy 中，保存时写回，不丢弃
+ */
+export function normalizeNetcardGroups(groups: NetcardGroup[]): {
+  fixed: Array<{ key: NetcardOperatorKey; name: string; service_ids: number[] }>
+  legacy: NetcardGroup[]
+} {
+  const fixed = NETCARD_FIXED_OPERATORS.map((op) => ({
+    key: op.key,
+    name: op.name,
+    service_ids: [] as number[],
+  }))
+  const seenByOperator: Record<NetcardOperatorKey, Set<number>> = {
+    ct: new Set(),
+    cu: new Set(),
+    cm: new Set(),
+  }
+  const legacy: NetcardGroup[] = []
+
+  for (const group of groups) {
+    const operatorKey = resolveNetcardOperatorKey(group.key) ?? resolveNetcardOperatorKey(group.name)
+    if (!operatorKey) {
+      legacy.push({
+        key: group.key,
+        name: group.name,
+        service_ids: [...group.service_ids],
+      })
+      continue
+    }
+    const target = fixed.find((item) => item.key === operatorKey)
+    if (!target) continue
+    const seen = seenByOperator[operatorKey]
+    for (const id of group.service_ids) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        target.service_ids.push(id)
+      }
+    }
+  }
+
+  return { fixed, legacy }
+}
+
 /** 校验北京时间 HH:MM（00:00–23:59） */
 export function isValidWindowStart(raw: string): boolean {
   return TIME_HHMM_RE.test(raw.trim())
@@ -75,16 +168,18 @@ export function parseWindowHours(raw: string): number | null {
   return value
 }
 
-/** 将接口设置对象转为表单状态 */
+/** 将接口设置对象转为表单状态（固定三组顺序并保留既有映射） */
 export function createNetcardFormFromSettings(settings: NetcardSettings): NetcardFormState {
+  const { fixed, legacy } = normalizeNetcardGroups(settings.groups)
   return {
     auto_by_operator: settings.auto_by_operator,
-    groups: settings.groups.map((group) => ({
+    groups: fixed.map((group) => ({
       uid: allocateGroupUid(),
       key: group.key,
       name: group.name,
       service_ids: [...group.service_ids],
     })),
+    legacy_groups: legacy,
     window_start: settings.window_start,
     window_hours: String(settings.window_hours),
     reference_service_id:
@@ -96,28 +191,22 @@ export function createNetcardFormFromSettings(settings: NetcardSettings): Netcar
 
 /**
  * 判断字段错误键能否定位到页面上的输入框或分组卡片（键为点号路径）。
- * 与 NetcardSettingsPage.vue 的渲染位置保持一致：分组级、分组名、分组监测目标、时间窗与对照目标。
+ * 与 NetcardSettingsPage.vue 的渲染位置保持一致：分组级、分组监测目标、时间窗与对照目标。
  */
 export function isNetcardFieldPlaced(field: string, groupCount: number): boolean {
   if (['groups', 'window_start', 'window_hours', 'reference_service_id'].includes(field)) {
     return true
   }
-  const match = /^groups\.(\d+)(?:\.(name|service_ids))?$/.exec(field)
+  const match = /^groups\.(\d+)(?:\.service_ids)?$/.exec(field)
   return match !== null && Number(match[1]) < groupCount
 }
 
-/** 前端基础校验，返回字段错误映射（键为点号路径，如 groups.0.name） */
+/** 前端基础校验，返回字段错误映射 */
 export function validateNetcardForm(
   form: NetcardFormState,
   t: (key: string) => string,
 ): Record<string, string> {
   const errors: Record<string, string> = {}
-
-  form.groups.forEach((group, index) => {
-    if (!group.name.trim()) {
-      errors[`groups.${index}.name`] = t('settings.netcard.validation.groupNameRequired')
-    }
-  })
 
   if (!isValidWindowStart(form.window_start)) {
     errors.window_start = t('settings.netcard.validation.windowStartFormat')
@@ -141,13 +230,20 @@ export function buildNetcardSettingsPayload(form: NetcardFormState): NetcardSett
     }
   }
 
+  const fixedGroups: NetcardGroup[] = form.groups.map((group) => ({
+    key: group.key,
+    name: group.name,
+    service_ids: [...group.service_ids],
+  }))
+  const legacyGroups: NetcardGroup[] = form.legacy_groups.map((group) => ({
+    key: group.key,
+    name: group.name,
+    service_ids: [...group.service_ids],
+  }))
+
   return {
     auto_by_operator: form.auto_by_operator,
-    groups: form.groups.map((group) => ({
-      key: group.key,
-      name: group.name.trim(),
-      service_ids: [...group.service_ids],
-    })),
+    groups: [...fixedGroups, ...legacyGroups],
     window_start: form.window_start.trim(),
     window_hours: parseWindowHours(form.window_hours) ?? 12,
     reference_service_id: referenceServiceId,
@@ -170,6 +266,7 @@ export function createNetcardController(deps: NetcardControllerDeps) {
   const form = reactive<NetcardFormState>({
     auto_by_operator: true,
     groups: [],
+    legacy_groups: [],
     window_start: '',
     window_hours: '',
     reference_service_id: REFERENCE_SERVICE_NONE,
@@ -179,6 +276,7 @@ export function createNetcardController(deps: NetcardControllerDeps) {
     const next = createNetcardFormFromSettings(settings)
     form.auto_by_operator = next.auto_by_operator
     form.groups = next.groups
+    form.legacy_groups = next.legacy_groups
     form.window_start = next.window_start
     form.window_hours = next.window_hours
     form.reference_service_id = next.reference_service_id
@@ -239,16 +337,6 @@ export function createNetcardController(deps: NetcardControllerDeps) {
     themeUnusedNoticed.value = true
   }
 
-  function moveGroup(index: number, delta: -1 | 1): void {
-    const target = index + delta
-    if (index < 0 || index >= form.groups.length) return
-    if (target < 0 || target >= form.groups.length) return
-    const [item] = form.groups.splice(index, 1)
-    if (!item) return
-    form.groups.splice(target, 0, item)
-    fieldErrors.value = {}
-  }
-
   async function save(): Promise<boolean> {
     formError.value = ''
     fieldErrors.value = {}
@@ -300,7 +388,6 @@ export function createNetcardController(deps: NetcardControllerDeps) {
     load,
     setModuleEnabled,
     dismissThemeUnusedNotice,
-    moveGroup,
     save,
   }
 }

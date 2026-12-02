@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { ChevronDown, Menu, User, X } from '@lucide/vue'
+import { ChevronDown, Menu, X } from '@lucide/vue'
 import { useSessionStore } from '../shared'
 import { PkButton, PkDropdownMenu } from '../ui'
 import AdminBrand from './components/AdminBrand.vue'
@@ -10,7 +10,16 @@ import AdminThemeToggle from './components/AdminThemeToggle.vue'
 import { useAdminClock } from './clock'
 import { fetchAdminMeta, injectDashboardCustomCode } from './dashboardCustomCode'
 import { useAdminHttp } from './http'
-import { getAdminNavItems, getAdminUserMenuItems, type AdminNavItem } from './navigation'
+import {
+  ADMIN_DEFAULT_SYSTEM_PATH,
+  getAdminNavItems,
+  getSettingsTabItems,
+  isValidAdminGeneralPath,
+  resolveAdminSection,
+  resolveGeneralReturnPath,
+  type AdminNavItem,
+  type AdminSection,
+} from './navigation'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -26,14 +35,20 @@ let metaAbortController: AbortController | null = null
 
 const username = computed(() => session.user?.username ?? '')
 const navItems = computed(() => getAdminNavItems())
-const userMenuItems = computed(() =>
-  getAdminUserMenuItems({
-    username: username.value,
-    t,
-  }),
+const settingsTabItems = computed(() => getSettingsTabItems())
+const activeSection = computed<AdminSection>(() => resolveAdminSection(route.path))
+const lastGeneralPath = ref<string | null>(
+  isValidAdminGeneralPath(route.fullPath) ? route.fullPath : null,
 )
 
 function isNavActive(to: string): boolean {
+  return route.path === to || route.path.startsWith(`${to}/`)
+}
+
+function isSettingsTabActive(to: string): boolean {
+  if (to === ADMIN_DEFAULT_SYSTEM_PATH) {
+    return route.path === ADMIN_DEFAULT_SYSTEM_PATH
+  }
   return route.path === to || route.path.startsWith(`${to}/`)
 }
 
@@ -48,6 +63,29 @@ function navMenuItems(children: AdminNavItem[]) {
 function onNavSelect(path: string): void {
   closeDrawer()
   void router.push(path)
+}
+
+async function switchSection(section: AdminSection): Promise<void> {
+  if (section === activeSection.value) return
+  if (section === 'system') {
+    await router.push(ADMIN_DEFAULT_SYSTEM_PATH)
+    return
+  }
+  await router.push(resolveGeneralReturnPath(lastGeneralPath.value))
+}
+
+function onSectionKeydown(event: KeyboardEvent, current: AdminSection): void {
+  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    event.preventDefault()
+    const next: AdminSection = current === 'general' ? 'system' : 'general'
+    void switchSection(next)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    void switchSection('general')
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    void switchSection('system')
+  }
 }
 
 function closeDrawer() {
@@ -69,20 +107,6 @@ async function handleLogout() {
   }
 }
 
-async function onUserMenuSelect(key: string) {
-  if (key === 'profile') {
-    await router.push({ name: 'admin-profile' })
-    return
-  }
-  if (key === 'settings') {
-    await router.push({ name: 'admin-settings' })
-    return
-  }
-  if (key === 'logout') {
-    await handleLogout()
-  }
-}
-
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && drawerOpen.value) {
     closeDrawer()
@@ -91,8 +115,11 @@ function onKeydown(event: KeyboardEvent) {
 
 watch(
   () => route.fullPath,
-  () => {
+  (nextFullPath) => {
     closeDrawer()
+    if (isValidAdminGeneralPath(nextFullPath)) {
+      lastGeneralPath.value = nextFullPath
+    }
   },
 )
 
@@ -111,6 +138,13 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
   metaAbortController?.abort()
   metaAbortController = null
+})
+
+defineExpose({
+  activeSection,
+  lastGeneralPath,
+  switchSection,
+  handleLogout,
 })
 </script>
 
@@ -131,27 +165,14 @@ onUnmounted(() => {
 
             <AdminThemeToggle />
 
-            <PkDropdownMenu
-              :items="userMenuItems"
-              align="end"
-              @select="onUserMenuSelect"
+            <button
+              type="button"
+              class="pk-admin-link pk-admin-logout-btn"
+              :disabled="loggingOut"
+              @click="handleLogout"
             >
-              <template #trigger>
-                <PkButton
-                  variant="outline"
-                  size="sm"
-                  icon-only
-                  circle
-                  :disabled="loggingOut"
-                  :aria-label="t('admin.nav.userMenu')"
-                >
-                  <User
-                    :size="16"
-                    aria-hidden="true"
-                  />
-                </PkButton>
-              </template>
-            </PkDropdownMenu>
+              {{ t('admin.nav.logout') }}
+            </button>
 
             <PkButton
               class="pk-admin-menu-btn"
@@ -171,18 +192,62 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="pk-admin-header__welcome">
-          <p class="pk-admin-greeting">
-            <span aria-hidden="true">👋</span>
-            {{ t('admin.greeting', { name: username }) }}
-          </p>
-          <p class="pk-admin-clock">
-            <span class="pk-admin-clock__label">{{ t('admin.currentTime') }}</span>
-            <span class="pk-admin-clock__value">{{ currentTime }}</span>
-          </p>
+        <div class="pk-admin-header__middle">
+          <div class="pk-admin-header__welcome">
+            <p class="pk-admin-greeting">
+              <span aria-hidden="true">👋</span>
+              {{ t('admin.greeting', { name: username }) }}
+            </p>
+            <p class="pk-admin-clock">
+              <span class="pk-admin-clock__label">{{ t('admin.currentTime') }}</span>
+              <span class="pk-admin-clock__value">{{ currentTime }}</span>
+            </p>
+          </div>
+
+          <div
+            class="pk-admin-section-switch"
+            :class="{ 'pk-admin-section-switch--system': activeSection === 'system' }"
+            role="tablist"
+            :aria-label="t('admin.nav.sectionLabel')"
+          >
+            <span
+              class="pk-admin-section-switch__thumb"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              role="tab"
+              class="pk-admin-section-switch__btn"
+              :class="{ 'pk-admin-section-switch__btn--active': activeSection === 'general' }"
+              :aria-selected="activeSection === 'general'"
+              :tabindex="activeSection === 'general' ? 0 : -1"
+              @click="switchSection('general')"
+              @keydown="onSectionKeydown($event, 'general')"
+            >
+              {{ t('admin.nav.general') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="pk-admin-section-switch__btn"
+              :class="{ 'pk-admin-section-switch__btn--active': activeSection === 'system' }"
+              :aria-selected="activeSection === 'system'"
+              :tabindex="activeSection === 'system' ? 0 : -1"
+              @click="switchSection('system')"
+              @keydown="onSectionKeydown($event, 'system')"
+            >
+              {{ t('admin.nav.system') }}
+            </button>
+          </div>
+
+          <div
+            class="pk-admin-header__spacer"
+            aria-hidden="true"
+          />
         </div>
 
         <nav
+          v-if="activeSection === 'general'"
           class="pk-admin-nav"
           :aria-label="t('admin.nav.menu')"
         >
@@ -253,7 +318,45 @@ onUnmounted(() => {
             />
           </PkButton>
         </div>
+
+        <div
+          class="pk-admin-section-switch pk-admin-section-switch--drawer"
+          :class="{ 'pk-admin-section-switch--system': activeSection === 'system' }"
+          role="tablist"
+          :aria-label="t('admin.nav.sectionLabel')"
+        >
+          <span
+            class="pk-admin-section-switch__thumb"
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            role="tab"
+            class="pk-admin-section-switch__btn"
+            :class="{ 'pk-admin-section-switch__btn--active': activeSection === 'general' }"
+            :aria-selected="activeSection === 'general'"
+            :tabindex="activeSection === 'general' ? 0 : -1"
+            @click="switchSection('general')"
+            @keydown="onSectionKeydown($event, 'general')"
+          >
+            {{ t('admin.nav.general') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="pk-admin-section-switch__btn"
+            :class="{ 'pk-admin-section-switch__btn--active': activeSection === 'system' }"
+            :aria-selected="activeSection === 'system'"
+            :tabindex="activeSection === 'system' ? 0 : -1"
+            @click="switchSection('system')"
+            @keydown="onSectionKeydown($event, 'system')"
+          >
+            {{ t('admin.nav.system') }}
+          </button>
+        </div>
+
         <nav
+          v-if="activeSection === 'general'"
           class="pk-admin-drawer__nav"
           :aria-label="t('admin.nav.menu')"
         >
@@ -292,6 +395,24 @@ onUnmounted(() => {
               {{ t(item.labelKey) }}
             </RouterLink>
           </template>
+        </nav>
+
+        <nav
+          v-else
+          class="pk-admin-drawer__nav"
+          :aria-label="t('settings.tabs.system')"
+        >
+          <RouterLink
+            v-for="tab in settingsTabItems"
+            :key="tab.value"
+            :to="tab.to"
+            class="pk-admin-drawer__item"
+            :class="{ 'pk-admin-drawer__item--active': isSettingsTabActive(tab.to) }"
+            :aria-current="isSettingsTabActive(tab.to) ? 'page' : undefined"
+            @click="closeDrawer"
+          >
+            {{ t(tab.labelKey) }}
+          </RouterLink>
         </nav>
       </aside>
     </div>
@@ -376,13 +497,102 @@ onUnmounted(() => {
   box-shadow: var(--pk-focus-ring);
 }
 
-.pk-admin-header__welcome {
+.pk-admin-logout-btn {
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.pk-admin-logout-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pk-admin-header__middle {
   margin-top: var(--pk-space-4);
   margin-bottom: var(--pk-space-4);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--pk-space-3);
+}
+
+.pk-admin-header__welcome {
   display: flex;
   flex-direction: column;
   gap: var(--pk-space-1);
   min-width: 0;
+}
+
+.pk-admin-header__spacer {
+  min-width: 0;
+}
+
+.pk-admin-section-switch {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(84px, 1fr));
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--pk-radius-pill);
+  border: 1px solid var(--pk-border);
+  background-color: var(--pk-muted);
+  justify-self: center;
+}
+
+.pk-admin-section-switch--drawer {
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.pk-admin-section-switch__thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: var(--pk-radius-pill);
+  background-color: var(--pk-tab-active-bg);
+  box-shadow: var(--pk-tab-active-shadow);
+  transform: translateX(0);
+  transition: transform var(--pk-transition-base) cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.pk-admin-section-switch--system .pk-admin-section-switch__thumb {
+  transform: translateX(100%);
+}
+
+.pk-admin-section-switch__btn {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  padding: 6px var(--pk-space-4);
+  border-radius: var(--pk-radius-pill);
+  color: var(--pk-muted-foreground);
+  font-family: inherit;
+  font-size: var(--pk-text-base);
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--pk-transition-fast) ease;
+}
+
+.pk-admin-section-switch__btn:hover:not(.pk-admin-section-switch__btn--active) {
+  color: var(--pk-foreground);
+}
+
+.pk-admin-section-switch__btn--active {
+  color: var(--pk-foreground);
+  font-weight: 600;
+}
+
+.pk-admin-section-switch__btn:focus-visible {
+  outline: none;
+  box-shadow: var(--pk-focus-ring);
 }
 
 .pk-admin-greeting {
@@ -550,6 +760,19 @@ onUnmounted(() => {
     padding: 0 var(--pk-space-4);
   }
 
+  .pk-admin-header__middle {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+
+  .pk-admin-header__spacer {
+    display: none;
+  }
+
+  .pk-admin-section-switch {
+    justify-self: start;
+  }
+
   .pk-admin-nav {
     display: none;
   }
@@ -561,7 +784,9 @@ onUnmounted(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .pk-admin-link,
-  .pk-admin-nav__item {
+  .pk-admin-nav__item,
+  .pk-admin-section-switch__thumb,
+  .pk-admin-section-switch__btn {
     transition: none;
   }
 }

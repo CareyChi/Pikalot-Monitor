@@ -9,7 +9,6 @@ import NetcardSettingsPage from './pages/NetcardSettingsPage.vue'
 import NotificationGroupsPage from './pages/NotificationGroupsPage.vue'
 import NotificationsPage from './pages/NotificationsPage.vue'
 import OnlineUsersPage from './pages/OnlineUsersPage.vue'
-import ProfilePage from './pages/ProfilePage.vue'
 import ServersPage from './pages/ServersPage.vue'
 import ServicesPage from './pages/ServicesPage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
@@ -85,12 +84,6 @@ export const adminRoutes: RouteRecordRaw[] = [
         path: 'groups',
         name: 'admin-groups',
         component: NotificationGroupsPage,
-        meta: { area: 'admin', access: 'authenticated' },
-      },
-      {
-        path: 'profile',
-        name: 'admin-profile',
-        component: ProfilePage,
         meta: { area: 'admin', access: 'authenticated' },
       },
       {

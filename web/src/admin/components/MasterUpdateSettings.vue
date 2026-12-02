@@ -23,6 +23,7 @@ const status = ref<UpdateStatus>()
 const checked = ref<VersionCheck>()
 const busy = ref(false)
 const error = ref('')
+const checkboxKey = ref(0)
 const updating = computed(() => ['pending', 'running'].includes(status.value?.state ?? ''))
 let timer: ReturnType<typeof setInterval> | undefined
 
@@ -54,7 +55,12 @@ function check(): void {
 
 function setAutomatic(automatic: boolean): void {
   void run(async () => {
-    status.value = await http.patch<UpdateStatus>(endpoint, { automatic })
+    try {
+      status.value = await http.patch<UpdateStatus>(endpoint, { automatic })
+    } catch (e) {
+      checkboxKey.value += 1
+      throw e
+    }
   })
 }
 
@@ -79,12 +85,12 @@ onUnmounted(() => clearInterval(timer))
     <template v-if="status">
       <p>{{ t('settings.update.current') }}: v{{ status.version }} · {{ status.channel }}</p>
       <PkCheckbox
+        :key="checkboxKey"
         :model-value="status.automatic"
         :disabled="busy || !status.available || updating"
-        :aria-label="t('settings.update.automatic')"
+        :label="t('settings.update.automatic')"
         @update:model-value="setAutomatic"
       />
-      <span>{{ t('settings.update.automatic') }}</span>
       <p v-if="!status.available">{{ t('settings.update.unavailable') }}</p>
       <p v-if="status.state !== 'idle'">{{ t('settings.update.states.' + status.state) }}</p>
       <div class="master-update__actions">

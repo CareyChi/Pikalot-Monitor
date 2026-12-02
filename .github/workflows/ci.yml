@@ -1461,38 +1461,14 @@ jobs:
           set -euo pipefail
           prerelease=true
           channel=dev
-          kind=开发版
           if [[ "$MODE" == stable ]]; then
             prerelease=false
             channel=stable
-            kind=正式版
           fi
           notes="$RUNNER_TEMP/notes.md"
           {
-            echo "- 组件：节点端"
-            echo "- 标签：\`$TAG\`（$kind）"
-            echo "- 渠道：$channel"
-            echo "- 版本：\`$RELEASE_VERSION\`"
-            echo "- 协议版本：\`$PROTOCOL_VERSION\`"
-            echo "- 支持平台：节点端 Linux x86_64、aarch64（musl 静态链接）；Windows x86_64（Windows 10 / Server 2016 及以上，静态 C 运行时）"
-            echo "- 提交：\`$GITHUB_SHA\`"
+            echo "- 组件：节点端 ($channel)"
             echo "- 运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo
-            echo "## 资产 SHA-256"
-            echo
-            echo "| 资产 | SHA-256 | 大小（字节） |"
-            echo "| --- | --- | --- |"
-            awk -F '\t' '{ printf "| `%s` | `%s` | %s |\n", $1, $2, $3 }' "$RUNNER_TEMP/expected-final.tsv"
-            echo
-            echo "## 本次执行的验证"
-            echo
-            echo "- 发布资产校验：名称、状态、大小与 GitHub 摘要一致，SHA256SUMS 已复核"
-            if [[ -n "$VERIFIED" ]]; then
-              IFS=';' read -ra items <<< "$VERIFIED"
-              for item in "${items[@]}"; do
-                if [[ -n "$item" ]]; then echo "- $item"; fi
-              done
-            fi
           } > "$notes"
           draft_state=$(gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
             -F draft=false \
@@ -1922,41 +1898,16 @@ jobs:
           prerelease=true
           latest=false
           channel=dev
-          kind=开发版
           if [[ "$MODE" == stable ]]; then
             prerelease=false
             latest=true
             channel=stable
-            kind=正式版
           fi
           notes="$RUNNER_TEMP/notes.md"
           {
-            echo "- 组件：主控"
-            echo "- 标签：\`$TAG\`（$kind）"
-            echo "- 渠道：$channel"
-            echo "- 版本：\`$RELEASE_VERSION\`"
-            echo "- 网页版本：\`$WEB_VERSION\`（已嵌入主控）"
-            echo "- 协议版本：\`$PROTOCOL_VERSION\`"
+            echo "- 组件：主控 ($channel)"
             echo "- 配套节点端版本：\`$COMPANION\`"
-            echo "- 支持平台：主控 Linux x86_64、aarch64（musl 静态链接）"
-            echo "- 提交：\`$GITHUB_SHA\`"
             echo "- 运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo
-            echo "## 资产 SHA-256"
-            echo
-            echo "| 资产 | SHA-256 | 大小（字节） |"
-            echo "| --- | --- | --- |"
-            awk -F '\t' '{ printf "| `%s` | `%s` | %s |\n", $1, $2, $3 }' "$RUNNER_TEMP/expected-final.tsv"
-            echo
-            echo "## 本次执行的验证"
-            echo
-            echo "- 发布资产校验：名称、状态、大小与 GitHub 摘要一致，SHA256SUMS 已复核"
-            if [[ -n "$VERIFIED" ]]; then
-              IFS=';' read -ra items <<< "$VERIFIED"
-              for item in "${items[@]}"; do
-                if [[ -n "$item" ]]; then echo "- $item"; fi
-              done
-            fi
           } > "$notes"
           draft_state=$(gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
             -F draft=false \

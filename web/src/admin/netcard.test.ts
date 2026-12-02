@@ -220,7 +220,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(controller.themeUnusedNoticed.value).toBe(true)
   })
 
-  test('读取与保存请求体：支持分组排序与空对照目标', async () => {
+  test('读取与保存请求体：固定电信/联通/移动三组顺序与空对照目标', async () => {
     const { http, get, put } = createMockHttp({
       settings: FACTORY_SETTINGS,
       services: SAMPLE_SERVICES,
@@ -240,10 +240,10 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(controller.form.reference_service_id).toBe(REFERENCE_SERVICE_NONE)
 
     expect(controller.form.auto_by_operator).toBe(true)
+    expect(controller.form.groups.map((g) => g.key)).toEqual(['ct', 'cu', 'cm'])
     controller.form.auto_by_operator = false
     controller.form.groups[0]!.service_ids = [11]
     controller.form.groups[1]!.service_ids = [12]
-    controller.moveGroup(1, -1)
     controller.form.window_start = '08:30'
     controller.form.window_hours = '6'
     controller.form.reference_service_id = REFERENCE_SERVICE_NONE
@@ -253,8 +253,8 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(put).toHaveBeenCalledWith('/api/v1/ext/netcard/settings', {
       auto_by_operator: false,
       groups: [
-        { key: 'cu', name: '联通', service_ids: [12] },
         { key: 'ct', name: '电信', service_ids: [11] },
+        { key: 'cu', name: '联通', service_ids: [12] },
         { key: 'cm', name: '移动', service_ids: [] },
       ],
       window_start: '08:30',
@@ -266,6 +266,51 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(buildNetcardSettingsPayload(controller.form).reference_service_id).toBe(20)
   })
 
+  test('读取旧设置并保存时规范化旧组名、保留已有手选服务映射且不丢弃遗留组', async () => {
+    const legacySettings: NetcardSettings = {
+      auto_by_operator: false,
+      groups: [
+        { key: 'unicom', name: 'China Unicom', service_ids: [12] },
+        { key: 'telecom', name: '中国电信', service_ids: [11] },
+        { key: 'custom-hk', name: '香港专线', service_ids: [20] },
+      ],
+      window_start: '14:00',
+      window_hours: 12,
+      reference_service_id: 20,
+    }
+    const { http, put } = createMockHttp({
+      settings: legacySettings,
+      services: SAMPLE_SERVICES,
+    })
+
+    const controller = createNetcardController({
+      http,
+      t: (key) => i18n.global.t(key),
+    })
+    await controller.load()
+
+    expect(controller.form.groups.map((g) => ({ key: g.key, name: g.name, service_ids: g.service_ids }))).toEqual([
+      { key: 'ct', name: '电信', service_ids: [11] },
+      { key: 'cu', name: '联通', service_ids: [12] },
+      { key: 'cm', name: '移动', service_ids: [] },
+    ])
+
+    const saved = await controller.save()
+    expect(saved).toBe(true)
+    expect(put).toHaveBeenCalledWith('/api/v1/ext/netcard/settings', {
+      auto_by_operator: false,
+      groups: [
+        { key: 'ct', name: '电信', service_ids: [11] },
+        { key: 'cu', name: '联通', service_ids: [12] },
+        { key: 'cm', name: '移动', service_ids: [] },
+        { key: 'custom-hk', name: '香港专线', service_ids: [20] },
+      ],
+      window_start: '14:00',
+      window_hours: 12,
+      reference_service_id: 20,
+    })
+  })
+
   test('422 字段错误按点号路径对应到表单项', async () => {
     const { http } = createMockHttp({
       putSettingsImpl: async () => {
@@ -274,7 +319,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
           code: 'VALIDATION_FAILED',
           message: 'Validation failed',
           fields: {
-            'groups.0.name': 'DUPLICATE',
+            'groups.0.service_ids': 'INVALID_SERVICE',
             window_hours: 'OUT_OF_RANGE',
             reference_service_id: 'NOT_FOUND',
           },
@@ -290,7 +335,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const saved = await controller.save()
     expect(saved).toBe(false)
-    expect(controller.fieldErrors.value['groups.0.name']).toBe('DUPLICATE')
+    expect(controller.fieldErrors.value['groups.0.service_ids']).toBe('INVALID_SERVICE')
     expect(controller.fieldErrors.value.window_hours).toBe('OUT_OF_RANGE')
     expect(controller.fieldErrors.value.reference_service_id).toBeTruthy()
     expect(controller.formError.value).toBe('')
@@ -409,7 +454,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     expect(controller.form.window_start).toBe('09:00')
   })
 
-  test('页面组件 SSR 渲染包含分段标签与模块开关', async () => {
+  test('页面组件 SSR 渲染包含分段标签、模块开关与按当前语言显示的固定三组（无改名与排序控件）', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -420,15 +465,63 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     await router.push('/admin/settings/netcard')
     await router.isReady()
 
-    const app = createSSRApp({
-      render: () => h(NetcardSettingsPage),
-    })
-    app.use(createPinia())
-    app.use(i18n)
-    app.use(router)
+    const previousLocale = i18n.global.locale.value
+    try {
+      for (const [locale, expectedLabels] of [
+        ['zh-CN', ['电信', '联通', '移动']],
+        ['en', ['China Telecom', 'China Unicom', 'China Mobile']],
+      ] as const) {
+        i18n.global.locale.value = locale
+        const app = createSSRApp({
+          render: () => h(NetcardSettingsPage),
+        })
+        app.use(createPinia())
+        app.use(i18n)
+        app.use(router)
+        app.mixin({
+          created() {
+            const internal = (this as unknown as {
+              $?: {
+                type?: unknown
+                setupState?: {
+                  controller?: ReturnType<typeof createNetcardController>
+                }
+              }
+            }).$
+            if (internal?.type === NetcardSettingsPage && internal.setupState?.controller) {
+              const ctrl = internal.setupState.controller
+              ctrl.loaded.value = true
+              ctrl.form.auto_by_operator = false
+              ctrl.form.groups = [
+                { uid: 1, key: 'ct', name: '电信', service_ids: [11] },
+                { uid: 2, key: 'cu', name: '联通', service_ids: [] },
+                { uid: 3, key: 'cm', name: '移动', service_ids: [] },
+              ]
+              ctrl.form.window_start = '14:00'
+              ctrl.form.window_hours = '12'
+              ctrl.services.value = SAMPLE_SERVICES.map((s) => ({
+                id: s.id,
+                name: s.name,
+                type: s.type,
+                target: s.target,
+              }))
+            }
+          },
+        })
 
-    const html = await renderToString(app)
-    expect(html).toContain('pk-netcard-module-switch')
-    expect(html).toContain(i18n.global.t('settings.tabs.netcard'))
+        const html = await renderToString(app)
+        expect(html).toContain('pk-netcard-module-switch')
+        expect(html).toContain(i18n.global.t('settings.tabs.netcard'))
+        const [ct, cu, cm] = expectedLabels
+        expect(html.indexOf(ct)).toBeGreaterThan(-1)
+        expect(html.indexOf(cu)).toBeGreaterThan(html.indexOf(ct))
+        expect(html.indexOf(cm)).toBeGreaterThan(html.indexOf(cu))
+        expect(html).not.toContain('netcard-group-name-')
+        expect(html).not.toContain('pk-netcard-group-card__actions')
+        expect(html).toContain('netcard-group-services-')
+      }
+    } finally {
+      i18n.global.locale.value = previousLocale
+    }
   })
 })

@@ -20,6 +20,7 @@ import NetworkTabPanel from './NetworkTabPanel.vue'
 import {
   applyPeakShaving,
   buildNetworkChartData,
+  buildNetworkTooltipData,
   estimatePacketLoss,
   formatLatencyInt,
   formatLatencyMs,
@@ -31,7 +32,13 @@ const uPlotMocks = vi.hoisted(() => {
   const destroySpy = vi.fn()
   const setSizeSpy = vi.fn()
   const setDataSpy = vi.fn()
-  const instances: Array<{ width: number; series: unknown[] }> = []
+  const instances: Array<{
+    width: number
+    height: number
+    series: Array<{ scale?: string; stroke?: string; fill?: string; width?: number }>
+    axes: Array<{ scale?: string; side?: number }>
+    hooks?: { setCursor?: Array<(u: unknown) => void> }
+  }> = []
   return { destroySpy, setSizeSpy, setDataSpy, instances }
 })
 
@@ -39,15 +46,28 @@ vi.mock('uplot', () => {
   class MockUPlot {
     static pxRatio = 1
     width: number
-    series: unknown[]
-    constructor(opts: { width: number; series: unknown[] }) {
+    height: number
+    series: Array<{ scale?: string; stroke?: string; fill?: string; width?: number }>
+    axes: Array<{ scale?: string; side?: number }>
+    hooks?: { setCursor?: Array<(u: unknown) => void> }
+    constructor(opts: {
+      width: number
+      height: number
+      series: Array<{ scale?: string; stroke?: string; fill?: string; width?: number }>
+      axes: Array<{ scale?: string; side?: number }>
+      hooks?: { setCursor?: Array<(u: unknown) => void> }
+    }) {
       this.width = opts.width
+      this.height = opts.height
       this.series = opts.series
+      this.axes = opts.axes
+      this.hooks = opts.hooks
       uPlotMocks.instances.push(this)
     }
     destroy = uPlotMocks.destroySpy
     setSize = (size: { width: number; height: number }) => {
       this.width = size.width
+      this.height = size.height
       uPlotMocks.setSizeSpy(size)
     }
     setData = uPlotMocks.setDataSpy
@@ -197,58 +217,136 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     expect(chart.hasAnyPoints).toBe(false)
   })
 
-  test('部分时间缺测（d=0）与时间戳错开对齐，单选目标叠加未经削峰的丢包率', () => {
+  test('最新点为 0 视为有效值，丢包始终按原始延迟推算，单选/多选/全览与严格时间戳浮层正确对齐', () => {
     const history: HistoryData = {
       nodeId: 1,
       services: [
         { id: 1, name: 'Alpha' },
         { id: 2, name: 'Beta' },
+        { id: 3, name: 'Gamma' },
       ],
       series: [
         {
           serviceId: 1,
           t: [1_700_000_000_000, 1_700_000_060_000, 1_700_000_120_000],
           d: [20.5, 0, 45.2],
+          // 即使接口带回探测失败百分比，网络图丢包估算仍始终基于原始 avg_delay 序列
+          loss: [99, 99, 99],
         },
         {
           serviceId: 2,
           t: [1_700_000_030_000, 1_700_000_120_000],
           d: [30.0, 0],
         },
+        {
+          serviceId: 3,
+          t: [1_700_000_000_000, 1_700_000_120_000],
+          // 包含缺测空值（NaN）与有效延迟
+          d: [Number.NaN, 12.4],
+        },
       ],
     }
 
     const summaries = summarizeNetworkServices(history)
     expect(summaries[0]!.latestMs).toBe(45.2)
-    expect(summaries[0]!.minMs).toBe(20.5)
+    expect(summaries[0]!.minMs).toBe(0)
     expect(summaries[0]!.maxMs).toBe(45.2)
-    expect(summaries[0]!.avgLoss!).toBeGreaterThan(0)
+    expect(summaries[0]!.losses).toEqual(estimatePacketLoss([20.5, 0, 45.2]))
+    expect(summaries[0]!.losses).not.toEqual(history.series[0]!.loss)
     expect(formatLatencyMs(summaries[0]!.latestMs)).toBe('45.20ms')
-    expect(formatLatencyInt(summaries[0]!.minMs)).toBe('21')
+    expect(formatLatencyInt(summaries[0]!.minMs)).toBe('0')
+    expect(formatLatencyInt(summaries[0]!.maxMs)).toBe('45')
 
-    expect(summaries[1]!.latestMs).toBeNull()
-    expect(summaries[1]!.minMs).toBe(30)
+    // 最新点为 0 是有效值，不能当作缺值
+    expect(summaries[1]!.latestMs).toBe(0)
+    expect(formatLatencyMs(summaries[1]!.latestMs)).toBe('0.00ms')
+    expect(summaries[1]!.minMs).toBe(0)
     expect(summaries[1]!.maxMs).toBe(30)
 
-    const multi = buildNetworkChartData(summaries, new Set(), false)
-    expect(multi.showLossOverlay).toBe(false)
-    expect(multi.data[0]).toEqual([1_700_000_000, 1_700_000_030, 1_700_000_060, 1_700_000_120])
-    expect(multi.data[1]).toEqual([20.5, undefined, null, 45.2])
-    expect(multi.data[2]).toEqual([undefined, 30.0, undefined, null])
+    // 缺测点保留为 null
+    expect(summaries[2]!.delays).toEqual([null, 12.4])
+    expect(summaries[2]!.minMs).toBe(12.4)
+    expect(summaries[2]!.maxMs).toBe(12.4)
 
+    // 全览（无选中）：显示全部目标延迟，严格按时间戳对齐，有值的 0 保留，空点为 undefined，缺测为 null
+    const allChart = buildNetworkChartData(summaries, new Set(), false)
+    expect(allChart.showLossOverlay).toBe(false)
+    expect(allChart.visibleServices.map((s) => s.id)).toEqual([1, 2, 3])
+    expect(allChart.data[0]).toEqual([1_700_000_000, 1_700_000_030, 1_700_000_060, 1_700_000_120])
+    expect(allChart.data[1]).toEqual([20.5, undefined, 0, 45.2])
+    expect(allChart.data[2]).toEqual([undefined, 30.0, undefined, 0])
+    expect(allChart.data[3]).toEqual([null, undefined, undefined, 12.4])
+
+    // 全览浮层：按严格时间戳只展示该时刻有值的可见目标（保留 0，跳过 undefined 与 null）
+    const colorsAll = ['--pk-net-series-0', '--pk-net-series-1', '--pk-net-series-2']
+    const labels = { avgDelay: '平均延迟', estimatedLoss: '估算丢包率' }
+    const tipT0 = buildNetworkTooltipData(allChart, colorsAll, 0, labels)
+    expect(tipT0?.entries).toEqual([{ label: 'Alpha', valueText: '20.50ms', colorVar: '--pk-net-series-0' }])
+    const tipT2 = buildNetworkTooltipData(allChart, colorsAll, 2, labels)
+    expect(tipT2?.entries).toEqual([{ label: 'Alpha', valueText: '0.00ms', colorVar: '--pk-net-series-0' }])
+    const tipT3 = buildNetworkTooltipData(allChart, colorsAll, 3, labels)
+    expect(tipT3?.entries).toEqual([
+      { label: 'Alpha', valueText: '45.20ms', colorVar: '--pk-net-series-0' },
+      { label: 'Beta', valueText: '0.00ms', colorVar: '--pk-net-series-1' },
+      { label: 'Gamma', valueText: '12.40ms', colorVar: '--pk-net-series-2' },
+    ])
+
+    // 多选：只显示选中的目标延迟，不叠加丢包面积
+    const multiSelected = buildNetworkChartData(summaries, new Set([1, 2]), false)
+    expect(multiSelected.showLossOverlay).toBe(false)
+    expect(multiSelected.visibleServices.map((s) => s.id)).toEqual([1, 2])
+    expect(multiSelected.data).toHaveLength(3)
+    const multiTipT1 = buildNetworkTooltipData(multiSelected, colorsAll, 1, labels)
+    expect(multiTipT1?.entries).toEqual([
+      { label: 'Beta', valueText: '30.00ms', colorVar: '--pk-net-series-1' },
+    ])
+    const multiTipT2 = buildNetworkTooltipData(multiSelected, colorsAll, 2, labels)
+    expect(multiTipT2?.entries).toEqual([
+      { label: 'Alpha', valueText: '0.00ms', colorVar: '--pk-net-series-0' },
+    ])
+
+    // 单选：data 为 [xSec, lossSeries, latencySeries]（丢包面积在延迟线下层），且削峰不改变丢包估算
     const singleRaw = buildNetworkChartData(summaries, new Set([1]), false)
     const singleShaved = buildNetworkChartData(summaries, new Set([1]), true)
     expect(singleRaw.showLossOverlay).toBe(true)
     expect(singleRaw.data).toHaveLength(3)
-    expect(singleRaw.data[2]).toEqual(summaries[0]!.losses)
-    expect(singleShaved.data[2]).toEqual(singleRaw.data[2])
-    // 削峰后前 10 点内的 0 仍映射为 null 断点，不画成 0 ms
-    expect(singleShaved.data[1]).toEqual([20.5, null, 45.2])
+    expect(singleRaw.data[1]).toEqual(summaries[0]!.losses)
+    expect(singleRaw.data[2]).toEqual([20.5, 0, 45.2])
+    expect(singleShaved.data[1]).toEqual(singleRaw.data[1])
+    expect(singleShaved.data[2]).toEqual([20.5, 0, 45.2])
+
+    // 单选浮层：严格相同时间戳显示平均延迟（含 0）和估算丢包率
+    const singleTipZero = buildNetworkTooltipData(singleRaw, ['--pk-net-series-0'], 1, labels)
+    expect(singleTipZero?.entries).toEqual([
+      { label: '平均延迟', valueText: '0.00ms', colorVar: '--pk-net-series-0' },
+      { label: '估算丢包率', valueText: formatLossPercent(summaries[0]!.losses[1]!), colorVar: '--pk-net-loss-color' },
+    ])
+
+    // 单选缺测点：延迟为 null 时跳过平均延迟，仍展示估算丢包率
+    const singleMissing = buildNetworkChartData(summaries, new Set([3]), false)
+    const missingTip = buildNetworkTooltipData(singleMissing, ['--pk-net-series-2'], 0, labels)
+    expect(missingTip?.entries).toEqual([
+      { label: '估算丢包率', valueText: '100.00%', colorVar: '--pk-net-loss-color' },
+    ])
   })
 
-  test('开启削峰后，前 10 点与第 11 点之后的延迟 0（无回应）均显示为 null 断点', () => {
+  test('全零序列的最小值和最大值均为 0', () => {
+    const history: HistoryData = {
+      nodeId: 1,
+      services: [{ id: 4, name: 'Zero' }],
+      series: [{ serviceId: 4, t: [1_700_000_000_000, 1_700_000_060_000], d: [0, 0] }],
+    }
+
+    const summary = summarizeNetworkServices(history)[0]!
+    expect(summary.minMs).toBe(0)
+    expect(summary.maxMs).toBe(0)
+    expect(formatLatencyInt(summary.minMs)).toBe('0')
+    expect(formatLatencyInt(summary.maxMs)).toBe('0')
+  })
+
+  test('开启削峰后，丢包估算仍基于原始延迟且有效 0 值保留、缺测维持 null', () => {
     const base = 1_700_000_000_000
-    const delays = [20, 0, 21, 19, 20, 22, 20, 21, 19, 20, 2000, 0, 21]
+    const delays = [20, 0, 21, 19, 20, 22, 20, 21, 19, 20, 2000, Number.NaN, 21]
     const times = delays.map((_, i) => base + i * 60_000)
     const history: HistoryData = {
       nodeId: 1,
@@ -257,14 +355,26 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     }
     const summaries = summarizeNetworkServices(history)
 
+    // 未选中时即使只有 1 个目标也不显示丢包面积
+    const unselected = buildNetworkChartData(summaries, new Set(), false)
+    expect(unselected.showLossOverlay).toBe(false)
+    expect(unselected.data).toHaveLength(2)
+
     const rawChart = buildNetworkChartData(summaries, new Set([1]), false)
     const shavedChart = buildNetworkChartData(summaries, new Set([1]), true)
-    const rawY = rawChart.data[1]!
-    const shavedY = shavedChart.data[1]!
+    const rawLoss = rawChart.data[1]!
+    const shavedLoss = shavedChart.data[1]!
+    const rawY = rawChart.data[2]!
+    const shavedY = shavedChart.data[2]!
 
-    expect(rawY[1]).toBeNull()
+    // 丢包始终基于原始延迟序列，不因开启削峰而改变
+    expect(shavedLoss).toEqual(rawLoss)
+    expect(rawLoss).toEqual(estimatePacketLoss(summaries[0]!.delays))
+
+    // 有值的 0 保留，缺测（NaN）维持 null
+    expect(rawY[1]).toBe(0)
+    expect(shavedY[1]).toBe(0)
     expect(rawY[11]).toBeNull()
-    expect(shavedY[1]).toBeNull()
     expect(shavedY[11]).toBeNull()
     // 有效点仍为削峰后的数值
     expect(shavedY[0]).toBe(20)
@@ -554,7 +664,7 @@ describe('图表与定时器/观察器资源释放', () => {
     vi.stubGlobal('requestAnimationFrame', rafSpy)
     vi.stubGlobal('cancelAnimationFrame', cancelRafSpy)
     vi.stubGlobal('getComputedStyle', () => ({
-      getPropertyValue: () => '#2563eb',
+      getPropertyValue: (name: string) => (name === '--pk-net-loss-color' ? '#eab308' : '#2563eb'),
     }))
     vi.stubGlobal('window', { matchMedia: matchMediaMock })
     vi.stubGlobal('document', {
@@ -564,21 +674,58 @@ describe('图表与定时器/观察器资源释放', () => {
       }),
     })
 
+    const onHover = vi.fn()
     const fakeEl = { clientWidth: 640 } as unknown as HTMLElement
     const controller = createNetworkChartController(fakeEl, {
       data: [
         [1_700_000_000, 1_700_000_060],
-        [20, 30],
         [0, 5],
+        [20, 30],
       ],
       seriesColors: ['--pk-net-series-0'],
       showLossOverlay: true,
       range: '1d',
       maxLatencyMs: 30,
       height: 260,
+      onHover,
     })
 
     expect(uPlotMocks.instances).toHaveLength(1)
+    const plot = uPlotMocks.instances[0]!
+    // 单选：丢包面积在延迟线下层（series[1]）、黄色半透明填充、无独立彩色边线，右侧 % 轴
+    expect(plot.series[1]?.scale).toBe('loss')
+    expect(plot.series[1]?.stroke).toBe('transparent')
+    expect(plot.series[1]?.width).toBe(0)
+    expect(plot.series[1]?.fill).toBe('rgba(234, 179, 8, 0.25)')
+    expect(plot.series[2]?.scale).toBe('y')
+    expect(plot.series[2]?.stroke).toBe('#2563eb')
+    expect(plot.axes[2]?.scale).toBe('loss')
+    expect(plot.axes[2]?.side).toBe(1)
+
+    // 游标移动触发浮层回调，移出时清空
+    const setCursorHook = plot.hooks?.setCursor?.[0]
+    expect(setCursorHook).toBeTypeOf('function')
+    setCursorHook!({
+      cursor: { idx: 1, left: 120, top: 80 },
+      bbox: { left: 40, top: 10 },
+      width: 640,
+      height: 260,
+    })
+    expect(onHover).toHaveBeenLastCalledWith({
+      idx: 1,
+      left: 160,
+      top: 90,
+      plotWidth: 640,
+      plotHeight: 260,
+    })
+    setCursorHook!({
+      cursor: { idx: null, left: -10, top: -10 },
+      bbox: { left: 40, top: 10 },
+      width: 640,
+      height: 260,
+    })
+    expect(onHover).toHaveBeenLastCalledWith(null)
+
     expect(addMediaListener).toHaveBeenCalledTimes(1)
 
     // 触发一次 resize 调度，在 rAF 尚未执行前销毁图表

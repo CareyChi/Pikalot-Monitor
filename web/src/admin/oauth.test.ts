@@ -7,7 +7,6 @@ import { i18n } from '../i18n'
 import { ApiError, type HttpClient } from '../shared'
 import OAuthActions from './components/OAuthActions.vue'
 import LoginPage from './pages/LoginPage.vue'
-import ProfilePage, { type ProfileData } from './pages/ProfilePage.vue'
 import { createOAuthController, oauthCallbackError, oauthStartUrl } from './oauth'
 
 const pageHttp = { get: vi.fn(), post: vi.fn(), patch: vi.fn() }
@@ -22,11 +21,6 @@ interface OAuthVm {
   start: (provider: string) => void
   unbind: (provider: string) => Promise<boolean>
   dispose: () => void
-}
-
-interface ProfileVm {
-  loadProfile: () => Promise<void>
-  profile: ProfileData
 }
 
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, prepare?: (vm: T) => Promise<void>, path = '/') {
@@ -58,11 +52,9 @@ async function renderComponent<T>(component: Component, props: Record<string, un
 }
 
 
-const profile: ProfileData = { id: 1, username: 'fixture-admin', role: 'admin', ip: '192.0.2.1', server_count: 2, reject_password: false, oauth_bindings: ['github'] }
-
 beforeEach(() => {
   vi.clearAllMocks()
-  pageHttp.get.mockImplementation((path: string) => Promise.resolve(path === '/api/v1/profile' ? profile : { providers: ['github', 'custom provider'] }))
+  pageHttp.get.mockResolvedValue({ providers: ['github', 'custom provider'] })
   pageHttp.post.mockReset()
   i18n.global.locale.value = 'zh-CN'
 })
@@ -194,11 +186,23 @@ describe('P5 OAuth2 交互', () => {
     expect(html).toContain('id="pk-login-password"')
   })
 
-  test('个人信息页按已有profile绑定接线并显示回调错误', async () => {
-    const { html } = await renderComponent<ProfileVm>(ProfilePage, {}, async (vm) => { await vm.loadProfile() }, '/admin/profile?oauth_error=already_bound')
-    expect(html).toContain('fixture-admin')
-    expect(html).toContain('解绑 github')
-    expect(html).toContain('该第三方账号或提供方已经绑定')
-    expect(pageHttp.get).toHaveBeenCalledWith('/api/v1/profile')
+  test('绑定模式显示回调错误、已绑定解绑入口与空绑定提示', async () => {
+    const bound = await renderComponent<OAuthVm>(
+      OAuthActions,
+      { mode: 'bind', bindings: ['github'] },
+      async (vm) => { await vm.controller.load() },
+      '/admin/settings?oauth_error=already_bound',
+    )
+    expect(bound.html).toContain('解绑 github')
+    expect(bound.html).toContain('该第三方账号或提供方已经绑定')
+    bound.vm.dispose()
+
+    const empty = await renderComponent<OAuthVm>(
+      OAuthActions,
+      { mode: 'bind', bindings: [] },
+      async (vm) => { await vm.controller.load() },
+    )
+    expect(empty.html).toContain(i18n.global.t('profile.noBindings'))
+    empty.vm.dispose()
   })
 })

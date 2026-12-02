@@ -9,7 +9,7 @@ import AdminLayout from './AdminLayout.vue'
 import { formatClock12h } from './clock'
 import { formatApiError } from './errors'
 import { fetchAdminPanelVersion } from './meta'
-import { getAdminNavItems, getAdminUserMenuItems } from './navigation'
+import { getAdminNavItems } from './navigation'
 import LoginPage from './pages/LoginPage.vue'
 import { adminRoutes } from './routes'
 import { useLoginForm } from './useLoginForm'
@@ -38,7 +38,7 @@ describe('后台登录逻辑与错误格式化', () => {
 
     const form = useLoginForm({
       login,
-      getRedirectQuery: () => '/admin/profile',
+      getRedirectQuery: () => '/admin/tasks',
       navigate,
       t: (key) => i18n.global.t(key),
     })
@@ -56,7 +56,7 @@ describe('后台登录逻辑与错误格式化', () => {
     resolveLogin()
     expect(await first).toBe(true)
     expect(form.submitting.value).toBe(false)
-    expect(navigate).toHaveBeenCalledWith('/admin/profile')
+    expect(navigate).toHaveBeenCalledWith('/admin/tasks')
   })
 
   test('登录失败按 ApiError 的 code、fields 显示错误并原样附带 detail', async () => {
@@ -178,19 +178,18 @@ describe('后台登录逻辑与错误格式化', () => {
 })
 
 describe('后台外壳导航权限与渲染', () => {
-  test('导航行不含系统设置；管理员菜单含系统设置且登出文案正确', () => {
+  test('常规导航不含系统设置，分段与登出文案正确', () => {
     const navItems = getAdminNavItems()
     expect(navItems.map((item) => item.name)).toEqual([
       'admin-servers', 'admin-services', 'admin-tasks', 'admin-notifications',
       'admin-ddns', 'admin-nat', 'admin-groups',
     ])
 
-    const adminMenu = getAdminUserMenuItems({
-      username: 'admin-demo',
-      t: (key) => i18n.global.t(key),
-    })
-    expect(adminMenu.map((item) => item.key)).toEqual(['username', 'profile', 'settings', 'logout'])
-    expect(adminMenu.find((item) => item.key === 'logout')?.label).toBe('登出')
+    expect(i18n.global.t('admin.nav.general', 1, { locale: 'zh-CN' })).toBe('常规')
+    expect(i18n.global.t('admin.nav.system', 1, { locale: 'zh-CN' })).toBe('系统')
+    expect(i18n.global.t('admin.nav.logout', 1, { locale: 'zh-CN' })).toBe('登出')
+    expect(i18n.global.t('admin.nav.general', 1, { locale: 'en' })).toBe('General')
+    expect(i18n.global.t('admin.nav.system', 1, { locale: 'en' })).toBe('System')
     expect(i18n.global.t('admin.nav.logout', 1, { locale: 'en' })).toBe('Log out')
   })
 
@@ -210,7 +209,7 @@ describe('后台外壳导航权限与渲染', () => {
     expect(getFail).toHaveBeenCalledTimes(1)
   })
 
-  test('AdminLayout 渲染：导航行不含系统设置，页脚包含版权', async () => {
+  test('AdminLayout 常规分段渲染：含返回前台、登出按钮、常规/系统分段与常规导航，无头像用户菜单', async () => {
     const adminPinia = createPinia()
     const adminSession = useSessionStore(adminPinia)
     adminSession.user = { id: 1, username: 'admin-demo', role: 'admin' }
@@ -226,9 +225,99 @@ describe('后台外壳导航权限与渲染', () => {
     const adminHtml = await renderToString(adminApp)
     expect(adminHtml).toContain('admin-demo')
     expect(adminHtml).toContain('返回前台')
+    expect(adminHtml).toContain('登出')
+    expect(adminHtml).toContain('常规')
+    expect(adminHtml).toContain('系统')
     expect(adminHtml).toContain('© Pikalot Monitor')
+    expect(adminHtml).toContain('pk-admin-nav')
     expect(adminHtml).toContain('服务器')
-    expect(adminHtml).not.toContain('系统设置')
+    expect(adminHtml).not.toContain('用户菜单')
+    expect(adminHtml).not.toContain('个人信息')
+
+    const activeSectionTab = adminHtml.match(/<button\b[^>]*role="tab"[^>]*aria-selected="true"[^>]*>(.*?)<\/button>/s)?.[1]
+    expect(activeSectionTab).toContain('常规')
+  })
+
+  test('AdminLayout 系统分段及其子路由高亮“系统”且不渲染常规第三行导航', async () => {
+    for (const path of ['/admin/settings', '/admin/settings/netcard', '/admin/settings/themes/default']) {
+      const adminPinia = createPinia()
+      const adminSession = useSessionStore(adminPinia)
+      adminSession.user = { id: 1, username: 'admin-demo', role: 'admin' }
+      const adminRouter = await createTestRouter(path)
+
+      const adminApp = createSSRApp({
+        render: () => h(AdminLayout),
+      })
+      adminApp.use(adminPinia)
+      adminApp.use(i18n)
+      adminApp.use(adminRouter)
+
+      const html = await renderToString(adminApp)
+      expect(html).not.toContain('class="pk-admin-nav"')
+      const activeSectionTab = html.match(/<button\b[^>]*role="tab"[^>]*aria-selected="true"[^>]*>(.*?)<\/button>/s)?.[1]
+      expect(activeSectionTab).toContain('系统')
+    }
+  })
+
+  test('AdminLayout 分段切换记住最近常规页，无记录时回到默认服务器页', async () => {
+    interface LayoutVm {
+      activeSection: string
+      lastGeneralPath: string | null
+      switchSection: (section: 'general' | 'system') => Promise<void>
+      handleLogout: () => Promise<void>
+    }
+
+    async function mountLayoutAt(initialPath: string) {
+      let vm: LayoutVm | null = null
+      const pinia = createPinia()
+      const session = useSessionStore(pinia)
+      session.user = { id: 1, username: 'admin-demo', role: 'admin' }
+      session.logout = vi.fn(async () => {
+        session.user = null
+      })
+      const router = await createTestRouter(initialPath)
+      const app = createSSRApp({ render: () => h(AdminLayout) })
+      app.use(pinia)
+      app.use(i18n)
+      app.use(router)
+      app.mixin({
+        created() {
+          const internal = (this as unknown as { $?: { type?: unknown; setupState?: unknown } }).$
+          if (internal?.type === AdminLayout && internal.setupState) {
+            vm = internal.setupState as LayoutVm
+          }
+        },
+      })
+      await renderToString(app)
+      return { vm: vm!, router, session }
+    }
+
+    // 1. 从常规页 /admin/tasks 切到系统，浏览子路由后再切回常规，应回到 /admin/tasks
+    const fromTasks = await mountLayoutAt('/admin/tasks')
+    expect(fromTasks.vm.activeSection).toBe('general')
+    expect(fromTasks.vm.lastGeneralPath).toBe('/admin/tasks')
+    await fromTasks.vm.switchSection('system')
+    expect(fromTasks.router.currentRoute.value.path).toBe('/admin/settings')
+    expect(fromTasks.vm.lastGeneralPath).toBe('/admin/tasks')
+
+    await fromTasks.router.push('/admin/settings/netcard')
+    expect(fromTasks.vm.activeSection).toBe('system')
+    expect(fromTasks.vm.lastGeneralPath).toBe('/admin/tasks')
+
+    await fromTasks.vm.switchSection('general')
+    expect(fromTasks.router.currentRoute.value.path).toBe('/admin/tasks')
+
+    // 2. 直接进入系统页（未访问过常规页），切回常规应进入默认服务器页
+    const fromSettings = await mountLayoutAt('/admin/settings/waf')
+    expect(fromSettings.vm.activeSection).toBe('system')
+    expect(fromSettings.vm.lastGeneralPath).toBeNull()
+    await fromSettings.vm.switchSection('general')
+    expect(fromSettings.router.currentRoute.value.path).toBe('/admin/servers')
+
+    // 3. 登出行为沿用 session.logout 并跳转到 login
+    await fromSettings.vm.handleLogout()
+    expect(fromSettings.session.logout).toHaveBeenCalledTimes(1)
+    expect(fromSettings.router.currentRoute.value.name).toBe('login')
   })
 
   test('LoginPage 渲染包含标题、表单字段、返回前台与页脚', async () => {

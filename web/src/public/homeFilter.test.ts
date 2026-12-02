@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createRenderer, createSSRApp, h, ssrContextKey } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
@@ -658,6 +659,13 @@ describe('F12 首页地区与搜索偏好记忆及滑动胶囊指示层', () => 
     expect(handle.indicatorAnimated.value).toBe(true)
     expect(handle.indicatorStyle.value.transform).toBe('translate3d(53px, 3px, 0)')
     expect(handle.indicatorStyle.value.width).toBe('74px')
+
+    // 地区胶囊过渡时长为 200ms 且保留 prefers-reduced-motion 降级
+    const filterBarSource = readFileSync(new URL('./components/HomeFilterBar.vue', import.meta.url), 'utf8')
+    expect(filterBarSource).toContain('transition: transform 200ms ease-in-out, width 200ms ease-in-out;')
+    expect(filterBarSource).toContain('transition: color 200ms ease-in-out;')
+    expect(filterBarSource).not.toContain('500ms')
+    expect(filterBarSource).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.pk-region-tabs__indicator[\s\S]*?transition:\s*none;/)
 
     host.dispose()
   })

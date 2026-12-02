@@ -1,5 +1,3 @@
-import type { DropdownMenuItem } from '../ui'
-
 export interface AdminNavItem {
   name: string
   to: string
@@ -7,8 +5,13 @@ export interface AdminNavItem {
   children?: AdminNavItem[]
 }
 
+export type AdminSection = 'general' | 'system'
+
+export const ADMIN_DEFAULT_GENERAL_PATH = '/admin/servers'
+export const ADMIN_DEFAULT_SYSTEM_PATH = '/admin/settings'
+
 /**
- * 导航行不含系统设置（仅在用户菜单中，docs/ui.md §4.1）；抽屉菜单与导航行同源。
+ * 常规导航项（docs/ui.md §4.1）；抽屉菜单与顶栏常规导航同源。
  */
 export function getAdminNavItems(): AdminNavItem[] {
   return [
@@ -121,34 +124,33 @@ export function getSettingsTabItems(): SettingsTabItem[] {
   ]
 }
 
-export type AdminUserMenuAction = 'profile' | 'settings' | 'logout'
+/** 判断路径是否属于系统设置分段（/admin/settings 及其任意子路由） */
+export function isAdminSystemPath(path: string): boolean {
+  const normalized = path.split(/[?#]/, 1)[0] ?? ''
+  return normalized === ADMIN_DEFAULT_SYSTEM_PATH || normalized.startsWith(`${ADMIN_DEFAULT_SYSTEM_PATH}/`)
+}
 
-/**
- * 返回用户菜单项：顶部显示用户名（不可点击）、个人信息、系统设置、登出。
- */
-export function getAdminUserMenuItems(
-  options: {
-    username: string
-    t: (key: string) => string
-  },
-): DropdownMenuItem[] {
-  return [
-    {
-      key: 'username',
-      label: options.username,
-      disabled: true,
-    },
-    {
-      key: 'profile',
-      label: options.t('admin.nav.profile'),
-    },
-    {
-      key: 'settings',
-      label: options.t('admin.nav.settings'),
-    },
-    {
-      key: 'logout',
-      label: options.t('admin.nav.logout'),
-    },
-  ]
+/** 根据当前路径返回所属后台分段 */
+export function resolveAdminSection(path: string): AdminSection {
+  return isAdminSystemPath(path) ? 'system' : 'general'
+}
+
+/** 判断路径是否为有效的后台常规页路由（匹配常规导航项或其子项） */
+export function isValidAdminGeneralPath(path: string): boolean {
+  const normalized = path.split(/[?#]/, 1)[0] ?? ''
+  if (!normalized || isAdminSystemPath(normalized)) return false
+  return getAdminNavItems().some((item) => {
+    if (item.children) {
+      return item.children.some((child) => normalized === child.to || normalized.startsWith(`${child.to}/`))
+    }
+    return normalized === item.to || normalized.startsWith(`${item.to}/`)
+  })
+}
+
+/** 解析切回常规分段时的目标路径：优先返回本次记录的最近有效常规页，否则回到默认服务器页 */
+export function resolveGeneralReturnPath(lastGeneralPath: string | null | undefined): string {
+  if (lastGeneralPath && isValidAdminGeneralPath(lastGeneralPath)) {
+    return lastGeneralPath
+  }
+  return ADMIN_DEFAULT_GENERAL_PATH
 }

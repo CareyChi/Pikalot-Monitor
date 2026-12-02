@@ -1,7 +1,7 @@
 import type uPlot from 'uplot'
 import type { HistoryData } from '../../theme-sdk'
 import type { HistoryRange } from '../../theme-sdk/parse'
-import { MISSING_VALUE } from './format'
+import { formatLocalDateTime, MISSING_VALUE } from './format'
 
 /** 单个监测服务的整理结果（不含削峰变形，用于单元格展示与图表构建） */
 export interface NetworkServiceSummary {
@@ -10,17 +10,17 @@ export interface NetworkServiceSummary {
   readonly colorIndex: number
   /** 升序排列的时间戳（UTC 毫秒） */
   readonly timesMs: ReadonlyArray<number>
-  /** 对应时间点的原始延迟（毫秒，0 表示无回应） */
-  readonly delays: ReadonlyArray<number>
-  /** 对应时间点的推算丢包率（0–100，保留两位小数，未经削峰） */
+  /** 对应时间点的原始延迟（毫秒；0 为有效值，null 表示缺测） */
+  readonly delays: ReadonlyArray<number | null>
+  /** 对应时间点的推算丢包率（0–100，保留两位小数，始终基于原始延迟推算） */
   readonly losses: ReadonlyArray<number>
   /** 是否有至少一个数据点 */
   readonly hasData: boolean
-  /** 最新一个点的延迟（毫秒）；无数据点或最新点为 0（无回应）时为 null */
+  /** 最新一个点的延迟（毫秒，0 为有效值）；无数据点或最新点缺测时为 null */
   readonly latestMs: number | null
-  /** 所选范围内有效延迟（> 0）的最小值（毫秒）；无有效点时为 null */
+  /** 所选范围内有效延迟（≥ 0）的最小值（毫秒）；无有效点时为 null */
   readonly minMs: number | null
-  /** 所选范围内有效延迟（> 0）的最大值（毫秒）；无有效点时为 null */
+  /** 所选范围内有效延迟（≥ 0）的最大值（毫秒）；无有效点时为 null */
   readonly maxMs: number | null
   /** 所选范围内各点丢包率的平均值（0–100）；无数据点时为 null */
   readonly avgLoss: number | null
@@ -28,16 +28,39 @@ export interface NetworkServiceSummary {
 
 /** 图表构建结果 */
 export interface NetworkChartBuildResult {
-  /** 传给 uPlot 的列式数据：[xSec, ...latencySeries, (optional) lossSeries] */
+  /**
+   * 传给 uPlot 的列式数据：
+   * - showLossOverlay 为 true（单选）时：[xSec, lossSeries, latencySeries]（丢包面积在延迟线下层）
+   * - showLossOverlay 为 false（多选/全览）时：[xSec, ...latencySeries]
+   */
   readonly data: uPlot.AlignedData
   /** 当前图上展示的监测服务列表（顺序与 latencySeries 一致） */
   readonly visibleServices: ReadonlyArray<NetworkServiceSummary>
-  /** 是否叠加丢包率面积与右侧 % 纵轴（仅在只展示单个目标时为 true） */
+  /** 是否叠加丢包率面积与右侧 % 纵轴（仅在单选一个目标时为 true） */
   readonly showLossOverlay: boolean
   /** 当前所有可见延迟曲线中是否存在至少一个数据点 */
   readonly hasAnyPoints: boolean
   /** 可见延迟曲线中的最大有效延迟（用于 Y 轴上界计算） */
   readonly maxLatencyMs: number
+}
+
+/** 图表浮层单条展示项 */
+export interface NetworkTooltipEntry {
+  readonly label: string
+  readonly valueText: string
+  readonly colorVar: string
+}
+
+/** 图表跟随指针的浮层内容 */
+export interface NetworkTooltipData {
+  readonly timeMs: number
+  readonly timeText: string
+  readonly entries: ReadonlyArray<NetworkTooltipEntry>
+}
+
+export interface NetworkTooltipLabels {
+  readonly avgDelay: string
+  readonly estimatedLoss: string
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -221,11 +244,11 @@ export function applyPeakShaving(delays: ReadonlyArray<number | null | undefined
   return out
 }
 
-/** 检查并规范单个序列的时间升序与等长性 */
+/** 检查并规范单个序列的时间升序与等长性；0 保留为有效值，非有限或负值规范为 null（缺测） */
 function normalizeSeriesArrays(
   rawT: ReadonlyArray<number>,
-  rawD: ReadonlyArray<number>,
-): { timesMs: number[]; delays: number[] } {
+  rawD: ReadonlyArray<number | null | undefined>,
+): { timesMs: number[]; delays: Array<number | null> } {
   const len = Math.min(rawT.length, rawD.length)
   if (len === 0) {
     return { timesMs: [], delays: [] }
@@ -235,8 +258,8 @@ function normalizeSeriesArrays(
   let hasInvalid = false
   for (let i = 0; i < len; i += 1) {
     const t = rawT[i]!
-    const d = rawD[i]!
-    if (!Number.isFinite(t) || !Number.isFinite(d)) {
+    const d = rawD[i]
+    if (!Number.isFinite(t) || d === null || d === undefined || !Number.isFinite(d) || d < 0) {
       hasInvalid = true
       break
     }
@@ -249,21 +272,24 @@ function normalizeSeriesArrays(
     if (rawT.length === len && rawD.length === len) {
       return { timesMs: rawT as number[], delays: rawD as number[] }
     }
-    return { timesMs: rawT.slice(0, len), delays: rawD.slice(0, len) }
+    return { timesMs: rawT.slice(0, len), delays: rawD.slice(0, len) as number[] }
   }
 
-  const pairs: Array<{ t: number; d: number }> = []
+  const pairs: Array<{ t: number; d: number | null }> = []
   for (let i = 0; i < len; i += 1) {
     const t = rawT[i]!
-    const d = rawD[i]!
+    const d = rawD[i]
     if (Number.isFinite(t)) {
-      pairs.push({ t, d: Number.isFinite(d) && d > 0 ? d : 0 })
+      pairs.push({
+        t,
+        d: d !== null && d !== undefined && Number.isFinite(d) && d >= 0 ? d : null,
+      })
     }
   }
   pairs.sort((a, b) => a.t - b.t)
 
   const timesMs = new Array<number>(pairs.length)
-  const delays = new Array<number>(pairs.length)
+  const delays = new Array<number | null>(pairs.length)
   for (let i = 0; i < pairs.length; i += 1) {
     timesMs[i] = pairs[i]!.t
     delays[i] = pairs[i]!.d
@@ -273,7 +299,7 @@ function normalizeSeriesArrays(
 
 /** 将 API03 / API21 的 HistoryData 整理为各监测服务的统计摘要与推算丢包序列 */
 export function summarizeNetworkServices(data: HistoryData): NetworkServiceSummary[] {
-  const seriesByServiceId = new Map<number, { t: number[]; d: number[]; loss?: (number | null)[] }>()
+  const seriesByServiceId = new Map<number, { t: number[]; d: Array<number | null | undefined> }>()
   for (const item of data.series) {
     seriesByServiceId.set(item.serviceId, item)
   }
@@ -299,26 +325,26 @@ export function summarizeNetworkServices(data: HistoryData): NetworkServiceSumma
       }
     }
 
-    const measured = new Map<number, number>()
-    raw?.loss?.forEach((loss, i) => {
-      if (loss !== null) measured.set(raw.t[i]!, loss)
-    })
-    const losses = estimatePacketLoss(delays).map((loss, i) => measured.get(timesMs[i]!) ?? loss)
+    // 丢包估算始终基于原始 avg_delay 序列（docs/extensions.md §3.4）
+    const losses = estimatePacketLoss(delays)
     let minMs = Number.POSITIVE_INFINITY
     let maxMs = Number.NEGATIVE_INFINITY
     let lossSum = 0
 
     for (let i = 0; i < n; i += 1) {
-      const d = delays[i]!
-      if (d > 0) {
+      const d = delays[i]
+      if (d !== null && d !== undefined && Number.isFinite(d) && d >= 0) {
         if (d < minMs) minMs = d
         if (d > maxMs) maxMs = d
       }
       lossSum += losses[i]!
     }
 
-    const lastDelay = delays[n - 1]!
-    const latestMs = lastDelay > 0 ? lastDelay : null
+    // 最新一个点的 0 是有效值，不能当作缺值（docs/ui.md §3.4）
+    const lastDelay = delays[n - 1]
+    const latestMs = lastDelay !== null && lastDelay !== undefined && Number.isFinite(lastDelay) && lastDelay >= 0
+      ? lastDelay
+      : null
 
     return {
       id: service.id,
@@ -383,9 +409,9 @@ function heapPop(heap: HeapNode[]): HeapNode {
 }
 
 /**
- * 构建 uPlot 所需的 AlignedData（不降采样、不丢点）：
- * - 单选目标时直接 O(N) 构造，并叠加未经削峰的丢包率序列。
- * - 多目标时使用最小堆 k 路归并时间戳 O(M log K)，未采样对齐位填 undefined，明确无回应（0）在未削峰时填 null。
+ * 构建 uPlot 所需的 AlignedData（不降采样、不丢点、不插值）：
+ * - 单选目标时直接 O(N) 构造，按 [xSec, lossSeries, latencySeries] 顺序排列（丢包面积在延迟线下层），丢包始终基于未削峰原始延迟。
+ * - 多选或全览时按时间戳严格对齐，保留有值的 0，缺测维持 null，非本系列采样位填 undefined。
  */
 export function buildNetworkChartData(
   services: ReadonlyArray<NetworkServiceSummary>,
@@ -408,13 +434,15 @@ export function buildNetworkChartData(
     }
   }
 
+  const showLossOverlay = selectedIds.size === 1 && visibleServices.length === 1
+
   const getDisplayValues = (svc: NetworkServiceSummary): ReadonlyArray<number | null> => {
     if (!peakShaving) {
       const n = svc.delays.length
       const arr = new Array<number | null>(n)
       for (let i = 0; i < n; i += 1) {
-        const d = svc.delays[i]!
-        arr[i] = d > 0 ? d : null
+        const d = svc.delays[i]
+        arr[i] = d !== null && d !== undefined && Number.isFinite(d) && d >= 0 ? d : null
       }
       return arr
     }
@@ -424,23 +452,26 @@ export function buildNetworkChartData(
     const n = shaved.length
     const display = new Array<number | null>(n)
     for (let i = 0; i < n; i += 1) {
-      const raw = svc.delays[i]!
+      const raw = svc.delays[i]
       const val = shaved[i]
-      display[i] = raw > 0 && val !== null && val !== undefined ? val : null
+      display[i] =
+        raw !== null && raw !== undefined && val !== null && val !== undefined && Number.isFinite(val)
+          ? val
+          : null
     }
     shavedCache?.set(svc.id, display)
     return display
   }
 
-  // 单目标快路径：O(N)，无需堆归并，同时附带未经削峰的丢包序列
+  // 单目标快路径：O(N)，无需堆归并
   if (visibleServices.length === 1) {
     const svc = visibleServices[0]!
     const n = svc.timesMs.length
     if (n === 0) {
       return {
-        data: [[], [], []],
+        data: showLossOverlay ? [[], [], []] : [[], []],
         visibleServices,
-        showLossOverlay: true,
+        showLossOverlay,
         hasAnyPoints: false,
         maxLatencyMs: 0,
       }
@@ -449,7 +480,7 @@ export function buildNetworkChartData(
     const xSec = new Array<number>(n)
     const displayY = getDisplayValues(svc)
     const yValues = new Array<number | null>(n)
-    const lossValues = new Array<number | null>(n)
+    const lossValues = showLossOverlay ? new Array<number | null>(n) : null
     let maxLatencyMs = 0
 
     for (let i = 0; i < n; i += 1) {
@@ -459,13 +490,16 @@ export function buildNetworkChartData(
       if (v !== null && v > maxLatencyMs) {
         maxLatencyMs = v
       }
-      lossValues[i] = svc.losses[i]!
+      if (lossValues) {
+        lossValues[i] = svc.losses[i]!
+      }
     }
 
     return {
-      data: [xSec, yValues, lossValues],
+      // 单选时丢包面积在前、延迟线在后，使丢包面积渲染在延迟线下层
+      data: lossValues ? [xSec, lossValues, yValues] : [xSec, yValues],
       visibleServices,
-      showLossOverlay: true,
+      showLossOverlay,
       hasAnyPoints: true,
       maxLatencyMs,
     }
@@ -550,9 +584,68 @@ export function buildNetworkChartData(
   }
 }
 
-/** 格式化最新延迟（两位小数加 ms，缺值返回“—”） */
+/**
+ * 按严格相同时间戳索引构建浮层展示数据（不插值；保留有值的 0；空点/缺测跳过）。
+ */
+export function buildNetworkTooltipData(
+  chart: Pick<NetworkChartBuildResult, 'data' | 'visibleServices' | 'showLossOverlay'>,
+  seriesColors: ReadonlyArray<string>,
+  idx: number | null | undefined,
+  labels: NetworkTooltipLabels,
+): NetworkTooltipData | null {
+  if (idx === null || idx === undefined || idx < 0) return null
+  const xSeries = chart.data[0]
+  if (!xSeries || idx >= xSeries.length) return null
+  const timeSec = xSeries[idx]
+  if (timeSec === null || timeSec === undefined || !Number.isFinite(timeSec)) return null
+
+  const timeMs = Math.round(timeSec * 1000)
+  const timeText = formatLocalDateTime(timeMs)
+  const entries: NetworkTooltipEntry[] = []
+
+  if (chart.showLossOverlay) {
+    // 单选：data 为 [xSec, lossValues, latencyValues]
+    const lossVal = chart.data[1]?.[idx]
+    const delayVal = chart.data[2]?.[idx]
+    if (delayVal !== null && delayVal !== undefined && Number.isFinite(delayVal)) {
+      entries.push({
+        label: labels.avgDelay,
+        valueText: formatLatencyMs(delayVal),
+        colorVar: seriesColors[0] ?? '--pk-net-series-0',
+      })
+    }
+    if (lossVal !== null && lossVal !== undefined && Number.isFinite(lossVal)) {
+      entries.push({
+        label: labels.estimatedLoss,
+        valueText: formatLossPercent(lossVal),
+        colorVar: '--pk-net-loss-color',
+      })
+    }
+  } else {
+    // 多选 / 全览：data 为 [xSec, ...latencySeries]，只展示该时刻有值的可见目标
+    for (let s = 0; s < chart.visibleServices.length; s += 1) {
+      const val = chart.data[s + 1]?.[idx]
+      if (val !== null && val !== undefined && Number.isFinite(val)) {
+        entries.push({
+          label: chart.visibleServices[s]!.name,
+          valueText: formatLatencyMs(val),
+          colorVar: seriesColors[s] ?? '--pk-net-series-0',
+        })
+      }
+    }
+  }
+
+  if (entries.length === 0) return null
+  return {
+    timeMs,
+    timeText,
+    entries,
+  }
+}
+
+/** 格式化最新延迟（两位小数加 ms，0 为有效值，缺值返回“—”） */
 export function formatLatencyMs(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
     return MISSING_VALUE
   }
   return `${value.toFixed(2)}ms`
@@ -560,7 +653,7 @@ export function formatLatencyMs(value: number | null | undefined): string {
 
 /** 格式化最小/最大延迟（整数，缺值返回“—”） */
 export function formatLatencyInt(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
     return MISSING_VALUE
   }
   return String(Math.round(value))
