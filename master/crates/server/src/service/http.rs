@@ -80,7 +80,7 @@ pub struct ApiError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(skip)]
-    pub(super) set_cookie: Option<HeaderValue>,
+    pub(super) set_cookie: Option<Box<HeaderValue>>,
 }
 
 impl ApiError {
@@ -142,7 +142,7 @@ impl IntoResponse for ApiError {
         let cookie = self.set_cookie.take();
         let mut response = (self.code.status(), Json(Envelope { error: self })).into_response();
         if let Some(cookie) = cookie {
-            response.headers_mut().append(header::SET_COOKIE, cookie);
+            response.headers_mut().append(header::SET_COOKIE, *cookie);
         }
         response
     }

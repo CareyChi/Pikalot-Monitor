@@ -203,7 +203,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
                     .extensions
                     .get::<IsHttps>()
                     .is_some_and(|https| https.0);
-                error.set_cookie = Some(clear_session_cookie(secure));
+                error.set_cookie = Some(Box::new(clear_session_cookie(secure)));
             }
             return Err(error);
         };
@@ -461,7 +461,7 @@ async fn refresh_session(
         Ok(Some(expires_at)) => Ok(ok_data(RefreshResponse { expires_at })),
         Ok(None) => {
             let mut error = ApiError::new(ErrorCode::Unauthenticated, "会话已过期");
-            error.set_cookie = Some(clear_session_cookie(is_https.0));
+            error.set_cookie = Some(Box::new(clear_session_cookie(is_https.0)));
             Err(error)
         }
         Err(error) => {
