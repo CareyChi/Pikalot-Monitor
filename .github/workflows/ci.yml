@@ -424,13 +424,13 @@ jobs:
             console.log(`配套节点端：本次同时发布的 agent-v${pinned}`);
           } else {
             // (b) 指向已发布的节点端正式版，且其清单协议版本等于当前 agent/protocol/VERSION
-            const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .draft, .prerelease, ([.assets[] | select(.name == "agent-manifest.json") | .browser_download_url] | first // "")] | @tsv', `repos/${process.env.GH_REPO}/releases`], { encoding: 'utf8' });
+            const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .draft, .prerelease, ([.assets[] | select(.name == "agent-manifest.json") | .name] | first // "")] | @tsv', `repos/${process.env.GH_REPO}/releases`], { encoding: 'utf8' });
             const row = rows.split('\n').filter((l) => l !== '').map((l) => l.split('\t')).find((f) => f[0] === `agent-v${pinned}`);
             if (row === undefined) fail(`配套节点端 agent-v${pinned} 不存在：既不是本次同时发布的节点端，也没有该版本的发布`);
-            const [, draft, prerelease, url] = row;
+            const [, draft, prerelease, manifestName] = row;
             if (draft === 'true' || prerelease === 'true') fail(`agent-v${pinned} 不是已发布的节点端正式版`);
-            if (!url) fail(`agent-v${pinned} 缺少 agent-manifest.json`);
-            const manifest = JSON.parse(execFileSync('curl', ['-fsSL', url], { encoding: 'utf8' }));
+            if (!manifestName) fail(`agent-v${pinned} 缺少 agent-manifest.json`);
+            const manifest = JSON.parse(execFileSync('gh', ['release', 'download', `agent-v${pinned}`, '--repo', process.env.GH_REPO, '--pattern', 'agent-manifest.json', '--output', '-'], { encoding: 'utf8' }));
             if (String(manifest.protocol_version) !== protocolNow) {
               fail(`agent-v${pinned} 的协议版本 ${manifest.protocol_version} 与当前 agent/protocol/VERSION ${protocolNow} 不一致`);
             }
@@ -478,7 +478,7 @@ jobs:
             const assets = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${c.tag}`], { encoding: 'utf8' })).assets;
             const asset = assets.find((a) => a.name === 'agent-manifest.json');
             if (!asset) continue;
-            const manifest = JSON.parse(execFileSync('curl', ['-fsSL', asset.browser_download_url], { encoding: 'utf8' }));
+            const manifest = JSON.parse(execFileSync('gh', ['release', 'download', c.tag, '--repo', repo, '--pattern', 'agent-manifest.json', '--output', '-'], { encoding: 'utf8' }));
             if (manifest.version === version && String(manifest.protocol_version) === protocol) {
               fs.writeFileSync('master/agent-release', `${version}\n`);
               console.log(`主控开发版配套节点端：${version}（协议版本 ${protocol}）`);
