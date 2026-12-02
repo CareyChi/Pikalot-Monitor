@@ -253,7 +253,7 @@ async fn service_classification_change_refreshes_automatic_groups() {
     let (service, worker) =
         NetcardService::start(fixture.service.database.clone(), &events, stop.clone());
     let initial = wait_for_summary(&service).await;
-    assert!(initial.nodes[&1].groups.get("ct").is_none());
+    assert!(!initial.nodes[&1].groups.contains_key("ct"));
 
     let mut services = monitoring::list(&fixture.service.database, None)
         .await

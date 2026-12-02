@@ -25,7 +25,7 @@ fake_command() {
         echo 0
         ;;
     flock)
-        [[ "$1" == -n && "$2" == 9 && "$scenario" != locked ]]
+        [[ "$2" == 9 ]] && { [[ "$1" == -x ]] || [[ "$1" == -n && "$scenario" != locked ]]; }
         ;;
     install)
         printf 'install %s\n' "$*" >> "$events"
@@ -98,6 +98,17 @@ fake_command() {
     systemctl)
         service="${!#}"
         printf 'systemctl %s\n' "$*" >> "$events"
+        if [[ "$service" == pikalot-master-update.timer || "$service" == pikalot-master-update.path ]]; then
+            case "$1" in
+                enable) touch "$fixture/$service.enabled" "$fixture/$service.active" ;;
+                disable) rm -f -- "$fixture/$service.enabled" "$fixture/$service.active" ;;
+                stop) rm -f -- "$fixture/$service.active" ;;
+                is-active) [[ -f "$fixture/$service.active" ]] ;;
+                is-enabled) [[ -f "$fixture/$service.enabled" ]] ;;
+                *) return 1 ;;
+            esac
+            return
+        fi
         case "$1" in
             cat) [[ "$service" == "pikalot-$component.service" ]] ;;
             stop)
@@ -336,6 +347,8 @@ EOF
     sed -e "s|^readonly OPT_BASE_DIR=.*|readonly OPT_BASE_DIR=\"$fixture/opt\"|" \
         -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$fixture/etc\"|" \
         -e "s|^readonly MASTER_UPDATE_UNIT=.*|readonly MASTER_UPDATE_UNIT=\"$fixture/etc/pikalot-master-update\"|" \
+        -e "s|^cd /opt/pikalot/master-update$|cd \"$fixture/opt/master-update\"|" \
+        -e "s|^unit=/etc/systemd/system/pikalot-master-update.timer$|unit=\"$fixture/etc/pikalot-master-update.timer\"|" \
         -e 's|^readonly REPO_URL=.*|readonly REPO_URL="https://example.com"|' \
         -e 's|^readonly REPO_API_URL=.*|readonly REPO_API_URL="https://example.com/api"|' \
         -e 's|^readonly NEXTTRACE_URL_BASE=.*|readonly NEXTTRACE_URL_BASE="https://example.com/nexttrace"|' \
@@ -361,6 +374,8 @@ EOF
             [[ "$(cat "$fixture/etc/$component.toml")" == 'channel = "dev"'* ]]
             if [[ "$component" == master ]]; then
                 cmp "$fixture/nexttrace" "$fixture/opt/master/nexttrace"
+                [[ -f "$fixture/pikalot-master-update.path.active" && ! -e "$fixture/pikalot-master-update.timer.active" ]]
+                [[ -f "$fixture/opt/master-update/timer.sh" && -f "$fixture/opt/master-update/run.sh" ]]
                 if [[ "$scenario" == success ]]; then
                     [[ "$(cat "$db")" == 'migrated DB' && "$(cat "$history")" == 'migrated DB' ]]
                 fi
