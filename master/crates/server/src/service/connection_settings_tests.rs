@@ -1114,20 +1114,6 @@ async fn permissions_api_token_rejection_and_validation_errors() {
     let (s, _) = http_request(port_a, "GET", "/api/v1/settings/connection", &[], None).await;
     assert_eq!(s, 401);
 
-    // 2. API 令牌被拒 (401)
-    let (s, _) = http_request(
-        port_a,
-        "GET",
-        "/api/v1/settings/connection",
-        &[(
-            "Authorization",
-            "Bearer pkl_12345678901234567890123456789012",
-        )],
-        None,
-    )
-    .await;
-    assert_eq!(s, 401);
-
     // 4. API32 422 校验：缺少端口、端口变化缺 old_port_mode/keep_ports、keep_ports 含非法端口
     let (s, b) = admin_json(
         &inst,
@@ -1187,6 +1173,20 @@ async fn permissions_api_token_rejection_and_validation_errors() {
     )
     .await;
     assert_eq!(s, 422);
+
+    // 无效令牌会触发来源 IP 封禁，因此放在其他认证请求之后验证。
+    let (s, _) = http_request(
+        port_a,
+        "GET",
+        "/api/v1/settings/connection",
+        &[(
+            "Authorization",
+            "Bearer pkl_12345678901234567890123456789012",
+        )],
+        None,
+    )
+    .await;
+    assert_eq!(s, 401);
 
     inst.shutdown().await;
 }

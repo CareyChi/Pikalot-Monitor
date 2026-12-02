@@ -156,10 +156,29 @@ mod tests {
         session: Option<&CreatedSession>,
         csrf: bool,
     ) -> (StatusCode, Value) {
+        request_from(
+            router,
+            method,
+            body,
+            session,
+            csrf,
+            "127.0.0.1:5000".parse::<SocketAddr>().unwrap(),
+        )
+        .await
+    }
+
+    async fn request_from(
+        router: &Router,
+        method: &str,
+        body: Value,
+        session: Option<&CreatedSession>,
+        csrf: bool,
+        peer_addr: SocketAddr,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method(method)
             .uri("/api/v1/settings")
-            .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+            .extension(ConnectInfo(peer_addr))
             .header("content-type", "application/json");
         if let Some(session) = session {
             request = request.header("cookie", format!("pikalot_session={}", session.token));
@@ -264,9 +283,14 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(response["data"], defaults);
 
-        for method in ["GET", "PATCH"] {
+        for (method, peer_addr) in [
+            ("GET", "127.0.0.2:5000".parse::<SocketAddr>().unwrap()),
+            ("PATCH", "127.0.0.3:5000".parse::<SocketAddr>().unwrap()),
+        ] {
             assert_eq!(
-                request(&router, method, json!({}), None, false).await.0,
+                request_from(&router, method, json!({}), None, false, peer_addr)
+                    .await
+                    .0,
                 StatusCode::UNAUTHORIZED
             );
         }

@@ -196,7 +196,7 @@ fn alive(pid: u32) -> bool {
 #[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| stat[stat.rfind(')').unwrap() + 2..].chars().next() != Some('Z'))
+        .is_ok_and(|stat| !stat[stat.rfind(')').unwrap() + 2..].starts_with('Z'))
 }
 
 #[tokio::test]
