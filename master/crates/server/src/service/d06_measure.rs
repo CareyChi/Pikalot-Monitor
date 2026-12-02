@@ -321,7 +321,8 @@ async fn server(dir: &Path, scale: Scale) -> Result<()> {
     let stop = CancellationToken::new();
     let events = pikalot_core::monitoring::MonitoringEvents::default();
     let probes = probe_scheduler::start(db.clone(), hub.clone(), &events, 2, stop.clone(), None);
-    let (netcard, netcard_task) = ext_netcard::NetcardService::start(db.clone(), stop.clone());
+    let (netcard, netcard_task) =
+        ext_netcard::NetcardService::start(db.clone(), &events, stop.clone());
     let traffic = Arc::new(ext_traffic::TrafficRecorder::load_from_db(&db).await?);
     hub.register_metrics_sink(traffic.clone());
     hub.register_metrics_sink(Arc::new(

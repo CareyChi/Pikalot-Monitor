@@ -16,6 +16,9 @@ export default defineLocaleMessages('admin', {
     nav: {
       menu: '导航菜单',
       closeMenu: '关闭导航菜单',
+      sectionLabel: '后台分段',
+      general: '常规',
+      system: '系统',
       servers: '服务器',
       services: '服务',
       tasks: '任务',
@@ -26,9 +29,7 @@ export default defineLocaleMessages('admin', {
       groups: '分组',
       apiTokens: 'API 令牌',
       settings: '系统设置',
-      profile: '个人信息',
       logout: '登出',
-      userMenu: '用户菜单',
     },
     login: {
       title: '请先登录',
@@ -55,6 +56,9 @@ export default defineLocaleMessages('admin', {
     nav: {
       menu: 'Navigation menu',
       closeMenu: 'Close navigation menu',
+      sectionLabel: 'Admin section',
+      general: 'General',
+      system: 'System',
       servers: 'Servers',
       services: 'Services',
       tasks: 'Tasks',
@@ -65,9 +69,7 @@ export default defineLocaleMessages('admin', {
       groups: 'Groups',
       apiTokens: 'API tokens',
       settings: 'Settings',
-      profile: 'Profile',
       logout: 'Log out',
-      userMenu: 'User menu',
     },
     login: {
       title: 'Please sign in',

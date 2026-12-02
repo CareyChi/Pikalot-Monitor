@@ -11,7 +11,7 @@ use axum::{
     Extension, Router,
 };
 use pikalot_core::storage::Result as StorageResult;
-use pikalot_ext_netcard::{Group, Settings, Summary};
+use pikalot_ext_netcard::{normalize_groups, Group, Settings, Summary};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -69,6 +69,7 @@ impl From<Settings> for SettingsBody {
 fn validation(error: SettingsError) -> ApiError {
     let (field, reason) = match error {
         SettingsError::DuplicateGroupKey(index) => (format!("groups.{index}.key"), "duplicate"),
+        SettingsError::UnknownGroupKey(index) => (format!("groups.{index}.key"), "invalid"),
         SettingsError::UnknownGroupService(group, service) => {
             (format!("groups.{group}.service_ids.{service}"), "not_found")
         }
@@ -129,7 +130,9 @@ async fn write_settings(
         return Err(validation(*error));
     }
     internal(result)?;
-    Ok(ok_data(SettingsBody::from(settings)))
+    let mut response_settings = settings;
+    response_settings.groups = normalize_groups(response_settings.groups);
+    Ok(ok_data(SettingsBody::from(response_settings)))
 }
 
 enum Scope {

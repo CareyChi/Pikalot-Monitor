@@ -12,11 +12,13 @@ use axum::{
 };
 use pikalot_core::{
     account::{login, CreatedSession},
+    monitoring::{self, MonitoringEvents, ServiceWrite},
     storage::{initialize, Database, InitOptions},
 };
 use pikalot_ext_netcard::{GroupSummary, NodeSummary};
 use serde_json::{json, Value};
 use std::{io::Read, net::SocketAddr, time::Duration};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const SETTINGS: &str = "/api/v1/ext/netcard/settings";
@@ -170,6 +172,7 @@ async fn settings_require_admin_validate_paths_and_notify_after_save() {
     );
     for (pointer, value, field) in [
         ("/groups/1/key", json!("ct"), "groups.1.key"),
+        ("/groups/0/key", json!("unknown"), "groups.0.key"),
         (
             "/groups/0/service_ids",
             json!([1, 2]),
@@ -200,6 +203,107 @@ async fn settings_require_admin_validate_paths_and_notify_after_save() {
     tokio::time::timeout(Duration::ZERO, fixture.service.refresh.notified())
         .await
         .unwrap();
+
+    let mut legacy = valid;
+    legacy["groups"] = json!([
+        {"key": "telecom", "name": "old", "service_ids": [1]},
+        {"key": "unicom", "name": "old", "service_ids": []},
+        {"key": "mobile", "name": "old", "service_ids": []}
+    ]);
+    let response = fixture.send(put(&legacy, true)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"]["groups"],
+        json!([
+            {"key": "ct", "name": "电信", "service_ids": [1]},
+            {"key": "cu", "name": "联通", "service_ids": []},
+            {"key": "cm", "name": "移动", "service_ids": []}
+        ])
+    );
+    let saved = fixture.service.settings().await.unwrap();
+    assert_eq!(saved.groups[0].service_ids, [1]);
+}
+
+#[tokio::test]
+async fn service_classification_change_refreshes_automatic_groups() {
+    let fixture = Fixture::new().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let beijing_minutes = (now_ms + 28_800_000).rem_euclid(86_400_000) / 60_000;
+    let window_minutes = (beijing_minutes + 1_440 - 10) % 1_440;
+    let mut settings = fixture.service.settings().await.unwrap();
+    settings.window_start = format!("{:02}:{:02}", window_minutes / 60, window_minutes % 60);
+    settings.window_hours = 1;
+    fixture.service.save_settings(settings).await.unwrap();
+    fixture
+        .service
+        .database
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss)
+                 VALUES (1, ?1, 1, 50, 100)",
+                [now_ms],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let events = MonitoringEvents::default();
+    let stop = CancellationToken::new();
+    let (service, worker) =
+        NetcardService::start(fixture.service.database.clone(), &events, stop.clone());
+    let initial = wait_for_summary(&service).await;
+    assert!(initial.nodes[&1].groups.get("ct").is_none());
+
+    let mut services = monitoring::list(&fixture.service.database, None)
+        .await
+        .unwrap();
+    let mut config = services.remove(0).config;
+    config.operator = "ct".into();
+    config.target = "https://example.com".into();
+    monitoring::save(
+        &fixture.service.database,
+        &events,
+        ServiceWrite::Replace { id: 1, scope: None },
+        config,
+        now_ms + 1,
+    )
+    .await
+    .unwrap();
+
+    let refreshed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(summary) = service.latest(false) {
+                if summary.nodes[&1]
+                    .groups
+                    .get("ct")
+                    .is_some_and(|group| group.latency_ms == Some(50.0))
+                {
+                    break summary;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!Arc::ptr_eq(&initial, &refreshed));
+
+    stop.cancel();
+    worker.await.unwrap();
+}
+
+async fn wait_for_summary(service: &NetcardService) -> Arc<Summary> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(summary) = service.latest(false) {
+                break summary;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

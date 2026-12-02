@@ -1,10 +1,13 @@
 use super::{extensions, theme};
 use axum::Router;
-use pikalot_core::storage::{Database, Result as StorageResult, Transaction};
+use pikalot_core::{
+    monitoring::{MonitoringEvent, MonitoringEvents},
+    storage::{Database, Result as StorageResult, Transaction},
+};
 use pikalot_ext_api::{
     MonitoringReader, MonitoringSample, MonitoringServiceDeleted, MonitoringTarget, Node,
 };
-use pikalot_ext_netcard::{aggregate, Group, Settings, Summary};
+use pikalot_ext_netcard::{aggregate, normalize_groups, operator_key, Group, Settings, Summary};
 use rusqlite::{params, Connection, Result};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -12,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::Notify,
+    sync::{broadcast, Notify},
     task::JoinHandle,
     time::{self, Instant, MissedTickBehavior},
 };
@@ -136,7 +139,7 @@ fn load_settings(conn: &Connection) -> StorageResult<Settings> {
         .collect();
     let settings = Settings {
         auto_by_operator,
-        groups,
+        groups: normalize_groups(groups),
         window_start,
         window_hours,
         reference_service_id,
@@ -148,6 +151,7 @@ fn load_settings(conn: &Connection) -> StorageResult<Settings> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsError {
     DuplicateGroupKey(usize),
+    UnknownGroupKey(usize),
     UnknownGroupService(usize, usize),
     UnknownReferenceService,
     InvalidWindowStart,
@@ -158,6 +162,7 @@ impl std::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::DuplicateGroupKey(_) => "分组键重复",
+            Self::UnknownGroupKey(_) => "运营商分组键非法",
             Self::UnknownGroupService(..) | Self::UnknownReferenceService => "引用的监测服务不存在",
             Self::InvalidWindowStart => "时间窗起点非法",
             Self::InvalidWindowHours => "时间窗时长非法",
@@ -173,6 +178,9 @@ fn save_settings(conn: &Connection, settings: &Settings) -> StorageResult<()> {
     for (index, group) in settings.groups.iter().enumerate() {
         if !keys.insert(&group.key) {
             return Err(SettingsError::DuplicateGroupKey(index).into());
+        }
+        if operator_key(&group.key).is_none() {
+            return Err(SettingsError::UnknownGroupKey(index).into());
         }
     }
     let targets: HashSet<_> = Reader(conn, true)
@@ -193,7 +201,8 @@ fn save_settings(conn: &Connection, settings: &Settings) -> StorageResult<()> {
     {
         return Err(SettingsError::UnknownReferenceService.into());
     }
-    let groups: Vec<_> = settings.groups.iter().map(|group| {
+    let normalized_groups = normalize_groups(settings.groups.clone());
+    let groups: Vec<_> = normalized_groups.iter().map(|group| {
         serde_json::json!({"key": group.key, "name": group.name, "service_ids": group.service_ids})
     }).collect();
     conn.execute(
@@ -254,6 +263,7 @@ impl NetcardService {
 impl NetcardService {
     pub(super) fn start(
         database: Arc<Database>,
+        events: &MonitoringEvents,
         stop: CancellationToken,
     ) -> (Self, JoinHandle<()>) {
         let service = Self {
@@ -262,11 +272,12 @@ impl NetcardService {
             public_cache: Arc::default(),
             refresh: Arc::default(),
         };
-        let worker = tokio::spawn(service.clone().run(stop));
+        let events = events.subscribe();
+        let worker = tokio::spawn(service.clone().run(events, stop));
         (service, worker)
     }
 
-    async fn run(self, stop: CancellationToken) {
+    async fn run(self, mut events: broadcast::Receiver<MonitoringEvent>, stop: CancellationToken) {
         let mut poll = time::interval(Duration::from_secs(1));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut next = Instant::now();
@@ -275,6 +286,10 @@ impl NetcardService {
                 biased;
                 () = stop.cancelled() => break,
                 () = self.refresh.notified() => true,
+                event = events.recv() => match event {
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
                 _ = poll.tick() => false,
             };
             let started = Instant::now();

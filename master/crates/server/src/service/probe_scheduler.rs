@@ -94,6 +94,29 @@ struct ProbeHistory {
     failures: u64,
 }
 
+impl ProbeHistory {
+    fn record(
+        &mut self,
+        success: bool,
+        latency_ms: Option<f64>,
+        average_count: u64,
+    ) -> (Option<f64>, Option<f64>) {
+        self.count += 1;
+        self.failures += u64::from(!success);
+        let latency = latency_ms.unwrap_or(0.0);
+        self.average += (latency - self.average) / self.count as f64;
+        if self.count == average_count {
+            let packet_loss = 100.0 * self.failures as f64 / self.count as f64;
+            let average = std::mem::take(&mut self.average);
+            self.count = 0;
+            self.failures = 0;
+            (Some(packet_loss), Some(average))
+        } else {
+            (None, None)
+        }
+    }
+}
+
 struct Scheduler {
     database: Arc<Database>,
     hub: AgentHub,
@@ -457,25 +480,8 @@ impl Scheduler {
                 average: 0.0,
                 failures: 0,
             });
-        history.count += 1;
-        history.failures += u64::from(!result.success);
-        // 递推平均值，避免多条合法大延迟的总和溢出。
-        let latency = match result.latency_ms {
-            Some(0.0) => 0.01,
-            Some(latency) => latency,
-            None => 0.0,
-        };
-        if result.success {
-            history.average +=
-                (latency - history.average) / (history.count - history.failures) as f64;
-        }
-        let packet_loss = (history.count == self.avg_ping_count)
-            .then(|| 100.0 * history.failures as f64 / history.count as f64);
-        let latency_ms = packet_loss.map(|_| {
-            history.count = 0;
-            history.failures = 0;
-            std::mem::take(&mut history.average)
-        });
+        let (packet_loss, latency_ms) =
+            history.record(result.success, result.latency_ms, self.avg_ping_count);
         if latency_ms.is_none() && certificate.is_none() && self.notifications.is_none() {
             return;
         }
@@ -534,3 +540,38 @@ fn phase_deadline(
 
 #[cfg(test)]
 mod p5_notify_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::ProbeHistory;
+
+    fn history() -> ProbeHistory {
+        ProbeHistory {
+            kind: "icmp".into(),
+            target: "example.com".into(),
+            count: 0,
+            average: 0.0,
+            failures: 0,
+        }
+    }
+
+    #[test]
+    fn average_includes_failed_zero_and_reported_failure_latency() {
+        let mut samples = history();
+        assert_eq!(samples.record(true, Some(12.0), 2), (None, None));
+        assert_eq!(samples.record(false, None, 2), (Some(50.0), Some(6.0)));
+
+        assert_eq!(samples.record(false, Some(20.0), 2), (None, None));
+        assert_eq!(
+            samples.record(true, Some(10.0), 2),
+            (Some(50.0), Some(15.0))
+        );
+    }
+
+    #[test]
+    fn reported_zero_latency_is_kept_as_zero() {
+        let mut samples = history();
+        assert_eq!(samples.record(true, Some(0.0), 2), (None, None));
+        assert_eq!(samples.record(true, Some(0.0), 2), (Some(0.0), Some(0.0)));
+    }
+}

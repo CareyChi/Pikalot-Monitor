@@ -4,12 +4,20 @@ use super::{
 };
 use axum::{response::Response, routing::get, Extension, Router};
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path, time::Duration};
+use std::{fs, io, path::Path, process::Command, time::Duration};
+use tokio::{sync::Mutex, time};
 
 const ROOT: &str = "/opt/pikalot/master-update";
 const REQUEST: &str = "/opt/pikalot/master-update/requests/update";
-const AUTO: &str = "/opt/pikalot/master-update/requests/auto";
+const AUTO_ON: &str = "/opt/pikalot/master-update/requests/auto-on";
+const AUTO_OFF: &str = "/opt/pikalot/master-update/requests/auto-off";
+const AUTO_RESULT: &str = "/opt/pikalot/master-update/timer-result";
 const STATUS: &str = "/opt/pikalot/master-update/status";
+const UPDATE_PATH: &str = "pikalot-master-update.path";
+const UPDATE_SERVICE: &str = "pikalot-master-update.service";
+const UPDATE_TIMER: &str = "pikalot-master-update.timer";
+const UNIT_DIR: &str = "/etc/systemd/system";
+static AUTO_CHANGE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone)]
 pub(super) struct UpdateChannel(pub String);
@@ -32,34 +40,90 @@ struct UpdateStatus {
     state: String,
 }
 
-fn supported() -> bool {
-    cfg!(target_os = "linux")
-        && Path::new(ROOT).join("manager.sh").is_file()
-        && Path::new(ROOT).join("requests").is_dir()
-}
-
-fn state() -> String {
-    if Path::new(REQUEST).exists() {
-        "pending".into()
-    } else {
-        fs::read_to_string(STATUS)
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_else(|_| "idle".into())
+async fn unit_has(unit: &'static str, properties: &'static [&str]) -> bool {
+    if !cfg!(target_os = "linux") || !Path::new(UNIT_DIR).join(unit).is_file() {
+        return false;
     }
+    tokio::task::spawn_blocking(move || {
+        Command::new("timeout")
+            .args([
+                "2",
+                "systemctl",
+                "show",
+                "--property=LoadState,ActiveState,UnitFileState",
+                unit,
+            ])
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && std::str::from_utf8(&output.stdout).is_ok_and(|values| {
+                        properties
+                            .iter()
+                            .all(|property| values.lines().any(|line| line == *property))
+                    })
+            })
+    })
+    .await
+    .unwrap_or(false)
 }
 
-fn current(channel: UpdateChannel) -> UpdateStatus {
+async fn supported() -> bool {
+    if !Path::new(ROOT).join("manager.sh").is_file()
+        || !Path::new(ROOT).join("run.sh").is_file()
+        || !Path::new(ROOT).join("timer.sh").is_file()
+        || !Path::new(ROOT).join("requests").is_dir()
+    {
+        return false;
+    }
+    let (path, service) = tokio::join!(
+        unit_has(UPDATE_PATH, &["LoadState=loaded", "ActiveState=active"]),
+        unit_has(UPDATE_SERVICE, &["LoadState=loaded"]),
+    );
+    path && service
+}
+
+async fn state() -> String {
+    if Path::new(REQUEST).exists() {
+        return "pending".into();
+    }
+    let state = fs::read_to_string(STATUS)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|_| "idle".into());
+    if state == "running" && !unit_has(UPDATE_SERVICE, &["ActiveState=activating"]).await {
+        return fs::read_to_string(STATUS)
+            .map(|s| match s.trim() {
+                "running" => "failed".into(),
+                latest => latest.to_owned(),
+            })
+            .unwrap_or_else(|_| "failed".into());
+    }
+    state
+}
+
+async fn current(channel: UpdateChannel) -> UpdateStatus {
+    let (available, automatic, state) = tokio::join!(
+        supported(),
+        unit_has(
+            UPDATE_TIMER,
+            &[
+                "LoadState=loaded",
+                "ActiveState=active",
+                "UnitFileState=enabled"
+            ]
+        ),
+        state(),
+    );
     UpdateStatus {
         version: crate::PANEL_VERSION,
         channel: channel.0,
-        available: supported(),
-        automatic: Path::new(AUTO).is_file(),
-        state: state(),
+        available,
+        automatic,
+        state,
     }
 }
 
-fn require_supported() -> Result<(), ApiError> {
-    if supported() {
+async fn require_supported() -> Result<(), ApiError> {
+    if supported().await {
         Ok(())
     } else {
         Err(ApiError::new(
@@ -75,7 +139,7 @@ fn io_error(error: io::Error) -> ApiError {
 }
 
 async fn status(_admin: AdminUser, Extension(channel): Extension<UpdateChannel>) -> Response {
-    ok_data(current(channel))
+    ok_data(current(channel).await)
 }
 
 #[derive(Deserialize)]
@@ -88,37 +152,87 @@ async fn set_auto(
     Extension(channel): Extension<UpdateChannel>,
     ApiJson(body): ApiJson<AutoUpdate>,
 ) -> Result<Response, ApiError> {
-    require_supported()?;
-    if body.automatic {
-        fs::write(AUTO, []).map_err(io_error)?;
-    } else if let Err(error) = fs::remove_file(AUTO) {
-        if error.kind() != io::ErrorKind::NotFound {
-            return Err(io_error(error));
+    let _change = AUTO_CHANGE.try_lock().map_err(|_| auto_busy())?;
+    require_supported().await?;
+    if auto_pending()? || matches!(state().await.as_str(), "pending" | "running") {
+        return Err(auto_busy());
+    }
+    let (request, expected) = if body.automatic {
+        (AUTO_ON, "on")
+    } else {
+        (AUTO_OFF, "off")
+    };
+    create_request(request, auto_busy)?;
+    let result = time::timeout(Duration::from_secs(10), async {
+        while request_pending(request)? {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        fs::read_to_string(AUTO_RESULT).map_err(io_error)
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed, "自动更新定时器设置超时"))??;
+    if result.trim() == expected {
+        let status = current(channel).await;
+        if status.available
+            && status.automatic == body.automatic
+            && (body.automatic || !request_pending(Path::new(UNIT_DIR).join(UPDATE_TIMER))?)
+        {
+            return Ok(ok_data(status));
         }
     }
-    Ok(ok_data(current(channel)))
+    Err(ApiError::new(
+        ErrorCode::UpstreamFailed,
+        "自动更新定时器设置失败",
+    ))
+}
+
+fn auto_busy() -> ApiError {
+    ApiError::new(ErrorCode::Conflict, "主控升级或自动更新定时器设置正在进行")
+}
+
+fn request_pending(path: impl AsRef<Path>) -> Result<bool, ApiError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn auto_pending() -> Result<bool, ApiError> {
+    Ok(request_pending(AUTO_ON)? || request_pending(AUTO_OFF)?)
+}
+
+fn create_request(path: &str, conflict: fn() -> ApiError) -> Result<(), ApiError> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map(|_| ())
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                conflict()
+            } else {
+                io_error(error)
+            }
+        })
 }
 
 async fn update(
     _admin: AdminUser,
     Extension(channel): Extension<UpdateChannel>,
 ) -> Result<Response, ApiError> {
-    require_supported()?;
-    if matches!(state().as_str(), "pending" | "running") {
+    require_supported().await?;
+    let _change = AUTO_CHANGE.try_lock().map_err(|_| auto_busy())?;
+    if auto_pending()? {
+        return Err(auto_busy());
+    }
+    if matches!(state().await.as_str(), "pending" | "running") {
         return Err(ApiError::new(ErrorCode::Conflict, "主控升级已在进行"));
     }
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(REQUEST)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                ApiError::new(ErrorCode::Conflict, "主控升级已在进行")
-            } else {
-                io_error(error)
-            }
-        })?;
-    Ok(ok_data(current(channel)))
+    create_request(REQUEST, || {
+        ApiError::new(ErrorCode::Conflict, "主控升级已在进行")
+    })?;
+    Ok(ok_data(current(channel).await))
 }
 
 #[derive(Deserialize)]
