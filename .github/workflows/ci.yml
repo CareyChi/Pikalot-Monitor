@@ -505,10 +505,10 @@ jobs:
           verified=$(paste -sd';' "$RUNNER_TEMP/verified")
           echo "verified=$verified" >> "$GITHUB_OUTPUT"
 
-  check-master:
-    name: 检查（主控与网页）
+  check-web:
+    name: 检查（网页）
     needs: prepare
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.prepare.outputs.master == 'true' || needs.prepare.outputs.web == 'true') }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       verified: ${{ steps.verified.outputs.verified }}
@@ -565,6 +565,73 @@ jobs:
           pnpm -C web run test || status=$?
           if (( status != 0 )); then exit "$status"; fi
 
+      - name: 记录网页检查
+        if: ${{ !cancelled() && steps.web_checks.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "网页类型检查"
+            echo "网页 lint"
+            echo "网页测试"
+          } >> "$RUNNER_TEMP/verified"
+
+      - name: 汇总已执行的验证
+        id: verified
+        if: ${{ !cancelled() && steps.init_verified.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  check-master:
+    name: 检查（主控）
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.master == 'true' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      verified: ${{ steps.verified.outputs.verified }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 初始化验证记录
+        id: init_verified
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/verified"
+
+      - name: 安装 Node
+        id: node
+        if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 安装 pnpm
+        id: pnpm
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && needs.prepare.outputs.web == 'true' }}
+        run: |
+          set -euo pipefail
+          npm install -g "pnpm@$PNPM_VERSION"
+          store=$(pnpm store path)
+          echo "store=$store" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存 pnpm 依赖
+        if: ${{ !cancelled() && steps.pnpm.outcome == 'success' && needs.prepare.outputs.web == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+
+      - name: 安装网页依赖
+        id: web_deps
+        if: ${{ !cancelled() && steps.pnpm.outcome == 'success' && needs.prepare.outputs.web == 'true' }}
+        run: |
+          set -euo pipefail
+          pnpm -C web install --frozen-lockfile
+
       - name: 构建网页
         id: web_build
         if: ${{ !cancelled() && steps.web_deps.outcome == 'success' && needs.prepare.outputs.web == 'true' }}
@@ -572,16 +639,11 @@ jobs:
           set -euo pipefail
           pnpm -C web run build
 
-      - name: 记录网页检查与构建
-        if: ${{ !cancelled() && steps.web_checks.outcome == 'success' && steps.web_build.outcome == 'success' }}
+      - name: 记录主控所需网页构建
+        if: ${{ !cancelled() && steps.web_build.outcome == 'success' }}
         run: |
           set -euo pipefail
-          {
-            echo "网页类型检查"
-            echo "网页 lint"
-            echo "网页测试"
-            echo "网页构建"
-          } >> "$RUNNER_TEMP/verified"
+          echo "网页构建" >> "$RUNNER_TEMP/verified"
 
       - name: 安装 Rust 工具链
         id: rust
@@ -644,7 +706,7 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
 
-      # 主控编译需要网页构建产出的 web/dist。
+      # 主控编译需要网页构建产出的 web/dist 与 web/dist-theme/default-theme.zip。
       - name: 主控 clippy、测试
         id: master_checks
         if: ${{ !cancelled() && steps.rust.outcome == 'success' && steps.web_build.outcome == 'success' && needs.prepare.outputs.master == 'true' }}
@@ -887,7 +949,7 @@ jobs:
 
   check:
     name: 检查
-    needs: [prepare, check-master, check-agent, check-scripts]
+    needs: [prepare, check-web, check-master, check-agent, check-scripts]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     outputs:
@@ -914,6 +976,7 @@ jobs:
         id: verified
         env:
           PREPARE_RESULT: ${{ needs.prepare.result }}
+          WEB_RESULT: ${{ needs.check-web.result }}
           MASTER_RESULT: ${{ needs.check-master.result }}
           AGENT_RESULT: ${{ needs.check-agent.result }}
           SCRIPTS_RESULT: ${{ needs.check-scripts.result }}
@@ -922,16 +985,18 @@ jobs:
           AGENT: ${{ needs.prepare.outputs.agent }}
           SCRIPTS: ${{ needs.prepare.outputs.scripts }}
           PREPARE_VERIFIED: ${{ needs.prepare.outputs.verified }}
+          WEB_VERIFIED: ${{ needs.check-web.outputs.verified }}
           MASTER_VERIFIED: ${{ needs.check-master.outputs.verified }}
           AGENT_VERIFIED: ${{ needs.check-agent.outputs.verified }}
           SCRIPTS_VERIFIED: ${{ needs.check-scripts.outputs.verified }}
         run: |
           set -euo pipefail
           [[ "$PREPARE_RESULT" == success ]]
-          if [[ "$MASTER" == true || "$WEB" == true ]]; then [[ "$MASTER_RESULT" == success ]]; fi
+          if [[ "$WEB" == true ]]; then [[ "$WEB_RESULT" == success ]]; fi
+          if [[ "$MASTER" == true ]]; then [[ "$MASTER_RESULT" == success ]]; fi
           if [[ "$AGENT" == true ]]; then [[ "$AGENT_RESULT" == success ]]; fi
           if [[ "$SCRIPTS" == true ]]; then [[ "$SCRIPTS_RESULT" == success ]]; fi
-          printf 'verified=%s;%s;%s;%s\n' "$PREPARE_VERIFIED" "$MASTER_VERIFIED" "$AGENT_VERIFIED" "$SCRIPTS_VERIFIED" >> "$GITHUB_OUTPUT"
+          printf 'verified=%s;%s;%s;%s;%s\n' "$PREPARE_VERIFIED" "$WEB_VERIFIED" "$MASTER_VERIFIED" "$AGENT_VERIFIED" "$SCRIPTS_VERIFIED" >> "$GITHUB_OUTPUT"
 
   draft-agent:
     name: 创建节点端草稿

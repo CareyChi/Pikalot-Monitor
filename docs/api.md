@@ -1732,7 +1732,7 @@ NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超
 
 ### 11.3 流水线
 
-1. 检查：网页类型检查、lint、测试与构建；Rust 格式、clippy 与测试；crate 依赖方向；`shellcheck`；Windows 节点端检查与 PowerShell 语法检查；版本规则（§11.1）。 组件与版本检测完成后，主控及网页、Linux 节点端、Shell 脚本、Windows 检查并行执行；主控 Rust 检查仍依赖网页构建。
+1. 检查：网页类型检查、lint、测试与构建；Rust 格式、clippy 与测试；crate 依赖方向；`shellcheck`；Windows 节点端检查与 PowerShell 语法检查；版本规则（§11.1）。 组件与版本检测完成后，网页、主控、Linux 节点端、Shell 脚本、Windows 检查使用独立 Runner 并行执行；网页任务负责类型检查、lint 与测试，主控任务独立构建网页（包括默认主题）后执行 Rust 检查，无需等待网页检查任务，也不通过 Actions 构建产物传输网页。
 2. 全部所需检查通过后，主控与节点端可并行创建各自的草稿发布。
 3. 构建并直接上传到草稿，不使用 Actions 构建产物。主控 Linux amd64、arm64，节点端 Linux amd64、arm64 与 Windows amd64 使用独立 Runner 并行构建。各主控任务先构建网页再交叉编译并嵌入，开发版使用前置阶段统一确定的配套节点端版本。Linux 使用 cargo-zigbuild 生成 musl 静态链接产物，缓存 Zig 与 cargo-zigbuild 工具；Windows 节点端用 MSVC，静态链接 C 运行时，`AWS_LC_SYS_PREBUILT_NASM=1`。每个组件的 Linux amd64 任务负责上传共用脚本及节点端清单，各架构只上传自己的二进制包。
 4. 校验草稿资产的名称集合、上传状态、大小与 SHA-256，生成并上传 `SHA256SUMS` 后复核。
