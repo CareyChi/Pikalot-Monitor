@@ -173,7 +173,7 @@ impl UninstallHandler {
             hub.clear_uninstall_blocked(node_id);
             return;
         }
-        if hub.active_connection_info(node_id).map(|(id, _)| id) != Some(conn_id) {
+        if hub.active_connection_info(node_id) != Some(conn_id) {
             return;
         }
         if target.remote_uninstall_disabled {
@@ -895,7 +895,7 @@ mod tests {
         agent::{self, AgentConfig},
         http::ClientIp,
         listeners::{LocalPort, PortClosing},
-        node_upgrade::{self, NodeUpgradeConfig, NodeUpgradeService},
+        node_upgrade::{self, NodeUpgradeService},
         server_management,
         snapshot::SnapshotStore,
     };
@@ -927,8 +927,6 @@ mod tests {
         admin: CreatedSession,
         admin_secret: String,
         port_closing: CancellationToken,
-        upgrade_stop: CancellationToken,
-        upgrade_worker: JoinHandle<()>,
         server_task: JoinHandle<()>,
         _dir: tempfile::TempDir,
     }
@@ -1000,14 +998,7 @@ mod tests {
             );
             hub.load_from_db().await.unwrap();
 
-            let upgrade = NodeUpgradeService::with_config(
-                db.clone(),
-                hub.clone(),
-                NodeUpgradeConfig {
-                    target_agent_version: Some("1.2.3".into()),
-                    startup_delay: Duration::from_secs(60),
-                },
-            );
+            let upgrade = NodeUpgradeService::new(db.clone(), hub.clone());
             hub.register_update_result_recorder(upgrade.result_recorder());
 
             let removal = NodeRemovalService::with_config(
@@ -1034,9 +1025,6 @@ mod tests {
                 let _ = axum::serve(listener, ws_router).await;
             });
 
-            let upgrade_stop = CancellationToken::new();
-            let upgrade_worker = tokio::spawn(upgrade.clone().run_loop(upgrade_stop.clone()));
-
             let router = mount(node_upgrade::mount(server_management::mount(Router::new())))
                 .layer(Extension(hub.clone()))
                 .layer(Extension(snapshot))
@@ -1057,8 +1045,6 @@ mod tests {
                 admin,
                 admin_secret,
                 port_closing,
-                upgrade_stop,
-                upgrade_worker,
                 server_task,
                 _dir: dir,
             }
@@ -1171,8 +1157,6 @@ mod tests {
         }
 
         async fn shutdown_keep_db(self) -> (tempfile::TempDir, Arc<Database>) {
-            self.upgrade_stop.cancel();
-            self.upgrade_worker.await.unwrap();
             self.port_closing.cancel();
             self.hub.shutdown().await;
             self.removal.shutdown().await;

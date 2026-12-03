@@ -2,8 +2,7 @@ name: CI
 
 # 分组件检查与发版（docs/api.md §11）：
 # - Pull Request：只做检查与构建验证，不创建发布。
-# - 推送 main：按各组件最近一次已发布版本的提交到当前提交的改动，为有改动的组件发开发版（dev）；
-#   节点端先发布，主控发布依赖它成功。
+# - 推送 main：按各组件最近一次已发布版本的提交到当前提交的改动，为有改动的组件独立发布开发版（dev）。
 # - 正式版（stable）：只从 main 手动触发并选择组件；与推送使用不同并发组，不会被后续推送替换。
 
 on:
@@ -23,7 +22,7 @@ on:
         type: boolean
         default: false
       agent:
-        description: "发布节点端正式版（只从 main 发布，只在用户要求时发版；与主控同时选择时节点端先发布）"
+        description: "发布节点端正式版（只从 main 发布，只在用户要求时发版）"
         type: boolean
         default: false
 
@@ -69,7 +68,6 @@ jobs:
       master_tag: ${{ steps.tags.outputs.master_tag }}
       agent_release_version: ${{ steps.tags.outputs.agent_release_version }}
       agent_tag: ${{ steps.tags.outputs.agent_tag }}
-      companion: ${{ steps.companion.outputs.companion }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - name: 检出
@@ -183,8 +181,6 @@ jobs:
           for (const c of Object.keys(COMPONENTS)) {
             if (mode !== 'stable' || !input[c]) continue;
             const missing = [...status[c].missing];
-            // 正式版主控另需 master/agent-release（配套节点端版本，api.md §11.1）；开发版不要求
-            if (c === 'master' && !fs.existsSync('master/agent-release')) missing.push('master/agent-release');
             if (missing.length > 0) fail(`正式版选中的${label[c]}不齐备，缺少：${missing.join('、')}`);
           }
           // git merge-base --is-ancestor：0 为是祖先，1 为不是，其他退出码原样报错
@@ -396,105 +392,6 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.map((l) => `${l}\n`).join(''));
           console.log(lines.join('\n'));
           JS
-
-      - name: 正式版配套节点端检查（§11.1）
-        # 在任何草稿创建之前完成：发布后才检查会让节点端已公开而主控失败
-        if: ${{ !cancelled() && steps.tags.outcome == 'success' && steps.detect.outputs.mode == 'stable' && steps.release.outputs.release_master == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PROTOCOL_VERSION: ${{ steps.version.outputs.protocol_version }}
-          RELEASE_AGENT: ${{ steps.release.outputs.release_agent }}
-          AGENT_THIS_VERSION: ${{ steps.tags.outputs.agent_release_version }}
-        run: |
-          set -euo pipefail
-          node - <<'JS'
-          const fs = require('node:fs');
-          const { execFileSync } = require('node:child_process');
-          const fail = (msg) => {
-            console.log(`::error::${msg}`);
-            process.exit(1);
-          };
-          const raw = fs.readFileSync('master/agent-release', 'utf8');
-          if (!/^\d+\.\d+\.\d+\n?$/.test(raw)) fail('master/agent-release 必须为只含一行 X.Y.Z 的节点端版本号');
-          const pinned = raw.trimEnd();
-          const protocolNow = process.env.PROTOCOL_VERSION;
-          if (process.env.RELEASE_AGENT === 'true' && pinned === process.env.AGENT_THIS_VERSION) {
-            // (a) 等于本次同时发布的节点端正式版：协议版本与本次主控同源，无需再查询
-            console.log(`配套节点端：本次同时发布的 agent-v${pinned}`);
-          } else {
-            // (b) 指向已发布的节点端正式版，且其清单协议版本等于当前 agent/protocol/VERSION
-            const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .draft, .prerelease, ([.assets[] | select(.name == "agent-manifest.json") | .name] | first // "")] | @tsv', `repos/${process.env.GH_REPO}/releases`], { encoding: 'utf8' });
-            const row = rows.split('\n').filter((l) => l !== '').map((l) => l.split('\t')).find((f) => f[0] === `agent-v${pinned}`);
-            if (row === undefined) fail(`配套节点端 agent-v${pinned} 不存在：既不是本次同时发布的节点端，也没有该版本的发布`);
-            const [, draft, prerelease, manifestName] = row;
-            if (draft === 'true' || prerelease === 'true') fail(`agent-v${pinned} 不是已发布的节点端正式版`);
-            if (!manifestName) fail(`agent-v${pinned} 缺少 agent-manifest.json`);
-            const manifest = JSON.parse(execFileSync('gh', ['release', 'download', `agent-v${pinned}`, '--repo', process.env.GH_REPO, '--pattern', 'agent-manifest.json', '--output', '-'], { encoding: 'utf8' }));
-            if (String(manifest.protocol_version) !== protocolNow) {
-              fail(`agent-v${pinned} 的协议版本 ${manifest.protocol_version} 与当前 agent/protocol/VERSION ${protocolNow} 不一致`);
-            }
-            console.log(`配套节点端：已发布的 agent-v${pinned}，协议版本 ${protocolNow} 一致`);
-          }
-          JS
-          echo "主控正式版配套节点端检查（master/agent-release 指向本次同时发布的节点端正式版，或指向协议版本一致的已发布节点端正式版）" >> "$RUNNER_TEMP/verified"
-
-      - name: 确定配套节点端开发版
-        if: ${{ !cancelled() && steps.tags.outcome == 'success' && steps.detect.outputs.mode == 'dev' && steps.release.outputs.release_master == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PROTOCOL_VERSION: ${{ steps.version.outputs.protocol_version }}
-          RELEASE_AGENT: ${{ steps.release.outputs.release_agent }}
-          AGENT_THIS_VERSION: ${{ steps.tags.outputs.agent_release_version }}
-        run: |
-          set -euo pipefail
-          node - <<'JS'
-          const fs = require('node:fs');
-          const { execFileSync } = require('node:child_process');
-          const fail = (msg) => {
-            console.log(`::error::${msg}`);
-            process.exit(1);
-          };
-          const repo = process.env.GH_REPO;
-          const protocol = process.env.PROTOCOL_VERSION;
-          // 本次运行将发布节点端：直接使用本次计算的版本（同一份源码的协议版本，与本次主控一致）
-          if (process.env.RELEASE_AGENT === 'true') {
-            const version = process.env.AGENT_THIS_VERSION;
-            if (!/^\d+\.\d+\.\d+\+[0-9a-f]{8}$/.test(version)) fail(`本次节点端开发版版本无效：${version}`);
-            fs.writeFileSync('master/agent-release', `${version}\n`);
-            console.log(`主控开发版配套节点端：本次计划发布的 ${version}`);
-            process.exit(0);
-          }
-          // 否则取协议版本一致的最新节点端开发版（按发布时间降序）
-          const re = /^agent-v(\d+\.\d+\.\d+\+[0-9a-f]+)$/i;
-          const rows = execFileSync('gh', ['api', '--paginate', '--jq', '.[] | [.tag_name, .prerelease, .draft, .published_at] | @tsv', `repos/${repo}/releases`], { encoding: 'utf8' });
-          const candidates = rows.split('\n').filter(Boolean).map((line) => {
-            const [tag, prerelease, draft, publishedAt] = line.split('\t');
-            return { tag, prerelease: prerelease === 'true', draft: draft === 'true', publishedAt };
-          }).filter((r) => r.prerelease && !r.draft && re.test(r.tag))
-            .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : a.publishedAt > b.publishedAt ? -1 : 0));
-          for (const c of candidates) {
-            const version = re.exec(c.tag)[1];
-            const assets = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${c.tag}`], { encoding: 'utf8' })).assets;
-            const asset = assets.find((a) => a.name === 'agent-manifest.json');
-            if (!asset) continue;
-            const manifest = JSON.parse(execFileSync('gh', ['release', 'download', c.tag, '--repo', repo, '--pattern', 'agent-manifest.json', '--output', '-'], { encoding: 'utf8' }));
-            if (manifest.version === version && String(manifest.protocol_version) === protocol) {
-              fs.writeFileSync('master/agent-release', `${version}\n`);
-              console.log(`主控开发版配套节点端：${version}（协议版本 ${protocol}）`);
-              process.exit(0);
-            }
-          }
-          fail(`没有协议版本为 ${protocol} 的节点端开发版，无法构建主控开发版`);
-          JS
-          echo "主控开发版配套节点端版本由流水线写入（本次发布的节点端，或协议版本一致的最新节点端开发版）" >> "$RUNNER_TEMP/verified"
-
-      - name: 读取配套节点端版本
-        id: companion
-        if: ${{ success() && steps.release.outputs.release_master == 'true' && steps.detect.outputs.mode != 'pull_request' }}
-        run: |
-          set -euo pipefail
-          companion=$(< master/agent-release)
-          echo "companion=$companion" >> "$GITHUB_OUTPUT"
 
       - name: 汇总已执行的验证
         id: verified
@@ -975,7 +872,6 @@ jobs:
       master_tag: ${{ needs.prepare.outputs.master_tag }}
       agent_release_version: ${{ needs.prepare.outputs.agent_release_version }}
       agent_tag: ${{ needs.prepare.outputs.agent_tag }}
-      companion: ${{ needs.prepare.outputs.companion }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - name: 汇总检查结果
@@ -1055,16 +951,45 @@ jobs:
           echo "::notice::已创建节点端草稿 $TAG（id $release_id）"
 
   build-agent:
-    name: 构建节点端（Linux amd64）
+    name: 构建节点端（${{ matrix.platform }}）
     needs: [check, check-windows, draft-agent]
     if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.build_agent == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux amd64
+            os: linux
+            runner: ubuntu-24.04
+            arch: amd64
+            target: x86_64-unknown-linux-musl
+            cache: amd64
+            key: linux_amd64
+          - platform: Linux arm64
+            os: linux
+            runner: ubuntu-24.04
+            arch: arm64
+            target: aarch64-unknown-linux-musl
+            cache: arm64
+            key: linux_arm64
+          - platform: Windows amd64
+            os: windows
+            runner: windows-2025
+            arch: amd64
+            target: x86_64-pc-windows-msvc
+            cache: windows
+            key: windows_amd64
     permissions:
       contents: write
     outputs:
-      agent_linux_amd64: ${{ steps.package.outputs.agent_linux_amd64 }}
-      agent_manifest: ${{ steps.package.outputs.agent_manifest }}
-      verified: ${{ steps.verified.outputs.verified }}
+      agent_linux_amd64: ${{ steps.package_linux.outputs.agent_linux_amd64 }}
+      agent_linux_arm64: ${{ steps.package_linux.outputs.agent_linux_arm64 }}
+      agent_manifest: ${{ steps.package_linux.outputs.agent_manifest }}
+      agent_windows_amd64: ${{ steps.package_windows.outputs.agent_windows_amd64 }}
+      verified_linux_amd64: ${{ steps.verified.outputs.verified_linux_amd64 }}
+      verified_linux_arm64: ${{ steps.verified.outputs.verified_linux_arm64 }}
+      verified_windows_amd64: ${{ steps.verified.outputs.verified_windows_amd64 }}
     steps:
       - name: 检出
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1079,7 +1004,7 @@ jobs:
       - name: 安装 Rust 工具链
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-linux-musl
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
           echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
 
       - name: 缓存 Cargo 依赖与编译
@@ -1089,9 +1014,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             agent/target
-          key: cargo-build-agent-amd64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
+          key: cargo-build-agent-${{ matrix.cache }}-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
 
       - name: 缓存 Zig 与 cargo-zigbuild
+        if: ${{ matrix.os == 'linux' }}
         id: zig_tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1101,7 +1027,7 @@ jobs:
           key: zig-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ env.ZIG_SHA256 }}-${{ env.CARGO_ZIGBUILD_VERSION }}-${{ env.RUST_VERSION }}
 
       - name: 安装 Zig 与 cargo-zigbuild
-        if: ${{ steps.zig_tools.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.os == 'linux' && (steps.zig_tools.outputs.cache-hit != 'true') }}
         run: |
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
@@ -1111,38 +1037,45 @@ jobs:
           cargo install --locked --version "$CARGO_ZIGBUILD_VERSION" --root "$RUNNER_TEMP/cargo-zigbuild" cargo-zigbuild
 
       - name: 配置 Zig 与 cargo-zigbuild
+        if: ${{ matrix.os == 'linux' }}
         run: |
           set -euo pipefail
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/cargo-zigbuild/bin" >> "$GITHUB_PATH"
 
       - name: 交叉编译并打包节点端
-        id: package
+        if: ${{ matrix.os == 'linux' }}
+        id: package_linux
         env:
           RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
           PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
-          target=x86_64-unknown-linux-musl
+          target="$TARGET"
           (cd agent && cargo zigbuild --release --locked --bins --target "$target")
-          stage="$RUNNER_TEMP/stage-agent-amd64"
+          stage="$RUNNER_TEMP/stage-agent-$ARCH"
           mkdir -p "$stage"
           cp "agent/target/$target/release/pikalot-agent" "$stage/"
-          asset="pikalot-agent-linux-amd64.tar.gz"
+          asset="pikalot-agent-linux-$ARCH.tar.gz"
           tar -C "$stage" -czf "$dist/$asset" pikalot-agent
           sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
           size=$(stat -c %s "$dist/$asset")
-          echo "agent_linux_amd64=$sha $size" >> "$GITHUB_OUTPUT"
-          # 节点端资产清单（api.md §11.1）：版本与协议版本均来自流水线的检查结果
-          printf '{"version": "%s", "protocol_version": %s}\n' "$RELEASE_VERSION" "$PROTOCOL_VERSION" > "$dist/agent-manifest.json"
-          manifest_sha=$(sha256sum "$dist/agent-manifest.json" | cut -d' ' -f1)
-          manifest_size=$(stat -c %s "$dist/agent-manifest.json")
-          echo "agent_manifest=$manifest_sha $manifest_size" >> "$GITHUB_OUTPUT"
-          echo "节点端 Linux amd64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
+          echo "agent_linux_${ARCH}=$sha $size" >> "$GITHUB_OUTPUT"
+          if [[ "$ARCH" == amd64 ]]; then
+            # 节点端资产清单（api.md §11.1）：版本与协议版本均来自流水线的检查结果
+            printf '{"version": "%s", "protocol_version": %s}\n' "$RELEASE_VERSION" "$PROTOCOL_VERSION" > "$dist/agent-manifest.json"
+            manifest_sha=$(sha256sum "$dist/agent-manifest.json" | cut -d' ' -f1)
+            manifest_size=$(stat -c %s "$dist/agent-manifest.json")
+            echo "agent_manifest=$manifest_sha $manifest_size" >> "$GITHUB_OUTPUT"
+          fi
+          echo "节点端 Linux $ARCH 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
 
       - name: Alpine Linux OpenRC 节点端验收
+        if: ${{ matrix.platform == 'Linux amd64' }}
         run: |
           set -euo pipefail
           docker run --rm --init --tmpfs /run -v "$GITHUB_WORKSPACE:/repo:ro" alpine:3.23 sh -ec '
@@ -1152,161 +1085,22 @@ jobs:
           echo "Alpine Linux 3.23 节点端 OpenRC 服务生命周期" >> "$RUNNER_TEMP/verified"
 
       - name: 上传到草稿
-        if: ${{ needs.check.outputs.mode != 'pull_request' }}
+        if: ${{ matrix.os == 'linux' && (needs.check.outputs.mode != 'pull_request') }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.draft-agent.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" \
-            "$RUNNER_TEMP/dist/pikalot-agent-linux-amd64.tar.gz" \
-            "$RUNNER_TEMP/dist/agent-manifest.json"
-
-      - name: 汇总已执行的验证
-        id: verified
-        run: |
-          set -euo pipefail
-          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
-          echo "verified=$verified" >> "$GITHUB_OUTPUT"
-
-  build-agent-arm64:
-    name: 构建节点端（Linux arm64）
-    needs: [check, check-windows, draft-agent]
-    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.build_agent == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    outputs:
-      agent_linux_arm64: ${{ steps.package.outputs.agent_linux_arm64 }}
-      verified: ${{ steps.verified.outputs.verified }}
-    steps:
-      - name: 检出
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 初始化验证记录
-        run: |
-          set -euo pipefail
-          : > "$RUNNER_TEMP/verified"
-
-      - name: 安装 Rust 工具链
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-unknown-linux-musl
-          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
-
-      - name: 缓存 Cargo 依赖与编译
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            agent/target
-          key: cargo-build-agent-arm64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
-
-      - name: 缓存 Zig 与 cargo-zigbuild
-        id: zig_tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/zig
-            ${{ runner.temp }}/cargo-zigbuild
-          key: zig-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ env.ZIG_SHA256 }}-${{ env.CARGO_ZIGBUILD_VERSION }}-${{ env.RUST_VERSION }}
-
-      - name: 安装 Zig 与 cargo-zigbuild
-        if: ${{ steps.zig_tools.outputs.cache-hit != 'true' }}
-        run: |
-          set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
-          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -C "$RUNNER_TEMP/zig" --strip-components=1 -xJf "$RUNNER_TEMP/zig.tar.xz"
-          cargo install --locked --version "$CARGO_ZIGBUILD_VERSION" --root "$RUNNER_TEMP/cargo-zigbuild" cargo-zigbuild
-
-      - name: 配置 Zig 与 cargo-zigbuild
-        run: |
-          set -euo pipefail
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-          echo "$RUNNER_TEMP/cargo-zigbuild/bin" >> "$GITHUB_PATH"
-
-      - name: 交叉编译并打包节点端
-        id: package
-        env:
-          RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
-        run: |
-          set -euo pipefail
-          dist="$RUNNER_TEMP/dist"
-          mkdir -p "$dist"
-          target=aarch64-unknown-linux-musl
-          (cd agent && cargo zigbuild --release --locked --bins --target "$target")
-          stage="$RUNNER_TEMP/stage-agent-arm64"
-          mkdir -p "$stage"
-          cp "agent/target/$target/release/pikalot-agent" "$stage/"
-          asset="pikalot-agent-linux-arm64.tar.gz"
-          tar -C "$stage" -czf "$dist/$asset" pikalot-agent
-          sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
-          size=$(stat -c %s "$dist/$asset")
-          echo "agent_linux_arm64=$sha $size" >> "$GITHUB_OUTPUT"
-          echo "节点端 Linux arm64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
-
-      - name: 上传到草稿
-        if: ${{ needs.check.outputs.mode != 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.draft-agent.outputs.tag }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" "$RUNNER_TEMP/dist/pikalot-agent-linux-arm64.tar.gz"
-
-      - name: 汇总已执行的验证
-        id: verified
-        run: |
-          set -euo pipefail
-          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
-          echo "verified=$verified" >> "$GITHUB_OUTPUT"
-
-  build-agent-windows:
-    name: 构建节点端（Windows）
-    needs: [check, check-windows, draft-agent]
-    if: ${{ always() && needs.check.result == 'success' && needs.check.outputs.build_agent == 'true' && needs.check-windows.result == 'success' && (needs.check.outputs.mode == 'pull_request' || needs.draft-agent.result == 'success') }}
-    runs-on: windows-2025
-    env:
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-    permissions:
-      contents: write
-    outputs:
-      agent_windows_amd64: ${{ steps.package.outputs.agent_windows_amd64 }}
-      verified: ${{ steps.verified.outputs.verified }}
-    steps:
-      - name: 检出
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 初始化验证记录
-        run: |
-          set -euo pipefail
-          : > "$RUNNER_TEMP/verified"
-
-      - name: 安装 Rust 工具链
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
-
-      - name: 缓存 Cargo 依赖与编译
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            agent/target
-          key: cargo-build-agent-windows-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('agent/Cargo.lock') }}
+          assets=("$RUNNER_TEMP/dist/pikalot-agent-linux-$ARCH.tar.gz")
+          if [[ "$ARCH" == amd64 ]]; then assets+=("$RUNNER_TEMP/dist/agent-manifest.json"); fi
+          gh release upload "$TAG" "${assets[@]}"
 
       - name: 构建节点端（静态 C 运行时）
+        if: ${{ matrix.os == 'windows' }}
         working-directory: agent
         env:
+          AWS_LC_SYS_PREBUILT_NASM: "1"
           RUSTFLAGS: "-C target-feature=+crt-static"
           RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
         run: |
@@ -1315,6 +1109,7 @@ jobs:
           echo "节点端 Windows x86_64 原生构建（MSVC，静态 C 运行时）" >> "$RUNNER_TEMP/verified"
 
       - name: 检查二进制仅依赖系统 DLL
+        if: ${{ matrix.os == 'windows' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1330,12 +1125,14 @@ jobs:
           if ($bad.Count -gt 0) { throw "non-static C runtime dependency: $($bad -join ', ')" }
 
       - name: 记录二进制依赖检查
+        if: ${{ matrix.os == 'windows' }}
         run: |
           set -euo pipefail
           echo "节点端 Windows 二进制仅依赖系统 DLL（dumpbin）" >> "$RUNNER_TEMP/verified"
 
       - name: 打包节点端
-        id: package
+        if: ${{ matrix.os == 'windows' }}
+        id: package_windows
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1348,7 +1145,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "agent_windows_amd64=$zipHash $zipSize"
 
       - name: 上传到草稿
-        if: ${{ needs.check.outputs.mode != 'pull_request' }}
+        if: ${{ matrix.os == 'windows' && (needs.check.outputs.mode != 'pull_request') }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1364,12 +1161,12 @@ jobs:
         run: |
           set -euo pipefail
           verified=$(paste -sd';' "$RUNNER_TEMP/verified")
-          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+          echo "verified_${{ matrix.key }}=$verified" >> "$GITHUB_OUTPUT"
 
   publish-agent:
     name: 发布节点端
-    needs: [check, check-windows, draft-agent, build-agent, build-agent-arm64, build-agent-windows]
-    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_agent == 'true' && needs.draft-agent.result == 'success' && needs.build-agent.result == 'success' && needs.build-agent-arm64.result == 'success' && needs.build-agent-windows.result == 'success' }}
+    needs: [check, check-windows, draft-agent, build-agent]
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_agent == 'true' && needs.draft-agent.result == 'success' && needs.build-agent.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1379,10 +1176,10 @@ jobs:
       RELEASE_VERSION: ${{ needs.check.outputs.agent_release_version }}
       PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
       AGENT_LINUX_AMD64: ${{ needs.build-agent.outputs.agent_linux_amd64 }}
-      AGENT_LINUX_ARM64: ${{ needs.build-agent-arm64.outputs.agent_linux_arm64 }}
+      AGENT_LINUX_ARM64: ${{ needs.build-agent.outputs.agent_linux_arm64 }}
       AGENT_MANIFEST: ${{ needs.build-agent.outputs.agent_manifest }}
-      AGENT_WINDOWS_AMD64: ${{ needs.build-agent-windows.outputs.agent_windows_amd64 }}
-      VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-agent.outputs.verified }};${{ needs.build-agent-arm64.outputs.verified }};${{ needs.build-agent-windows.outputs.verified }}
+      AGENT_WINDOWS_AMD64: ${{ needs.build-agent.outputs.agent_windows_amd64 }}
+      VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-agent.outputs.verified_linux_amd64 }};${{ needs.build-agent.outputs.verified_linux_arm64 }};${{ needs.build-agent.outputs.verified_windows_amd64 }}
     steps:
       - name: 查找草稿
         id: find
@@ -1535,15 +1332,27 @@ jobs:
           echo "::notice::已创建主控草稿 $TAG（id $release_id）"
 
   build-master:
-    name: 构建主控（Linux amd64）
+    name: 构建主控（${{ matrix.platform }}）
     needs: [check, check-windows, draft-master]
     if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.build_master == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-master.result == 'success') }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux amd64
+            arch: amd64
+            target: x86_64-unknown-linux-musl
+          - platform: Linux arm64
+            arch: arm64
+            target: aarch64-unknown-linux-musl
     permissions:
       contents: write
     outputs:
       master_linux_amd64: ${{ steps.package.outputs.master_linux_amd64 }}
-      verified: ${{ steps.verified.outputs.verified }}
+      verified_amd64: ${{ steps.verified.outputs.verified_amd64 }}
+      master_linux_arm64: ${{ steps.package.outputs.master_linux_arm64 }}
+      verified_arm64: ${{ steps.verified.outputs.verified_arm64 }}
     steps:
       - name: 检出
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1581,18 +1390,10 @@ jobs:
           pnpm -C web run build
           echo "主控内嵌网页构建" >> "$RUNNER_TEMP/verified"
 
-      - name: 写入配套节点端开发版
-        if: ${{ needs.check.outputs.mode == 'dev' }}
-        env:
-          COMPANION: ${{ needs.check.outputs.companion }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$COMPANION" > master/agent-release
-
       - name: 安装 Rust 工具链
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-linux-musl
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
           echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
 
       - name: 缓存 Cargo 依赖与编译
@@ -1602,7 +1403,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             master/target
-          key: cargo-build-master-amd64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('master/Cargo.lock') }}
+          key: cargo-build-master-${{ matrix.arch }}-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('master/Cargo.lock') }}
 
       - name: 缓存 Zig 与 cargo-zigbuild
         id: zig_tools
@@ -1633,23 +1434,26 @@ jobs:
         id: package
         env:
           RELEASE_VERSION: ${{ needs.check.outputs.master_release_version }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
-          target=x86_64-unknown-linux-musl
+          target="$TARGET"
           (cd master && cargo zigbuild --release --locked --bins --target "$target")
-          stage="$RUNNER_TEMP/stage-master-amd64"
+          stage="$RUNNER_TEMP/stage-master-$ARCH"
           mkdir -p "$stage"
           cp "master/target/$target/release/pikalot-master" "$stage/"
-          asset="pikalot-master-linux-amd64.tar.gz"
+          asset="pikalot-master-linux-$ARCH.tar.gz"
           tar -C "$stage" -czf "$dist/$asset" pikalot-master
           sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
           size=$(stat -c %s "$dist/$asset")
-          echo "master_linux_amd64=$sha $size" >> "$GITHUB_OUTPUT"
-          echo "主控 Linux amd64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
+          echo "master_linux_${ARCH}=$sha $size" >> "$GITHUB_OUTPUT"
+          echo "主控 Linux $ARCH 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
 
       - name: Alpine Linux OpenRC 主控验收
+        if: ${{ matrix.arch == 'amd64' }}
         run: |
           set -euo pipefail
           docker run --rm --init --tmpfs /run -v "$GITHUB_WORKSPACE:/repo:ro" alpine:3.23 sh -ec '
@@ -1663,153 +1467,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.draft-master.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           gh release upload "$TAG" \
-            "$RUNNER_TEMP/dist/pikalot-master-linux-amd64.tar.gz"
+            "$RUNNER_TEMP/dist/pikalot-master-linux-$ARCH.tar.gz"
 
       - name: 汇总已执行的验证
         id: verified
         run: |
           set -euo pipefail
           verified=$(paste -sd';' "$RUNNER_TEMP/verified")
-          echo "verified=$verified" >> "$GITHUB_OUTPUT"
-
-  build-master-arm64:
-    name: 构建主控（Linux arm64）
-    needs: [check, check-windows, draft-master]
-    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.build_master == 'true' && (needs.check.outputs.mode == 'pull_request' || needs.draft-master.result == 'success') }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    outputs:
-      master_linux_arm64: ${{ steps.package.outputs.master_linux_arm64 }}
-      verified: ${{ steps.verified.outputs.verified }}
-    steps:
-      - name: 检出
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 初始化验证记录
-        run: |
-          set -euo pipefail
-          : > "$RUNNER_TEMP/verified"
-
-      - name: 安装 Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: 安装 pnpm
-        id: pnpm
-        run: |
-          set -euo pipefail
-          npm install -g "pnpm@$PNPM_VERSION"
-          store=$(pnpm store path)
-          echo "store=$store" >> "$GITHUB_OUTPUT"
-
-      - name: 缓存 pnpm 依赖
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
-
-      - name: 构建网页
-        run: |
-          set -euo pipefail
-          pnpm -C web install --frozen-lockfile
-          pnpm -C web run build
-          echo "主控内嵌网页构建" >> "$RUNNER_TEMP/verified"
-
-      - name: 写入配套节点端开发版
-        if: ${{ needs.check.outputs.mode == 'dev' }}
-        env:
-          COMPANION: ${{ needs.check.outputs.companion }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$COMPANION" > master/agent-release
-
-      - name: 安装 Rust 工具链
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-unknown-linux-musl
-          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
-
-      - name: 缓存 Cargo 依赖与编译
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            master/target
-          key: cargo-build-master-arm64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('master/Cargo.lock') }}
-
-      - name: 缓存 Zig 与 cargo-zigbuild
-        id: zig_tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/zig
-            ${{ runner.temp }}/cargo-zigbuild
-          key: zig-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ env.ZIG_SHA256 }}-${{ env.CARGO_ZIGBUILD_VERSION }}-${{ env.RUST_VERSION }}
-
-      - name: 安装 Zig 与 cargo-zigbuild
-        if: ${{ steps.zig_tools.outputs.cache-hit != 'true' }}
-        run: |
-          set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
-          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -C "$RUNNER_TEMP/zig" --strip-components=1 -xJf "$RUNNER_TEMP/zig.tar.xz"
-          cargo install --locked --version "$CARGO_ZIGBUILD_VERSION" --root "$RUNNER_TEMP/cargo-zigbuild" cargo-zigbuild
-
-      - name: 配置 Zig 与 cargo-zigbuild
-        run: |
-          set -euo pipefail
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-          echo "$RUNNER_TEMP/cargo-zigbuild/bin" >> "$GITHUB_PATH"
-
-      - name: 交叉编译并打包主控
-        id: package
-        env:
-          RELEASE_VERSION: ${{ needs.check.outputs.master_release_version }}
-        run: |
-          set -euo pipefail
-          dist="$RUNNER_TEMP/dist"
-          mkdir -p "$dist"
-          target=aarch64-unknown-linux-musl
-          (cd master && cargo zigbuild --release --locked --bins --target "$target")
-          stage="$RUNNER_TEMP/stage-master-arm64"
-          mkdir -p "$stage"
-          cp "master/target/$target/release/pikalot-master" "$stage/"
-          asset="pikalot-master-linux-arm64.tar.gz"
-          tar -C "$stage" -czf "$dist/$asset" pikalot-master
-          sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
-          size=$(stat -c %s "$dist/$asset")
-          echo "master_linux_arm64=$sha $size" >> "$GITHUB_OUTPUT"
-          echo "主控 Linux arm64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
-
-      - name: 上传到草稿
-        if: ${{ needs.check.outputs.mode != 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.draft-master.outputs.tag }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" "$RUNNER_TEMP/dist/pikalot-master-linux-arm64.tar.gz"
-
-      - name: 汇总已执行的验证
-        id: verified
-        run: |
-          set -euo pipefail
-          verified=$(paste -sd';' "$RUNNER_TEMP/verified")
-          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+          echo "verified_${{ matrix.arch }}=$verified" >> "$GITHUB_OUTPUT"
 
   publish-master:
     name: 发布主控
-    needs: [check, check-windows, draft-master, build-master, build-master-arm64, publish-agent]
-    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_master == 'true' && needs.draft-master.result == 'success' && needs.build-master.result == 'success' && needs.build-master-arm64.result == 'success' && (needs.check.outputs.release_agent != 'true' || needs.publish-agent.result == 'success') }}
+    needs: [check, check-windows, draft-master, build-master]
+    if: ${{ always() && needs.check.result == 'success' && needs.check-windows.result == 'success' && needs.check.outputs.release_master == 'true' && needs.draft-master.result == 'success' && needs.build-master.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1819,10 +1493,9 @@ jobs:
       RELEASE_VERSION: ${{ needs.check.outputs.master_release_version }}
       WEB_VERSION: ${{ needs.check.outputs.web_version }}
       PROTOCOL_VERSION: ${{ needs.check.outputs.protocol_version }}
-      COMPANION: ${{ needs.check.outputs.companion }}
       MASTER_LINUX_AMD64: ${{ needs.build-master.outputs.master_linux_amd64 }}
-      MASTER_LINUX_ARM64: ${{ needs.build-master-arm64.outputs.master_linux_arm64 }}
-      VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-master.outputs.verified }};${{ needs.build-master-arm64.outputs.verified }}
+      MASTER_LINUX_ARM64: ${{ needs.build-master.outputs.master_linux_arm64 }}
+      VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-master.outputs.verified_amd64 }};${{ needs.build-master.outputs.verified_arm64 }}
     steps:
       - name: 查找草稿
         id: find
@@ -1910,7 +1583,6 @@ jobs:
           notes="$RUNNER_TEMP/notes.md"
           {
             echo "- 组件：主控 ($channel)"
-            echo "- 配套节点端版本：\`$COMPANION\`"
             echo "- 运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$notes"
           draft_state=$(gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
@@ -1948,50 +1620,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api --paginate --jq '.[] | {id, tag_name, prerelease, draft, published_at, body} | tojson | @base64' "repos/$GH_REPO/releases" > "$RUNNER_TEMP/releases.b64"
+          gh api --paginate --jq '.[] | {id, tag_name, prerelease, draft, published_at} | tojson | @base64' "repos/$GH_REPO/releases" > "$RUNNER_TEMP/releases.b64"
           victims="$RUNNER_TEMP/prune.tsv"
           RELEASES_FILE="$RUNNER_TEMP/releases.b64" VICTIMS_FILE="$victims" node - <<'JS'
           const fs = require('node:fs');
-          const fail = (msg) => {
-            console.log(`::error::${msg}`);
-            process.exit(1);
-          };
-          const releases = fs.readFileSync(process.env.RELEASES_FILE, 'utf8').split('\n').filter((l) => l !== '')
-            .map((l) => JSON.parse(Buffer.from(l, 'base64').toString('utf8')));
-          // 保留数量（api.md §11.3 第 6 步）：节点端开发版 5 个，主控开发版 1 个；正式版与草稿不计入、不删除
-          const KEEP = { agent: 5, master: 1 };
-          const DEV = {
-            agent: /^agent-v\d+\.\d+\.\d+\+[0-9a-f]+$/i,
-            master: /^master-v\d+\.\d+\.\d+\+[0-9a-f]+$/i,
-          };
-          const STABLE_MASTER = /^master-v\d+\.\d+\.\d+$/;
-          const newestFirst = (a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0);
-          const devOf = (c) => releases.filter((r) => !r.draft && r.prerelease && DEV[c].test(r.tag_name)).sort(newestFirst);
-          const agentDev = devOf('agent');
-          const masterDev = devOf('master');
-          // 保留的主控发布：全部正式版，以及最新的 KEEP.master 个开发版
-          const keptMasterDev = masterDev.slice(0, KEEP.master);
-          const retainedMasters = releases.filter((r) => !r.draft && (STABLE_MASTER.test(r.tag_name) || keptMasterDev.includes(r)));
-          // 配套节点端版本只从发布说明中“- 配套节点端版本：`X`”一行读取，必须恰好一处；读取失败即报错，不当作无引用
-          const companionOf = (r) => {
-            if (typeof r.body !== 'string') fail(`${r.tag_name} 的发布说明无法读取，不能确定配套节点端版本`);
-            const hits = [...r.body.matchAll(/^- 配套节点端版本：`([^`\n]+)`$/gm)];
-            if (hits.length !== 1) fail(`${r.tag_name} 的发布说明中“配套节点端版本”必须恰好出现一次，实际 ${hits.length} 次`);
-            const version = hits[0][1];
-            if (!/^\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i.test(version)) fail(`${r.tag_name} 的配套节点端版本格式无效：${version}`);
-            return version;
-          };
-          const referenced = new Set(retainedMasters.map(companionOf));
+          const releases = fs.readFileSync(process.env.RELEASES_FILE, 'utf8').split('\n').filter(Boolean)
+            .map((line) => JSON.parse(Buffer.from(line, 'base64').toString('utf8')));
           const victims = [];
-          for (const r of agentDev.slice(KEEP.agent)) {
-            const version = r.tag_name.slice('agent-v'.length);
-            if (referenced.has(version)) {
-              console.log(`::notice::保留 ${r.tag_name}：被保留的主控发布引用为配套版本`);
-              continue;
-            }
-            victims.push(`agent\t${r.id}\t${r.tag_name}`);
+          for (const component of ['master', 'agent']) {
+            const dev = new RegExp('^' + component + '-v\\d+\\.\\d+\\.\\d+\\+[0-9a-f]+$', 'i');
+            const published = releases.filter((r) => !r.draft && r.prerelease && r.published_at && dev.test(r.tag_name))
+              .sort((a, b) => b.published_at.localeCompare(a.published_at) || b.id - a.id);
+            for (const r of published.slice(1)) victims.push(`${component}\t${r.id}\t${r.tag_name}`);
           }
-          for (const r of masterDev.slice(KEEP.master)) victims.push(`master\t${r.id}\t${r.tag_name}`);
           fs.writeFileSync(process.env.VICTIMS_FILE, victims.map((l) => `${l}\n`).join(''));
           JS
           while IFS=$'\t' read -r component id tag; do
@@ -2002,14 +1643,14 @@ jobs:
 
   cleanup:
     name: 清理草稿
-    needs: [check, draft-agent, build-agent, build-agent-arm64, build-agent-windows, publish-agent, draft-master, build-master, build-master-arm64, publish-master]
+    needs: [check, draft-agent, build-agent, publish-agent, draft-master, build-master, publish-master]
     if: ${{ always() && needs.check.result == 'success' && (needs.draft-agent.result == 'success' || needs.draft-master.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - name: 删除本次节点端草稿
-        if: ${{ always() && needs.draft-agent.result == 'success' && (needs.build-agent.result != 'success' || needs.build-agent-arm64.result != 'success' || needs.build-agent-windows.result != 'success' || needs.publish-agent.result != 'success') }}
+        if: ${{ always() && needs.draft-agent.result == 'success' && (needs.build-agent.result != 'success' || needs.publish-agent.result != 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.draft-agent.outputs.release_id }}
@@ -2030,7 +1671,7 @@ jobs:
           echo "::notice::已删除草稿 $TAG（id $RELEASE_ID）"
 
       - name: 删除本次主控草稿
-        if: ${{ always() && needs.draft-master.result == 'success' && (needs.build-master.result != 'success' || needs.build-master-arm64.result != 'success' || needs.publish-master.result != 'success') }}
+        if: ${{ always() && needs.draft-master.result == 'success' && (needs.build-master.result != 'success' || needs.publish-master.result != 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.draft-master.outputs.release_id }}

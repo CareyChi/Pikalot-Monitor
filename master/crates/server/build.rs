@@ -25,8 +25,7 @@ fn main() {
         theme.canonicalize().unwrap().display()
     );
     let protocol = root.join("agent/protocol/VERSION");
-    let agent = root.join("master/agent-release");
-    for path in [&web, &protocol, &agent] {
+    for path in [&web, &protocol] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     let package: serde_json::Value = serde_json::from_slice(&fs::read(web).unwrap()).unwrap();
@@ -38,10 +37,4 @@ fn main() {
         "cargo:rustc-env=PROTOCOL_VERSION={}",
         fs::read_to_string(protocol).unwrap().trim()
     );
-    let version = match fs::read_to_string(agent) {
-        Ok(version) => version.trim().to_owned(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "-".to_owned(),
-        Err(error) => panic!("读取配套节点端版本失败: {error}"),
-    };
-    println!("cargo:rustc-env=AGENT_VERSION={version}");
 }

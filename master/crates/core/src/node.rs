@@ -188,6 +188,7 @@ pub struct NodeUpgradeTarget {
     pub id: i64,
     pub owner_id: i64,
     pub protocol_version: Option<u32>,
+    pub agent_version: Option<String>,
     pub force_update_disabled: bool,
     pub uninstall_pending: bool,
 }
@@ -653,6 +654,7 @@ fn read_upgrade_target(row: &rusqlite::Row<'_>) -> Result<NodeUpgradeTarget> {
         protocol_version,
         force_update_disabled: row.get(3)?,
         uninstall_pending: row.get(4)?,
+        agent_version: row.get(5)?,
     })
 }
 
@@ -664,7 +666,7 @@ pub async fn load_upgrade_target(
     database
         .read(move |connection| {
             let mut stmt = connection.prepare(
-                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending
+                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version
                  FROM nodes WHERE id = ?1",
             )?;
             let mut rows = stmt.query([node_id])?;
@@ -685,7 +687,7 @@ pub async fn load_upgrade_targets(
     database
         .read(move |connection| {
             let mut stmt = connection.prepare(
-                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending
+                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version
                  FROM nodes WHERE id = ?1 AND (?2 IS NULL OR owner_id = ?2)",
             )?;
             let mut targets = Vec::with_capacity(ids.len());
@@ -1441,6 +1443,7 @@ mod tests {
                 id: 2,
                 owner_id: 2,
                 protocol_version: Some(2),
+                agent_version: None,
                 force_update_disabled: true,
                 uninstall_pending: true,
             }

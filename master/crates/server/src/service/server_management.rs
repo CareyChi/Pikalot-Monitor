@@ -60,7 +60,6 @@ pub(super) fn fill_live_fields(hub: &AgentHub, node: &mut ManagementNode, now: i
     node.online = hub
         .node_state(node.id)
         .is_some_and(|state| state.is_online(now));
-    node.set_protocol_state(hub.master_protocol_version());
 }
 
 async fn list(
@@ -269,20 +268,18 @@ async fn install_command(
     let os = query.as_deref().and_then(Os::from_query).ok_or_else(|| {
         ApiError::validation("请选择节点端系统", [("os".into(), "invalid".into())].into())
     })?;
-    let version = env!("AGENT_VERSION");
+    let channel = if env!("PANEL_VERSION").contains('+') {
+        "dev"
+    } else {
+        "stable"
+    };
     const SCRIPT_BASE: &str =
         "https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script";
-    if matches!(version, "" | "-") {
-        return Err(ApiError::new(
-            ErrorCode::NodeReleaseUnavailable,
-            "当前构建缺少配套节点发布信息",
-        ));
-    }
     let settings =
         internal(settings::agent_install_settings(context.database(), auth.user().id).await)?
             .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated, "用户不存在"))?;
     Ok(ok_data(
-        json!({ "command": command(os, SCRIPT_BASE, version, &settings) }),
+        json!({ "command": command(os, SCRIPT_BASE, channel, &settings) }),
     ))
 }
 
@@ -300,13 +297,8 @@ fn ps_quote(value: &str) -> String {
     )
 }
 
-fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSettings) -> String {
+fn command(os: Os, script_base: &str, channel: &str, settings: &AgentInstallSettings) -> String {
     let tls = if settings.tls { " --tls" } else { "" };
-    let channel = if version.contains('+') {
-        " --channel dev"
-    } else {
-        ""
-    };
     match os {
         Os::Linux => {
             let loader = include_str!("../../../../../script/online.sh")
@@ -319,24 +311,17 @@ fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSett
             let loader = sh_quote(&loader);
             let server = sh_quote(&settings.address);
             let secret = sh_quote(&settings.secret);
-            let version = sh_quote(version);
             format!(
-                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && PIKALOT_AGENT_SECRET={secret} bash -c \"$(printf '%b' {loader})\" pika install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
+                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && PIKALOT_AGENT_SECRET={secret} bash -c \"$(printf '%b' {loader})\" pika install agent --server {server}{tls} --channel {channel} --non-interactive)"
             )
         }
         Os::Windows => {
             let url = ps_quote(&format!("{script_base}/pikalot.ps1"));
             let server = ps_quote(&settings.address);
             let secret = ps_quote(&settings.secret);
-            let version = ps_quote(version);
             let tls = if settings.tls { ", '--tls'" } else { "" };
-            let channel = if channel.is_empty() {
-                ""
-            } else {
-                ", '--channel', 'dev'"
-            };
             format!(
-                r#"& {{ $prev = $env:PIKALOT_AGENT_SECRET; try {{ $url = {url}; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $prefix = ''; try {{ $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content; if ($trace -cmatch '(?m)^loc=CN\r?$') {{ $prefix = 'https://gh-proxy.org/' }} }} catch {{ Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }}; $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop -Headers @{{ 'Cache-Control' = 'no-cache' }} -Uri ($prefix + $url); $code = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()).TrimStart([char]0xFEFF); if (-not $code.StartsWith('# Pikalot Windows 节点端管理脚本。')) {{ throw '管理脚本内容无效' }}; . ([ScriptBlock]::Create($code)); $script:GitHubProxyPrefix = $prefix; $script:GitHubProxyReady = $true; $env:PIKALOT_AGENT_SECRET = {secret}; $rc = Invoke-PikalotMain -CliArgs @('install', 'agent', '--server', {server}{tls}, '--version', {version}{channel}, '--non-interactive'); if ($rc -ne 0) {{ throw "Pikalot installation failed ($rc)" }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev }} }}"#
+                r#"& {{ $prev = $env:PIKALOT_AGENT_SECRET; try {{ $url = {url}; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $prefix = ''; try {{ $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content; if ($trace -cmatch '(?m)^loc=CN\r?$') {{ $prefix = 'https://gh-proxy.org/' }} }} catch {{ Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }}; $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop -Headers @{{ 'Cache-Control' = 'no-cache' }} -Uri ($prefix + $url); $code = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()).TrimStart([char]0xFEFF); if (-not $code.StartsWith('# Pikalot Windows 节点端管理脚本。')) {{ throw '管理脚本内容无效' }}; . ([ScriptBlock]::Create($code)); $script:GitHubProxyPrefix = $prefix; $script:GitHubProxyReady = $true; $env:PIKALOT_AGENT_SECRET = {secret}; $rc = Invoke-PikalotMain -CliArgs @('install', 'agent', '--server', {server}{tls}, '--channel', '{channel}', '--non-interactive'); if ($rc -ne 0) {{ throw "Pikalot installation failed ($rc)" }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev }} }}"#
             )
         }
     }
@@ -525,7 +510,7 @@ mod tests {
                 "id": 2, "uuid": "00000000-0000-4000-8000-000000000002", "name": "two", "weight": 9,
                 "owner": {"id": 2, "username": "member"}, "online": false,
                 "ipv4": null, "ipv6": null, "connected_address": null, "connected_tls": null, "agent_version": null,
-                "protocol_state": "manual_update_required", "update_error": null, "force_update_disabled": true,
+                "protocol_state": "current", "update_error": null, "force_update_disabled": true,
                 "remote_uninstall_disabled": false, "uninstall_pending": false, "uninstall_error": null,
                 "supports_terminal": false, "supports_large_packet": false, "enable_ddns": false,
                 "ddns_profile_ids": [], "ddns_domain_override": null, "hidden_for_guest": false,
@@ -533,7 +518,7 @@ mod tests {
                 "region_ip": null, "region_checked_at": null
             })
         );
-        assert_eq!(admin_list[1]["protocol_state"], "update_pending");
+        assert_eq!(admin_list[1]["protocol_state"], "current");
         assert_eq!(
             admin_list[1]["update_error"],
             json!({"code":"UPSTREAM_FAILED"})
@@ -687,16 +672,11 @@ mod tests {
                 Value::Null,
             )
             .await;
-        if matches!(env!("AGENT_VERSION"), "" | "-") {
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(body["error"]["code"], "NODE_RELEASE_UNAVAILABLE");
-            assert!(!body.to_string().contains(MEMBER_SECRET));
-        } else {
-            assert_eq!(status, StatusCode::OK);
-            let cmd = body["data"]["command"].as_str().unwrap();
-            assert!(!cmd.contains(MEMBER_SECRET));
-            assert!(cmd.contains("--server 'example.com:443' --tls"));
-        }
+        assert_eq!(status, StatusCode::OK);
+        let cmd = body["data"]["command"].as_str().unwrap();
+        assert!(!cmd.contains(MEMBER_SECRET));
+        assert!(cmd.contains("--server 'example.com:443' --tls"));
+        assert!(!cmd.contains("--version"));
         app.stop().await;
     }
 
@@ -708,7 +688,7 @@ mod tests {
             secret: "fake'$(example);$env:VAR".into(),
             tls: true,
         };
-        let linux = command(Os::Linux, repo, "1.2.3+abcdef0", &settings);
+        let linux = command(Os::Linux, repo, "dev", &settings);
         assert!(linux.contains(
             "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi"
         ));
@@ -719,11 +699,13 @@ mod tests {
         assert!(!linux.contains("mktemp") && !linux.contains("/opt/pikalot/manager"));
         assert!(!linux.contains("/releases/download/"));
         assert!(linux.contains(r"PIKALOT_AGENT_SECRET='fake'\''$(example);$env:VAR'"));
-        assert!(linux.contains("install agent --server 'example.com:443' --tls --version '1.2.3+abcdef0' --channel dev --non-interactive"));
+        assert!(linux.contains(
+            "install agent --server 'example.com:443' --tls --channel dev --non-interactive"
+        ));
         assert_eq!(linux.lines().count(), 1);
         settings.tls = false;
         settings.address = "example'quoted.com:8008".into();
-        let windows = command(Os::Windows, repo, "1.2.3", &settings);
+        let windows = command(Os::Windows, repo, "stable", &settings);
         assert!(windows.contains("$url = 'https://example.com/project/pikalot.ps1'"));
         assert!(windows.contains("$prefix = 'https://gh-proxy.org/'"));
         assert!(windows.contains("[ScriptBlock]::Create($code)"));
@@ -731,9 +713,9 @@ mod tests {
         assert!(!windows.contains("/releases/download/"));
         assert!(windows.contains("$env:PIKALOT_AGENT_SECRET = 'fake''$(example);$env:VAR'"));
         assert!(windows.contains(
-            "'install', 'agent', '--server', 'example''quoted.com:8008', '--version', '1.2.3', '--non-interactive'"
+            "'install', 'agent', '--server', 'example''quoted.com:8008', '--channel', 'stable', '--non-interactive'"
         ));
-        assert!(!windows.contains("--tls") && !windows.contains("--channel"));
+        assert!(!windows.contains("--tls") && !windows.contains("--version"));
         assert_eq!(windows.lines().count(), 1);
     }
 

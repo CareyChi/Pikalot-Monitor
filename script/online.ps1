@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $rc = 4
 try {
-    $cli = @(ConvertFrom-Json -InputObject $env:PIKALOT_MANAGER_ARGS)
+    $cli = [object[]](ConvertFrom-Json -InputObject $env:PIKALOT_MANAGER_ARGS)
     $url = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $prefix = ''

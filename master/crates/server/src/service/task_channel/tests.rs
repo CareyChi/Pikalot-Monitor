@@ -156,7 +156,7 @@ async fn p5_task_channel_unregistration_and_replacement_fail_immediately() {
 }
 
 #[tokio::test]
-async fn p5_task_channel_offline_mismatch_and_timeout_are_failures() {
+async fn p5_task_channel_different_protocol_versions_allow_dispatch() {
     let (_dir, db, hub) = fixture().await;
     let stop = CancellationToken::new();
     let value = hub
@@ -164,14 +164,10 @@ async fn p5_task_channel_offline_mismatch_and_timeout_are_failures() {
         .await
         .unwrap();
     assert_eq!(value.result, Err(CommandError::NodeOffline));
-    let (_, _receiver) = connection(&hub, 1, hub.master_protocol_version() + 1);
-    assert_eq!(
-        hub.execute_task(1, request(2), &stop, Duration::from_millis(20))
-            .await
-            .unwrap()
-            .result,
-        Err(CommandError::ProtocolMismatch)
-    );
+    let (_, mut receiver) = connection(&hub, 1, hub.master_protocol_version() + 1);
+    let task = execute(&hub, 1, 2, &stop);
+    dispatched(&mut receiver, 2).await;
+    task.abort();
     let (_, _receiver) = connection(&hub, 1, hub.master_protocol_version());
     assert_eq!(
         hub.execute_task(1, request(3), &stop, Duration::from_millis(20))

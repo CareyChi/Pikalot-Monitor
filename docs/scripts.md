@@ -173,7 +173,7 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 
 ## 5. 后台安装命令
 
-后台生成的节点安装命令从 GitHub Raw 的 main 分支获取独立管理脚本到内存并执行，通过节点端无头参数安装主控配套的节点端二进制版本（`--version`；开发版另带 `--channel dev`）。`--server` 与 `--tls` 取自系统设置中的节点对接地址与节点是否使用 TLS，连接密钥经环境变量传入。修改这两项设置后，已安装节点按连接设置迁移流程更新（[architecture.md](architecture.md) §4.4）；之后生成的命令使用最新设置。安装命令分 Linux 与 Windows 两项：Linux 在 Bash 中执行完整脚本内容，Windows 在 PowerShell 中执行 ScriptBlock，参数与环境变量相同。
+后台生成的节点安装命令从 GitHub Raw 的 main 分支获取独立管理脚本到内存并执行，通过节点端无头参数安装指定渠道的最新节点端二进制版本（`--channel dev` 或 `--channel stable`，不指定 `--version`）。`--server` 与 `--tls` 取自系统设置中的节点对接地址与节点是否使用 TLS，连接密钥经环境变量传入。修改这两项设置后，已安装节点按连接设置迁移流程更新（[architecture.md](architecture.md) §4.4）；之后生成的命令使用最新设置。安装命令分 Linux 与 Windows 两项：Linux 在 Bash 中执行完整脚本内容，Windows 在 PowerShell 中执行 ScriptBlock，参数与环境变量相同。
 
 ## 6. 任务
 

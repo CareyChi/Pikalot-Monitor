@@ -82,10 +82,9 @@ impl MigrationHandler {
         conn_id: u64,
         connected_address: &str,
         connected_tls: bool,
-        business_enabled: bool,
     ) {
         let _guard = self.core.lock.lock().await;
-        if hub.active_connection_info(node_id).map(|(id, _)| id) != Some(conn_id) {
+        if hub.active_connection_info(node_id) != Some(conn_id) {
             return;
         }
         let action = match connection_migration::on_node_connected(
@@ -109,10 +108,7 @@ impl MigrationHandler {
                 close_ports_inner(&self.core.listeners, hub, &ports).await;
             }
             NodeConnectAction::Dispatch { seq, address, tls } => {
-                if !business_enabled {
-                    return;
-                }
-                if hub.active_connection_info(node_id).map(|(id, _)| id) != Some(conn_id) {
+                if hub.active_connection_info(node_id) != Some(conn_id) {
                     return;
                 }
                 if hub

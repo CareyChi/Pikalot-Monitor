@@ -87,7 +87,7 @@ impl Fixture {
         }).await.unwrap();
         let hub = AgentHub::with_config(database.clone(), AgentConfig::default(), Arc::new(|| NOW));
         let peer = TaskTestPeer::connect(&hub, 1);
-        let conn_id = hub.active_connection_info(1).unwrap().0;
+        let conn_id = hub.active_connection_info(1).unwrap();
         let (notifier, notify_worker) = Notifier::start(
             database.clone(),
             hub.clone(),

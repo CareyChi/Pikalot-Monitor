@@ -1,6 +1,6 @@
 use super::{
     account::{ApiAuth, AuthContext, TokenAccess},
-    agent::{AgentHub, CommandError, NodeEvent},
+    agent::{AgentHub, CommandError},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
 };
 use axum::{extract::Extension, response::Response, routing::post, Router};
@@ -9,39 +9,103 @@ use pikalot_core::{
     storage::Database,
 };
 use pikalot_protocol::{envelope::Payload, UpdateAgent, UpdateResult, UpdateStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tokio::sync::broadcast;
-use tokio_util::sync::CancellationToken;
 
-/// 主控启动后延迟开始自动协议升级下发的默认时长：60 秒（dev-master.md M23）。
-pub const DEFAULT_STARTUP_DELAY: Duration = Duration::from_secs(60);
+const RELEASE_API: &str = "https://api.github.com/repos/CareyChi/Pikalot-Monitor";
 
-/// 读取构建期注入的配套节点端版本；本地构建无 `master/agent-release`（记为 `-`）时返回 `None`。
-pub fn bundled_agent_version() -> Option<String> {
-    let version = env!("AGENT_VERSION").trim();
-    (!matches!(version, "" | "-")).then(|| version.to_owned())
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    published_at: Option<String>,
 }
 
-/// 协议版本检查与节点升级下发配置（测试可注入版本号与启动延迟）。
-#[derive(Clone, Debug)]
-pub struct NodeUpgradeConfig {
-    pub target_agent_version: Option<String>,
-    pub startup_delay: Duration,
+#[derive(Default)]
+struct AgentReleases {
+    stable: Option<([u64; 3], String, String)>,
+    dev: Option<([u64; 3], String, String)>,
 }
 
-impl Default for NodeUpgradeConfig {
-    fn default() -> Self {
-        Self {
-            target_agent_version: bundled_agent_version(),
-            startup_delay: DEFAULT_STARTUP_DELAY,
+impl AgentReleases {
+    fn add(&mut self, release: Release) {
+        if release.draft {
+            return;
+        }
+        let Some(version) = release.tag_name.strip_prefix("agent-v") else {
+            return;
+        };
+        let (base, dev) = match version.split_once('+') {
+            Some((base, hash))
+                if !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                (base, true)
+            }
+            Some(_) => return,
+            None => (version, false),
+        };
+        if dev != release.prerelease {
+            return;
+        }
+        let Ok(numbers) = base
+            .split('.')
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return;
+        };
+        let Ok(numbers): Result<[u64; 3], _> = numbers.try_into() else {
+            return;
+        };
+        let Some(published) = release.published_at.filter(|time| !time.is_empty()) else {
+            return;
+        };
+        let entry = if dev { &mut self.dev } else { &mut self.stable };
+        let candidate = (numbers, published, version.to_owned());
+        if entry.as_ref().is_none_or(|previous| candidate > *previous) {
+            *entry = Some(candidate);
         }
     }
+
+    fn latest(&self, current: &str) -> Option<&str> {
+        let entry = if current.contains('+') {
+            &self.dev
+        } else {
+            &self.stable
+        };
+        entry.as_ref().map(|(_, _, version)| version.as_str())
+    }
+}
+
+async fn fetch_agent_releases(api: &str) -> Result<AgentReleases, reqwest::Error> {
+    let client = reqwest::Client::builder()
+        .user_agent("Pikalot-Master")
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let mut catalog = AgentReleases::default();
+    for page in 1.. {
+        let releases = client
+            .get(format!("{api}/releases?per_page=100&page={page}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<Release>>()
+            .await?;
+        let last_page = releases.len() < 100;
+        for release in releases {
+            catalog.add(release);
+        }
+        if last_page {
+            return Ok(catalog);
+        }
+    }
+    unreachable!()
 }
 
 /// 按 `node_id` 串行化同一节点的 `UpdateAgent` 下发（含清空 `update_error`）与 `UpdateResult` 落盘，
@@ -134,14 +198,11 @@ fn map_update_result(result: &UpdateResult) -> Option<NodeErrorRecord> {
 struct NodeUpgradeInner {
     database: Arc<Database>,
     hub: AgentHub,
-    target_agent_version: Option<String>,
-    startup_delay: Duration,
-    /// 已自动下发过 `UpdateAgent` 的活跃连接表：`node_id -> conn_id`（每连接只下发一次）。
-    dispatched_conns: Mutex<HashMap<i64, u64>>,
+    release_api: String,
     node_locks: Arc<NodeLocks>,
 }
 
-/// 协议版本检查、自动升级下发与手动强制升级服务（M23、API30）。
+/// 手动节点端升级服务（API30）。
 #[derive(Clone)]
 pub struct NodeUpgradeService {
     inner: Arc<NodeUpgradeInner>,
@@ -149,17 +210,15 @@ pub struct NodeUpgradeService {
 
 impl NodeUpgradeService {
     pub fn new(database: Arc<Database>, hub: AgentHub) -> Self {
-        Self::with_config(database, hub, NodeUpgradeConfig::default())
+        Self::with_release_api(database, hub, RELEASE_API.into())
     }
 
-    pub fn with_config(database: Arc<Database>, hub: AgentHub, config: NodeUpgradeConfig) -> Self {
+    fn with_release_api(database: Arc<Database>, hub: AgentHub, release_api: String) -> Self {
         Self {
             inner: Arc::new(NodeUpgradeInner {
                 database,
                 hub,
-                target_agent_version: config.target_agent_version,
-                startup_delay: config.startup_delay,
-                dispatched_conns: Mutex::new(HashMap::new()),
+                release_api,
                 node_locks: Arc::new(NodeLocks::default()),
             }),
         }
@@ -169,158 +228,6 @@ impl NodeUpgradeService {
         UpdateResultRecorder {
             database: Arc::clone(&self.inner.database),
             node_locks: Arc::clone(&self.inner.node_locks),
-        }
-    }
-
-    pub fn target_agent_version(&self) -> Option<&str> {
-        self.inner.target_agent_version.as_deref()
-    }
-
-    /// 后台循环：启动满 `startup_delay`（默认 60 秒）后对已在线的不一致节点补发，
-    /// 随后响应节点上线事件并在订阅滞后时全量扫描补发，确保不漏下发且每连接只发一次。
-    pub async fn run_loop(self, stop: CancellationToken) {
-        let Some(ref target_version) = self.inner.target_agent_version else {
-            tracing::warn!("当前构建缺少配套节点端版本，已禁用协议版本不一致自动升级下发");
-            stop.cancelled().await;
-            return;
-        };
-        tracing::info!(
-            target_agent_version = %target_version,
-            startup_delay_secs = self.inner.startup_delay.as_secs(),
-            "协议版本升级下发服务已启动"
-        );
-
-        if !self.inner.startup_delay.is_zero() {
-            tokio::select! {
-                biased;
-                () = stop.cancelled() => return,
-                () = tokio::time::sleep(self.inner.startup_delay) => {}
-            }
-        }
-
-        // 先订阅再全量扫描当前活跃连接：扫描期间新上线的节点会通过 dispatched_conns 按 conn_id 去重，
-        // 扫描前已上线的节点会被全量补发，无竞态窗口。
-        let mut events = self.inner.hub.subscribe_events();
-        self.dispatch_all_mismatched().await;
-
-        loop {
-            tokio::select! {
-                biased;
-                () = stop.cancelled() => break,
-                event = events.recv() => match event {
-                    Ok(NodeEvent::Online(online)) => {
-                        if !online.protocol_matched && !online.force_update_disabled {
-                            self.try_auto_dispatch_node(online.node_id).await;
-                        } else {
-                            self.inner
-                                .dispatched_conns
-                                .lock()
-                                .unwrap()
-                                .remove(&online.node_id);
-                        }
-                    }
-                    Ok(NodeEvent::Offline(offline)) => {
-                        self.inner
-                            .dispatched_conns
-                            .lock()
-                            .unwrap()
-                            .remove(&offline.node_id);
-                    }
-                    Ok(NodeEvent::PublicIpChanged(_)) => {}
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(skipped, "协议升级事件订阅滞后，按当前活跃连接补发");
-                        self.dispatch_all_mismatched().await;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                },
-            }
-        }
-    }
-
-    async fn dispatch_all_mismatched(&self) {
-        let mismatched = self.inner.hub.mismatch_connections();
-        {
-            let active: HashMap<i64, u64> = mismatched.iter().copied().collect();
-            self.inner
-                .dispatched_conns
-                .lock()
-                .unwrap()
-                .retain(|node_id, conn_id| active.get(node_id) == Some(conn_id));
-        }
-        for (node_id, _) in mismatched {
-            self.try_auto_dispatch_node(node_id).await;
-        }
-    }
-
-    async fn try_auto_dispatch_node(&self, node_id: i64) {
-        let Some(ref version) = self.inner.target_agent_version else {
-            return;
-        };
-        let _guard = self.inner.node_locks.lock(node_id).await;
-        let Some((conn_id, protocol_matched)) = self.inner.hub.active_connection_info(node_id)
-        else {
-            self.inner.dispatched_conns.lock().unwrap().remove(&node_id);
-            return;
-        };
-        if protocol_matched {
-            self.inner.dispatched_conns.lock().unwrap().remove(&node_id);
-            return;
-        }
-        if self.inner.dispatched_conns.lock().unwrap().get(&node_id) == Some(&conn_id) {
-            return;
-        }
-        if self.inner.hub.is_uninstall_in_progress(node_id) {
-            return;
-        }
-
-        let target = match node::load_upgrade_target(&self.inner.database, node_id).await {
-            Ok(Some(target)) => target,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::error!(node_id, %error, "查询节点升级状态失败");
-                return;
-            }
-        };
-        if target.protocol_version == Some(self.inner.hub.master_protocol_version())
-            || target.force_update_disabled
-            || target.uninstall_pending
-            || self.inner.hub.is_uninstall_in_progress(node_id)
-        {
-            return;
-        }
-        if self.inner.hub.active_connection_info(node_id) != Some((conn_id, false)) {
-            return;
-        }
-
-        match self
-            .inner
-            .hub
-            .send_command(
-                node_id,
-                Payload::UpdateAgent(UpdateAgent {
-                    version: version.clone(),
-                }),
-            )
-            .await
-        {
-            Ok(()) => {
-                self.inner
-                    .dispatched_conns
-                    .lock()
-                    .unwrap()
-                    .insert(node_id, conn_id);
-                if let Err(error) = node::clear_update_error(&self.inner.database, node_id).await {
-                    tracing::error!(node_id, %error, "下发协议升级指令后清空 update_error 失败");
-                }
-                tracing::info!(
-                    node_id,
-                    version = %version,
-                    "已向协议版本不一致节点下发升级指令"
-                );
-            }
-            Err(error) => {
-                tracing::debug!(node_id, %error, "向协议版本不一致节点下发升级指令失败");
-            }
         }
     }
 }
@@ -421,13 +328,7 @@ async fn force_update(
         })?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "节点不存在"))?;
 
-    let Some(version) = upgrade.target_agent_version().map(str::to_owned) else {
-        return Err(ApiError::new(
-            ErrorCode::NodeReleaseUnavailable,
-            "当前构建缺少配套节点发布信息",
-        ));
-    };
-
+    let mut releases = None;
     let mut results = Vec::with_capacity(targets.len());
     for target in targets {
         let _guard = upgrade.inner.node_locks.lock(target.id).await;
@@ -449,13 +350,34 @@ async fn force_update(
             continue;
         }
 
+        if releases.is_none() {
+            releases = Some(
+                fetch_agent_releases(&upgrade.inner.release_api)
+                    .await
+                    .map_err(|error| {
+                        tracing::warn!(%error, "查询节点端发布列表失败");
+                        ApiError::new(ErrorCode::NodeReleaseUnavailable, "无法获取节点端发布列表")
+                    })?,
+            );
+        }
+        let Some(version) = releases
+            .as_ref()
+            .and_then(|catalog| catalog.latest(target.agent_version.as_deref().unwrap_or("")))
+        else {
+            results.push(ForceUpdateItem::err(
+                target.id,
+                ErrorCode::NodeReleaseUnavailable,
+            ));
+            continue;
+        };
+
         match upgrade
             .inner
             .hub
             .send_command(
                 target.id,
                 Payload::UpdateAgent(UpdateAgent {
-                    version: version.clone(),
+                    version: version.to_owned(),
                 }),
             )
             .await
@@ -509,6 +431,7 @@ mod tests {
     use std::net::SocketAddr;
     use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
     use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+    use tokio_util::sync::CancellationToken;
     use tower::ServiceExt;
 
     const MEMBER_SECRET: &str = "member-secret-upgrade-0123456789";
@@ -521,18 +444,12 @@ mod tests {
         admin: CreatedSession,
         admin_secret: String,
         port_closing: CancellationToken,
-        upgrade_stop: CancellationToken,
-        upgrade_worker: JoinHandle<()>,
         server_task: JoinHandle<()>,
         _dir: tempfile::TempDir,
     }
 
     impl TestServer {
-        async fn start(
-            master_protocol_version: u32,
-            target_agent_version: Option<&str>,
-            startup_delay: Duration,
-        ) -> Self {
+        async fn start(master_protocol_version: u32, target_agent_version: Option<&str>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join(MAIN_DB_FILENAME);
             initialize(
@@ -585,21 +502,35 @@ mod tests {
                 ..AgentConfig::default()
             };
             let hub = AgentHub::with_config(db.clone(), config, Arc::new(move || now));
-            let upgrade = NodeUpgradeService::with_config(
-                db.clone(),
-                hub.clone(),
-                NodeUpgradeConfig {
-                    target_agent_version: target_agent_version.map(str::to_owned),
-                    startup_delay,
-                },
-            );
-            hub.register_update_result_recorder(upgrade.result_recorder());
-
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
+            let upgrade = NodeUpgradeService::with_release_api(
+                db.clone(),
+                hub.clone(),
+                format!("http://{addr}"),
+            );
+            hub.register_update_result_recorder(upgrade.result_recorder());
+            let releases = target_agent_version
+                .map(|version| {
+                    json!({
+                        "tag_name": format!("agent-v{version}"),
+                        "prerelease": version.contains('+'),
+                        "draft": false,
+                        "published_at": "2026-01-01T00:00:00Z",
+                    })
+                })
+                .into_iter()
+                .collect::<Vec<_>>();
             let port_closing = CancellationToken::new();
 
             let ws_router = agent::mount(Router::new())
+                .route(
+                    "/releases",
+                    axum::routing::get(move || {
+                        let releases = releases.clone();
+                        async move { axum::Json(releases) }
+                    }),
+                )
                 .layer(Extension(hub.clone()))
                 .layer(Extension(ClientIp(ip.parse().unwrap())))
                 .layer(Extension(PortClosing(port_closing.clone())))
@@ -608,9 +539,6 @@ mod tests {
             let server_task = tokio::spawn(async move {
                 let _ = axum::serve(listener, ws_router).await;
             });
-
-            let upgrade_stop = CancellationToken::new();
-            let upgrade_worker = tokio::spawn(upgrade.clone().run_loop(upgrade_stop.clone()));
 
             let snapshot = crate::service::snapshot::SnapshotStore::new(db.clone(), hub.clone(), 3);
             let router = mount(server_management::mount(Router::new()))
@@ -631,8 +559,6 @@ mod tests {
                 admin,
                 admin_secret,
                 port_closing,
-                upgrade_stop,
-                upgrade_worker,
                 server_task,
                 _dir: dir,
             }
@@ -712,8 +638,6 @@ mod tests {
         }
 
         async fn shutdown(self) {
-            self.upgrade_stop.cancel();
-            self.upgrade_worker.await.unwrap();
             self.port_closing.cancel();
             self.hub.shutdown().await;
             self.server_task.abort();
@@ -766,104 +690,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_delay_blocks_then_dispatches_once_per_connection_and_skips_matched() {
-        let server = TestServer::start(2, Some("1.2.3"), Duration::from_millis(120)).await;
-
-        let uuid_low = "550e8400-e29b-41d4-a716-446655440001";
-        let uuid_high = "550e8400-e29b-41d4-a716-446655440002";
-        let uuid_same = "550e8400-e29b-41d4-a716-446655440003";
-
-        let mut agent_low = server
-            .connect_agent(make_hello(&server.admin_secret, uuid_low, 1, false))
-            .await;
-        let mut agent_high = server
-            .connect_agent(make_hello(&server.admin_secret, uuid_high, 3, false))
-            .await;
-        let mut agent_same = server
-            .connect_agent(make_hello(&server.admin_secret, uuid_same, 2, false))
-            .await;
-
-        // 延迟期（60s 可控替代为 120ms）内均不下发 UpdateAgent。
-        assert!(agent_low
-            .recv_payload(Duration::from_millis(50))
-            .await
-            .is_none());
-        assert!(agent_high
-            .recv_payload(Duration::from_millis(20))
-            .await
-            .is_none());
-
-        // 延迟期满后，已在线的协议不一致节点（更低和更高）都收到补发的 UpdateAgent，版本一致的不收到。
-        assert_eq!(
-            agent_low.recv_payload(Duration::from_secs(2)).await,
-            Some(Payload::UpdateAgent(UpdateAgent {
-                version: "1.2.3".into()
-            }))
-        );
-        assert_eq!(
-            agent_high.recv_payload(Duration::from_secs(2)).await,
-            Some(Payload::UpdateAgent(UpdateAgent {
-                version: "1.2.3".into()
-            }))
-        );
-        assert!(agent_same
-            .recv_payload(Duration::from_millis(80))
-            .await
-            .is_none());
-
-        // 同一连接只下发一次，不会重复收到。
-        assert!(agent_low
-            .recv_payload(Duration::from_millis(80))
-            .await
-            .is_none());
-
-        // 离线节点在满延迟后上线时立即收到一次，断开重连后若版本仍不一致再收一次；
-        // 升级为一致版本后再连上则不再下发。
-        let uuid_offline = "550e8400-e29b-41d4-a716-446655440004";
-        let mut offline_conn1 = server
-            .connect_agent(make_hello(&server.admin_secret, uuid_offline, 1, false))
-            .await;
-        assert_eq!(
-            offline_conn1.recv_payload(Duration::from_secs(2)).await,
-            Some(Payload::UpdateAgent(UpdateAgent {
-                version: "1.2.3".into()
-            }))
-        );
-        assert!(offline_conn1
-            .recv_payload(Duration::from_millis(60))
-            .await
-            .is_none());
-        offline_conn1.close().await;
-
-        let mut offline_conn2 = server
-            .connect_agent(make_hello(&server.admin_secret, uuid_offline, 1, false))
-            .await;
-        assert_eq!(
-            offline_conn2.recv_payload(Duration::from_secs(2)).await,
-            Some(Payload::UpdateAgent(UpdateAgent {
-                version: "1.2.3".into()
-            }))
-        );
-        offline_conn2.close().await;
-
-        let mut upgraded_conn = server
-            .connect_agent(make_hello(&server.admin_secret, uuid_offline, 2, false))
-            .await;
-        assert!(upgraded_conn
-            .recv_payload(Duration::from_millis(80))
-            .await
-            .is_none());
-
-        agent_low.close().await;
-        agent_high.close().await;
-        agent_same.close().await;
-        upgraded_conn.close().await;
+    async fn different_protocol_versions_do_not_trigger_forced_updates() {
+        let server = TestServer::start(2, Some("1.2.3")).await;
+        for (uuid, protocol_version) in [
+            ("550e8400-e29b-41d4-a716-446655440001", 1),
+            ("550e8400-e29b-41d4-a716-446655440002", 3),
+        ] {
+            let mut agent = server
+                .connect_agent(make_hello(
+                    &server.admin_secret,
+                    uuid,
+                    protocol_version,
+                    false,
+                ))
+                .await;
+            assert!(agent
+                .recv_payload(Duration::from_millis(100))
+                .await
+                .is_none());
+            let node_id = server.node_id_by_uuid(uuid).await;
+            assert!(server
+                .hub
+                .node_state(node_id)
+                .unwrap()
+                .is_public_online(1_000_000));
+            agent.close().await;
+        }
         server.shutdown().await;
     }
 
     #[tokio::test]
-    async fn disabled_and_pending_uninstall_nodes_are_skipped_by_auto_dispatch() {
-        let server = TestServer::start(2, Some("1.2.3"), Duration::ZERO).await;
+    async fn protocol_versions_do_not_mark_nodes_as_requiring_updates() {
+        let server = TestServer::start(2, Some("1.2.3")).await;
 
         let uuid_disabled = "550e8400-e29b-41d4-a716-446655440011";
         let uuid_pending = "550e8400-e29b-41d4-a716-446655440012";
@@ -896,8 +754,7 @@ mod tests {
             .await
             .is_none());
 
-        // 验证 API23 的 protocol_state：禁用强制更新且版本不一致 -> manual_update_required；
-        // 未禁用且版本不一致 -> update_pending。
+        // 协议版本差异不要求节点更新。
         let (status, body) = server
             .request(&server.admin, "GET", "/api/v1/servers", Value::Null)
             .await;
@@ -905,8 +762,8 @@ mod tests {
         let list = body["data"].as_array().unwrap();
         let disabled_item = list.iter().find(|n| n["uuid"] == uuid_disabled).unwrap();
         let pending_item = list.iter().find(|n| n["uuid"] == uuid_pending).unwrap();
-        assert_eq!(disabled_item["protocol_state"], "manual_update_required");
-        assert_eq!(pending_item["protocol_state"], "update_pending");
+        assert_eq!(disabled_item["protocol_state"], "current");
+        assert_eq!(pending_item["protocol_state"], "current");
 
         agent_disabled.close().await;
         agent_pending.close().await;
@@ -915,18 +772,13 @@ mod tests {
 
     #[tokio::test]
     async fn update_result_records_and_clears_update_error_including_after_reconnect() {
-        let server = TestServer::start(2, Some("1.2.3"), Duration::ZERO).await;
+        let server = TestServer::start(2, Some("1.2.3")).await;
         let uuid = "550e8400-e29b-41d4-a716-446655440021";
 
         let mut agent = server
             .connect_agent(make_hello(&server.admin_secret, uuid, 1, false))
             .await;
         let node_id = server.node_id_by_uuid(uuid).await;
-        assert!(matches!(
-            agent.recv_payload(Duration::from_secs(2)).await,
-            Some(Payload::UpdateAgent(_))
-        ));
-
         let mut results_rx = server.hub.subscribe_results();
 
         // 1. download_failed 带错误原文 -> UPSTREAM_FAILED + detail
@@ -1000,7 +852,7 @@ mod tests {
             .iter()
             .find(|n| n["id"] == node_id)
             .unwrap();
-        assert_eq!(item["protocol_state"], "update_pending");
+        assert_eq!(item["protocol_state"], "current");
         assert_eq!(
             item["update_error"],
             json!({"code": "NODE_DISABLED", "detail": "force update disabled"})
@@ -1038,7 +890,7 @@ mod tests {
 
     #[tokio::test]
     async fn api30_force_update_checks_ownership_states_conflicts_and_clears_error() {
-        let server = TestServer::start(1, Some("2.0.0"), Duration::from_secs(60)).await;
+        let server = TestServer::start(1, Some("2.0.0")).await;
 
         let uuid_admin = "550e8400-e29b-41d4-a716-446655440031";
         let uuid_member_ok = "550e8400-e29b-41d4-a716-446655440032";
@@ -1194,8 +1046,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_bundled_agent_version_disables_auto_dispatch_and_rejects_api30() {
-        let server = TestServer::start(2, None, Duration::ZERO).await;
+    async fn missing_agent_release_does_not_send_an_update() {
+        let server = TestServer::start(2, None).await;
         let uuid = "550e8400-e29b-41d4-a716-446655440041";
 
         let mut agent = server
@@ -1203,13 +1055,13 @@ mod tests {
             .await;
         let node_id = server.node_id_by_uuid(uuid).await;
 
-        // 缺配套版本时不自动下发
+        // 版本差异不触发自动强制更新。
         assert!(agent
             .recv_payload(Duration::from_millis(100))
             .await
             .is_none());
 
-        // API30 返回 503，不伪造成功，不下发指令
+        // 无可用发布时返回节点错误，不下发指令。
         let (status, body) = server
             .request(
                 &server.admin,
@@ -1218,8 +1070,11 @@ mod tests {
                 json!({"ids": [node_id]}),
             )
             .await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["error"]["code"], "NODE_RELEASE_UNAVAILABLE");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"]["results"],
+            json!([{"id":node_id,"ok":false,"code":"NODE_RELEASE_UNAVAILABLE"}])
+        );
         assert!(agent
             .recv_payload(Duration::from_millis(50))
             .await

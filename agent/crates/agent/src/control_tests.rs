@@ -441,7 +441,6 @@ async fn rejects_then_reconnects_and_registers_with_the_actual_version() {
         .await;
         let first = connected(&mut events).await;
         assert_eq!(first.master_protocol_version(), version);
-        assert!(first.business_enabled());
         peer.close(None).await.unwrap();
 
         let connected_at = Instant::now();
@@ -472,7 +471,7 @@ async fn rejects_then_reconnects_and_registers_with_the_actual_version() {
 }
 
 #[tokio::test]
-async fn version_mismatch_preserves_basic_channel_and_rejects_bad_frames() {
+async fn different_protocol_versions_preserve_known_messages_and_reject_bad_frames() {
     timeout(Duration::from_secs(6), async {
         let (listener, config, _dir) = setup().await;
         let (event_sender, mut events) = mpsc::unbounded_channel();
@@ -481,13 +480,13 @@ async fn version_mismatch_preserves_basic_channel_and_rejects_bad_frames() {
         let version = hello(&mut peer).await.protocol_version;
         send(&mut peer, Payload::Welcome(Welcome { protocol_version: version + 1 })).await;
         let session = connected(&mut events).await;
-        assert!(!session.business_enabled());
-        assert_eq!(session.send(Payload::Metrics(Metrics::default())).await, Err(SendError::ProtocolMismatch));
-        send(&mut peer, Payload::SwitchEndpoint(SwitchEndpoint {
-            seq: 42,
-            address: "example.com:443".into(),
-            tls: true,
-        })).await;
+        assert_eq!(session.master_protocol_version(), version + 1);
+        assert_eq!(session.send(Payload::Metrics(Metrics::default())).await, Ok(SendOutcome::Queued));
+        assert!(matches!(read(&mut peer).await, Payload::Metrics(_)));
+        peer.send(Message::Binary(vec![0xa2, 0x06, 0].into())).await.unwrap();
+        send(&mut peer, Payload::ConfigGet(ConfigGet { request_id: 42 })).await;
+        assert!(matches!(read(&mut peer).await, Payload::ConfigData(result)
+            if result.request_id == 42 && result.config.is_some()));
         send(&mut peer, Payload::UpdateAgent(UpdateAgent { version: "1.2.3".into() })).await;
         assert!(matches!(events.recv().await, Some(Event::Message(Payload::UpdateAgent(update))) if update.version == "1.2.3"));
         send(&mut peer, Payload::Uninstall(Uninstall { request_id: 0 })).await;

@@ -604,13 +604,7 @@ async fn handshake_checks_permissions_origin_type_and_concurrent_claim() {
 async fn creation_errors_match_node_checks_and_stream_error() {
     let app = App::start(Relays::default()).await;
     let version = agent::master_protocol_version();
-    let (mismatch, _control) = app.register("other", version + 1, true).await;
-    let (status, body) = response(app.create(mismatch, "terminal").await).await;
-    assert_eq!(
-        (status, body["error"]["code"].as_str()),
-        (409, Some("NODE_UNSUPPORTED"))
-    );
-    let (id, mut control) = app.register("owner", version, false).await;
+    let (id, mut control) = app.register("owner", version + 1, false).await;
     let (status, body) = response(app.create(id, "terminal").await).await;
     assert_eq!(
         (status, body["error"]["code"].as_str()),

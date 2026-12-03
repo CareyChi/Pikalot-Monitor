@@ -305,7 +305,7 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
         master_protocol_version(),
     )
     .await;
-    let mut incompatible = monitor_node(
+    let mut different_version = monitor_node(
         &server,
         "550e8400-e29b-41d4-a716-446655440202",
         master_protocol_version() + 1,
@@ -335,6 +335,10 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
     assert_eq!(first.target, config.target);
     assert!(first.large_packet);
     assert_eq!(first.packet_size, Some(1200));
+    assert_eq!(
+        next_probe(&mut different_version).await.service_id,
+        id as u64
+    );
     let since = Instant::now();
     pikalot_core::settings::update_system_settings_and_monitoring(
         &server.db,
@@ -351,9 +355,6 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
     assert!(since.elapsed() >= Duration::from_millis(900));
     assert_ne!(first.task_id, second.task_id);
     assert_eq!(second.packet_size, Some(888));
-    assert!(timeout(Duration::from_millis(100), incompatible.next())
-        .await
-        .is_err());
     config.target = "example.com:8443".into();
     config.packet_size = Some(900);
     monitoring::save(
@@ -1214,7 +1215,7 @@ async fn probe_connection_does_not_affect_state_and_closes_after_delay() {
 }
 
 #[tokio::test]
-async fn protocol_version_mismatch_allows_only_basic_channel() {
+async fn different_protocol_versions_process_known_messages() {
     let server = TestServer::start(AgentConfig::default()).await;
     let uuid = "550e8400-e29b-41d4-a716-446655440005";
 
@@ -1233,9 +1234,11 @@ async fn protocol_version_mismatch_allows_only_basic_channel() {
     let now = server.clock.load(Ordering::SeqCst);
     let state = server.hub.node_state(node_id).unwrap();
     assert!(!state.protocol_matched);
-    assert!(!state.is_public_online(now));
+    assert!(state.is_public_online(now));
 
-    // 发送业务消息（Metrics）应被丢弃
+    ws.send(ClientMessage::Binary(vec![0xa2, 0x06, 0].into()))
+        .await
+        .unwrap();
     client_send(
         &mut ws,
         Payload::Metrics(Metrics {
@@ -1245,15 +1248,15 @@ async fn protocol_version_mismatch_allows_only_basic_channel() {
     )
     .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(server.hub.node_state(node_id).unwrap().metrics.is_none());
+    assert!(server.hub.node_state(node_id).unwrap().metrics.is_some());
 
-    // 业务指令返回 ProtocolMismatch
-    assert_eq!(
-        server
-            .hub
-            .send_command(node_id, Payload::ConfigGet(ConfigGet { request_id: 1 }))
-            .await,
-        Err(CommandError::ProtocolMismatch)
+    server
+        .hub
+        .send_command(node_id, Payload::ConfigGet(ConfigGet { request_id: 1 }))
+        .await
+        .unwrap();
+    assert!(
+        matches!(client_recv_payload(&mut ws).await, Some(Payload::ConfigGet(req)) if req.request_id == 1)
     );
 
     // 基础通道指令（UpdateAgent / Uninstall）可正常下发并接收结果（含未知 status）
@@ -1596,7 +1599,6 @@ async fn stale_connection_cannot_overwrite_state_db_metrics_or_results() {
         conn2,
         uuid,
         "x86_64",
-        true,
         Payload::HostInfo(HostInfo {
             platform: "Ubuntu".into(),
             platform_version: "24.04".into(),
@@ -1619,7 +1621,6 @@ async fn stale_connection_cannot_overwrite_state_db_metrics_or_results() {
         conn2,
         uuid,
         "x86_64",
-        true,
         Payload::PublicIp(PublicIp {
             ipv4: Some("203.0.113.20".into()),
             ipv6: None,
@@ -1653,7 +1654,6 @@ async fn stale_connection_cannot_overwrite_state_db_metrics_or_results() {
         conn1,
         uuid,
         "x86_64",
-        true,
         Payload::HostInfo(HostInfo {
             platform: "OldOS".into(),
             platform_version: "1".into(),
@@ -1676,7 +1676,6 @@ async fn stale_connection_cannot_overwrite_state_db_metrics_or_results() {
         conn1,
         uuid,
         "x86_64",
-        true,
         Payload::PublicIp(PublicIp {
             ipv4: Some("198.51.100.1".into()),
             ipv6: None,
@@ -2941,7 +2940,6 @@ async fn identical_public_ip_reports_retry_only_when_no_current_result_is_saved(
             conn_id,
             &state.uuid,
             "x86_64",
-            true,
             Payload::PublicIp(PublicIp {
                 ipv4: Some(ip.to_string()),
                 ipv6: None,

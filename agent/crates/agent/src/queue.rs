@@ -19,7 +19,6 @@ pub enum SendOutcome {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
     Disconnected,
-    ProtocolMismatch,
     InvalidDirection,
     FrameTooLarge,
 }
@@ -28,7 +27,6 @@ impl fmt::Display for SendError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Disconnected => "控制连接已断开",
-            Self::ProtocolMismatch => "协议版本不一致",
             Self::InvalidDirection => "不是上行消息",
             Self::FrameTooLarge => "控制连接帧超过 2 MiB",
         })

@@ -7,20 +7,17 @@ use std::time::Duration;
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 按 API §1.9 检查在线、协议、禁用和能力，返回通过检查的控制连接 ID。
+/// 按 API §1.9 检查在线、禁用和能力，返回通过检查的控制连接 ID。
 pub(super) fn check_remote_node(
     hub: &AgentHub,
     node_id: i64,
     is_disabled: impl FnOnce() -> bool,
     has_capability: impl FnOnce() -> bool,
 ) -> Result<u64, ApiError> {
-    let (conn_id, protocol_matched) = hub
+    let conn_id = hub
         .active_connection_info(node_id)
-        .filter(|&(conn_id, _)| hub.probe_connection_online(node_id, conn_id))
+        .filter(|&conn_id| hub.probe_connection_online(node_id, conn_id))
         .ok_or_else(offline)?;
-    if !protocol_matched {
-        return Err(protocol_mismatch());
-    }
     if is_disabled() {
         return Err(ApiError::new(ErrorCode::NodeDisabled, "节点已禁用该操作"));
     }
@@ -45,7 +42,6 @@ pub(super) async fn wait_for_result<R>(
         .await
         .map_err(|error| match error {
             CommandError::NodeOffline | CommandError::SendFailed => offline(),
-            CommandError::ProtocolMismatch => protocol_mismatch(),
             CommandError::Timeout => ApiError::new(ErrorCode::NodeTimeout, "等待节点响应超时"),
             CommandError::InvalidDirection | CommandError::FrameTooLarge => {
                 tracing::error!(node_id, %error, "节点远程操作指令发送失败");
@@ -56,8 +52,4 @@ pub(super) async fn wait_for_result<R>(
 
 fn offline() -> ApiError {
     ApiError::new(ErrorCode::NodeOffline, "节点不在线")
-}
-
-fn protocol_mismatch() -> ApiError {
-    ApiError::new(ErrorCode::NodeUnsupported, "节点协议版本不一致")
 }

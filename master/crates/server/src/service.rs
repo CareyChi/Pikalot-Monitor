@@ -144,7 +144,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     let mut agent_flush_stop = None;
     let mut geo_stop = None;
     let mut snapshot_stop = None;
-    let mut node_upgrade_stop = None;
     let mut probe_stop = None;
     let mut extension_cleanup = None;
     let mut netcard_stop = None;
@@ -383,9 +382,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         let snap_stop = CancellationToken::new();
         let snap_worker = tokio::spawn(snapshot_store.run_loop(snap_stop.clone()));
         snapshot_stop = Some((snap_stop, snap_worker));
-        let upgrade_stop = CancellationToken::new();
-        let upgrade_worker = tokio::spawn(node_upgrade.run_loop(upgrade_stop.clone()));
-        node_upgrade_stop = Some((upgrade_stop, upgrade_worker));
 
         listeners.wait_fatal_error().await
     };
@@ -412,9 +408,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             stop.cancel();
         }
         if let Some((stop, _)) = &snapshot_stop {
-            stop.cancel();
-        }
-        if let Some((stop, _)) = &node_upgrade_stop {
             stop.cancel();
         }
         if let Some((stop, _, _)) = &probe_stop {
@@ -460,10 +453,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         if let Some(removal) = node_removal_handle.take() {
             removal.shutdown().await;
         }
-        let upgrade_result = match node_upgrade_stop {
-            Some((_, worker)) => worker.await.map_err(Into::into),
-            None => Ok(()),
-        };
         let probe_result = match probe_stop {
             Some((_, worker, cleanup)) => {
                 let result = worker.await.map_err(Into::into);
@@ -526,7 +515,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         let database = Arc::into_inner(database).ok_or("数据库仍被后台任务持有")?;
         let close_result = database.close().await;
         listeners_result
-            .and(upgrade_result)
             .and(probe_result)
             .and(netcard_result)
             .and(extension_result)

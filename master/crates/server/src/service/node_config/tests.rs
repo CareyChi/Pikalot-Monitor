@@ -317,7 +317,7 @@ async fn reads_and_writes_config_and_persists_flags_after_save() {
 }
 
 #[tokio::test]
-async fn rejects_offline_mismatched_and_unauthorized_nodes_and_invalid_requests() {
+async fn accepts_different_protocol_versions_and_rejects_invalid_requests() {
     let server = TestServer::start().await;
     let (status, body) = server
         .request(&server.admin, "GET", SINGLE, Value::Null)
@@ -325,12 +325,15 @@ async fn rejects_offline_mismatched_and_unauthorized_nodes_and_invalid_requests(
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"]["code"], "NODE_OFFLINE");
 
-    let _agent = server.connect(1, 1).await;
-    let (status, body) = server
-        .request(&server.admin, "GET", SINGLE, Value::Null)
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"]["code"], "NODE_UNSUPPORTED");
+    let mut agent = server.connect(1, 1).await;
+    let (response, ()) = tokio::join!(
+        server.request(&server.admin, "GET", SINGLE, Value::Null),
+        async {
+            let id = agent.config_get().await;
+            agent.data(id, config()).await;
+        }
+    );
+    assert_eq!(response.0, StatusCode::OK);
 
     let mut invalid = config_json(config());
     invalid["report_interval_secs"] = json!(5);

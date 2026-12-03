@@ -20,7 +20,7 @@ async fn nat_proxy_errors_hide_details_and_expired_data_tokens_are_rejected() {
     .await;
     assert_eq!(Relays::default().nat_wait, Duration::from_secs(30));
     let (node, mut control) = app
-        .register("owner", agent::master_protocol_version(), true)
+        .register("owner", agent::master_protocol_version() + 1, true)
         .await;
     let (_, mut other) = app
         .register("member", agent::master_protocol_version(), true)
@@ -93,31 +93,6 @@ async fn nat_proxy_errors_hide_details_and_expired_data_tokens_are_rejected() {
     );
     timeout(LIMIT, driver).await.unwrap().unwrap();
     app.hub.remove_node(node);
-    let (mut sender, driver) = visitor(&app).await;
-    let response = sender
-        .send_request(visitor_request(
-            "GET",
-            "app.example",
-            "/",
-            axum::body::Body::empty(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        response.into_body().collect().await.unwrap().to_bytes(),
-        "Bad Gateway\n"
-    );
-    drop(sender);
-    timeout(LIMIT, driver).await.unwrap().unwrap();
-    no_nat_sessions(&app).await;
-    app.shutdown().await;
-
-    let app = App::start_nat(Relays::default()).await;
-    let (node, _control) = app
-        .register("owner", agent::master_protocol_version() + 1, true)
-        .await;
-    app.nat_rule(node, "app.example").await;
     let (mut sender, driver) = visitor(&app).await;
     let response = sender
         .send_request(visitor_request(

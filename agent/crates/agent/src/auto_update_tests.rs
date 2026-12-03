@@ -82,22 +82,12 @@ async fn selects_newer_versions_by_channel() {
         ]))
         .await;
         assert_eq!(
-            find_target(&base, &base, current, channel, 1)
-                .await
-                .unwrap(),
+            find_target(&base, &base, current, channel).await.unwrap(),
             expected.then(|| target.to_owned()),
             "{current} -> {target}"
         );
         assert_eq!(requests.lock().unwrap().contains(&path), expected);
         assert_eq!(requests.lock().unwrap().len(), if expected { 3 } else { 2 });
-        if expected {
-            assert_eq!(
-                find_target(&base, &base, current, channel, 2)
-                    .await
-                    .unwrap(),
-                None
-            );
-        }
     }
 }
 
@@ -192,31 +182,23 @@ async fn tick() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn checks_on_first_compatible_connection_and_keeps_period_across_reconnects() {
+async fn checks_on_first_connection_even_with_different_protocol_versions() {
     let fixture = Fixture::new(200, 2).await;
     let connections = fixture.start();
 
     connections.send_replace(Some(fixture.session(false)));
-    tick().await;
-    assert_eq!(fixture.request_count(), 0);
-
-    connections.send_replace(Some(fixture.session(true)));
-    wait_until(|| fixture.request_count() == 2).await;
+    wait_until(|| !fixture.launcher.updates.lock().unwrap().is_empty()).await;
+    assert_eq!(fixture.request_count(), 4);
+    {
+        let updates = fixture.launcher.updates.lock().unwrap();
+        assert_eq!(updates[0].version, "2.1.0");
+        std::fs::remove_dir_all(&updates[0].staging_dir).unwrap();
+    }
     connections.send_replace(None);
     tick().await;
-    assert_eq!(fixture.request_count(), 2);
-
-    connections.send_replace(Some(fixture.session(false)));
-    tick().await;
-    assert_eq!(fixture.request_count(), 2);
-
     connections.send_replace(Some(fixture.session(true)));
-    yield_now().await;
-    assert_eq!(fixture.request_count(), 2);
     tick().await;
-    wait_until(|| fixture.request_count() >= 4).await;
     assert_eq!(fixture.request_count(), 4);
-    assert!(fixture.launcher.updates.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

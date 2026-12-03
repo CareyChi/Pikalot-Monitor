@@ -131,9 +131,9 @@ impl NodeLiveState {
             .is_some_and(|seen| now_ms.saturating_sub(seen) <= threshold_ms)
     }
 
-    /// 前台可见的在线判定：协议版本不一致时前台按离线显示（dev-master.md M23）。
+    /// 前台在线状态与控制连接活跃时间一致。
     pub fn is_public_online(&self, now_ms: i64) -> bool {
-        self.protocol_matched && self.is_online(now_ms)
+        self.is_online(now_ms)
     }
 }
 
@@ -249,7 +249,6 @@ pub struct AgentResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandError {
     NodeOffline,
-    ProtocolMismatch,
     InvalidDirection,
     FrameTooLarge,
     SendFailed,
@@ -260,7 +259,6 @@ impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NodeOffline => write!(f, "节点不在线"),
-            Self::ProtocolMismatch => write!(f, "节点协议版本不一致，仅允许基础通道指令"),
             Self::InvalidDirection => write!(f, "非主控下行消息"),
             Self::FrameTooLarge => write!(f, "消息超过控制连接单帧上限"),
             Self::SendFailed => write!(f, "向节点发送指令失败"),
@@ -297,7 +295,6 @@ struct OutboundFrame {
 struct ActiveConnection {
     conn_id: u64,
     port: u16,
-    business_enabled: bool,
     uninstall_blocked: bool,
     outbound: mpsc::Sender<OutboundFrame>,
     close: CancellationToken,
@@ -497,29 +494,15 @@ impl AgentHub {
         );
     }
 
-    /// 返回该节点当前活跃控制连接的 `(conn_id, protocol_matched)`。
-    pub fn active_connection_info(&self, node_id: i64) -> Option<(u64, bool)> {
+    /// 返回该节点当前活跃控制连接的 ID。
+    pub fn active_connection_info(&self, node_id: i64) -> Option<u64> {
         self.inner
             .hub_state
             .read()
             .unwrap()
             .connections
             .get(&node_id)
-            .map(|active| (active.conn_id, active.business_enabled))
-    }
-
-    /// 返回当前全部活跃且协议版本不一致的 `(node_id, conn_id)` 列表。
-    pub fn mismatch_connections(&self) -> Vec<(i64, u64)> {
-        self.inner
-            .hub_state
-            .read()
-            .unwrap()
-            .connections
-            .iter()
-            .filter_map(|(&node_id, active)| {
-                (!active.business_enabled).then_some((node_id, active.conn_id))
-            })
-            .collect()
+            .map(|active| active.conn_id)
     }
 
     /// 节点是否处于卸载进行中（仅内存状态，dev-master.md §9.1）。
@@ -710,9 +693,7 @@ impl AgentHub {
             .unwrap()
             .connections
             .iter()
-            .filter_map(|(&node_id, active)| {
-                active.business_enabled.then_some((node_id, active.conn_id))
-            })
+            .map(|(&node_id, active)| (node_id, active.conn_id))
             .collect()
     }
 
@@ -842,9 +823,6 @@ impl AgentHub {
                 {
                     return Err(CommandError::NodeOffline);
                 }
-            }
-            if !basic && !active.business_enabled {
-                return Err(CommandError::ProtocolMismatch);
             }
             if !basic && (active.uninstall_blocked || guard.uninstalling.contains_key(&node_id)) {
                 return Err(CommandError::SendFailed);
@@ -1353,7 +1331,7 @@ impl AgentHub {
         close: CancellationToken,
         now_ms: i64,
     ) -> u64 {
-        let business_enabled = hello.protocol_version == self.master_protocol_version();
+        let protocol_matched = hello.protocol_version == self.master_protocol_version();
         let uninstall_blocked = registered.uninstall_pending && !hello.remote_uninstall_disabled;
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let previous = {
@@ -1363,7 +1341,6 @@ impl AgentHub {
                 ActiveConnection {
                     conn_id,
                     port,
-                    business_enabled,
                     uninstall_blocked,
                     outbound,
                     close,
@@ -1387,7 +1364,7 @@ impl AgentHub {
                         uuid: registered.uuid.clone(),
                         connected: true,
                         protocol_version: Some(hello.protocol_version),
-                        protocol_matched: business_enabled,
+                        protocol_matched,
                         last_seen_at: Some(now_ms),
                         metrics: registered.last_metrics.clone(),
                     },
@@ -1398,7 +1375,7 @@ impl AgentHub {
             entry.last_conn_id = Some(conn_id);
             entry.state.connected = true;
             entry.state.protocol_version = Some(hello.protocol_version);
-            entry.state.protocol_matched = business_enabled;
+            entry.state.protocol_matched = protocol_matched;
             entry.state.last_seen_at = Some(
                 entry
                     .state
@@ -1416,7 +1393,7 @@ impl AgentHub {
                 owner_id: registered.owner_id,
                 is_new: registered.is_new,
                 protocol_version: hello.protocol_version,
-                protocol_matched: business_enabled,
+                protocol_matched,
                 agent_version: hello.agent_version.clone(),
                 connected_address: hello.server_address.clone(),
                 connected_tls: hello.tls,
@@ -1933,7 +1910,6 @@ async fn handle_control(
     port_closing: CancellationToken,
 ) {
     let master_version = hub.master_protocol_version();
-    let business_enabled = hello.protocol_version == master_version;
     let write_timeout = hub.config().write_timeout;
     let node_id = registered.id;
     let uuid = registered.uuid;
@@ -1965,14 +1941,7 @@ async fn handle_control(
 
     if let Some(handler) = hub.inner.migration_handler.get() {
         handler
-            .on_node_connected(
-                &hub,
-                node_id,
-                conn_id,
-                &hello.server_address,
-                hello.tls,
-                business_enabled,
-            )
+            .on_node_connected(&hub, node_id, conn_id, &hello.server_address, hello.tls)
             .await;
     }
 
@@ -2039,7 +2008,6 @@ async fn handle_control(
                                 conn_id,
                                 &uuid,
                                 &arch,
-                                business_enabled,
                                 payload,
                                 received_at,
                             )
@@ -2109,7 +2077,6 @@ async fn handle_uplink_payload(
     conn_id: u64,
     uuid: &str,
     arch: &str,
-    business_enabled: bool,
     payload: Payload,
     received_at: i64,
 ) {
@@ -2140,11 +2107,6 @@ async fn handle_uplink_payload(
             return;
         }
         _ => {}
-    }
-
-    if !business_enabled {
-        tracing::debug!(node_id, "协议版本不一致，丢弃业务消息");
-        return;
     }
 
     match payload {

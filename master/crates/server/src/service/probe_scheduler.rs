@@ -287,10 +287,7 @@ impl Scheduler {
 
     async fn refresh_node(&mut self, node_id: i64) {
         self.nodes.remove(&node_id);
-        let connection = self
-            .hub
-            .active_connection_info(node_id)
-            .and_then(|(id, matched)| matched.then_some(id));
+        let connection = self.hub.active_connection_info(node_id);
         self.configured_node(node_id, connection).await;
         self.reconcile();
     }
@@ -409,8 +406,7 @@ impl Scheduler {
                 self.last_sent.insert(key, now);
                 slot.pending.push_back((task_id, now + RESULT_WINDOW));
             }
-            Ok(ProbeDispatch::QueueFull)
-            | Err(CommandError::NodeOffline | CommandError::ProtocolMismatch) => {}
+            Ok(ProbeDispatch::QueueFull) | Err(CommandError::NodeOffline) => {}
             Err(error) => {
                 tracing::warn!(node_id = key.1, service_id = key.0, %error, "下发监测任务失败")
             }
@@ -431,9 +427,7 @@ impl Scheduler {
         let Some(slot) = self.slots.get_mut(&(service_id, node_id)) else {
             return;
         };
-        if slot.conn_id != conn_id
-            || self.hub.active_connection_info(node_id) != Some((conn_id, true))
-        {
+        if slot.conn_id != conn_id || self.hub.active_connection_info(node_id) != Some(conn_id) {
             return;
         }
         let Some(index) = slot.pending.iter().position(|&(id, expires)| {

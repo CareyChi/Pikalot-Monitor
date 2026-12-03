@@ -31,8 +31,6 @@ pub struct ManagementNode {
     connected_address: Option<String>,
     connected_tls: Option<bool>,
     agent_version: Option<String>,
-    #[serde(skip)]
-    protocol_version: Option<u32>,
     protocol_state: &'static str,
     update_error: Option<NodeError>,
     force_update_disabled: bool,
@@ -53,20 +51,8 @@ pub struct ManagementNode {
     region_checked_at: Option<i64>,
 }
 
-impl ManagementNode {
-    pub fn set_protocol_state(&mut self, version: u32) {
-        self.protocol_state = match self.protocol_version {
-            Some(stored) if stored != version && self.force_update_disabled => {
-                "manual_update_required"
-            }
-            Some(stored) if stored != version => "update_pending",
-            _ => "current",
-        };
-    }
-}
-
 const SELECT: &str = "SELECT n.id, n.uuid, n.name, n.weight, u.id, u.username,
-    n.ipv4, n.ipv6, n.connected_address, n.connected_tls, n.agent_version, n.protocol_version,
+    n.ipv4, n.ipv6, n.connected_address, n.connected_tls, n.agent_version,
     n.update_error, n.force_update_disabled, n.remote_uninstall_disabled,
     n.uninstall_pending, n.uninstall_error, n.supports_terminal, n.supports_large_packet,
     n.enable_ddns, n.ddns_profile_ids, n.ddns_domain_override, n.hidden_for_guest,
@@ -103,25 +89,24 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<ManagementNode> {
         connected_address: row.get(8)?,
         connected_tls: row.get(9)?,
         agent_version: row.get(10)?,
-        protocol_version: row.get(11)?,
         protocol_state: "current",
-        update_error: json_column(row, 12)?,
-        force_update_disabled: row.get(13)?,
-        remote_uninstall_disabled: row.get(14)?,
-        uninstall_pending: row.get(15)?,
-        uninstall_error: json_column(row, 16)?,
-        supports_terminal: row.get(17)?,
-        supports_large_packet: row.get(18)?,
-        enable_ddns: row.get(19)?,
-        ddns_profile_ids: json_column(row, 20)?.ok_or(rusqlite::Error::InvalidQuery)?,
-        ddns_domain_override: json_column(row, 21)?,
-        hidden_for_guest: row.get(22)?,
-        private_note: row.get(23)?,
-        public_note: row.get(24)?,
-        region_manual: row.get(25)?,
-        region_detected: row.get(26)?,
-        region_ip: row.get(27)?,
-        region_checked_at: row.get(28)?,
+        update_error: json_column(row, 11)?,
+        force_update_disabled: row.get(12)?,
+        remote_uninstall_disabled: row.get(13)?,
+        uninstall_pending: row.get(14)?,
+        uninstall_error: json_column(row, 15)?,
+        supports_terminal: row.get(16)?,
+        supports_large_packet: row.get(17)?,
+        enable_ddns: row.get(18)?,
+        ddns_profile_ids: json_column(row, 19)?.ok_or(rusqlite::Error::InvalidQuery)?,
+        ddns_domain_override: json_column(row, 20)?,
+        hidden_for_guest: row.get(21)?,
+        private_note: row.get(22)?,
+        public_note: row.get(23)?,
+        region_manual: row.get(24)?,
+        region_detected: row.get(25)?,
+        region_ip: row.get(26)?,
+        region_checked_at: row.get(27)?,
     })
 }
 

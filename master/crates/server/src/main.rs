@@ -81,11 +81,10 @@ impl Config {
 fn run(args: &[String]) -> Result<(), String> {
     if args == ["--version"] {
         println!(
-            "主控版本: {}\n网页版本: {}\n协议版本: {}\n配套节点端版本: {}",
+            "主控版本: {}\n网页版本: {}\n协议版本: {}",
             PANEL_VERSION,
             env!("WEB_VERSION"),
-            env!("PROTOCOL_VERSION"),
-            env!("AGENT_VERSION")
+            env!("PROTOCOL_VERSION")
         );
         return Ok(());
     }

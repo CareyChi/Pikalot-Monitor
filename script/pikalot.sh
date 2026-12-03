@@ -533,7 +533,7 @@ cmd_status() {
         return "$EXIT_OK"
     fi
 
-    local version="" web_version="" protocol_version="" agent_version=""
+    local version="" web_version="" protocol_version=""
     if [[ "$installed" == "true" && -x "$MASTER_BIN" ]]; then
         local ver_out="" line=""
         if ver_out="$("$MASTER_BIN" --version 2>/dev/null)"; then
@@ -543,20 +543,18 @@ cmd_status() {
                     "主控版本: "*)       version="${line#主控版本: }" ;;
                     "网页版本: "*)       web_version="${line#网页版本: }" ;;
                     "协议版本: "*)       protocol_version="${line#协议版本: }" ;;
-                    "配套节点端版本: "*) agent_version="${line#配套节点端版本: }" ;;
                 esac
             done <<< "$ver_out"
         fi
     fi
 
     if [[ "$json_mode" == "1" ]]; then
-        printf '{"component":"master","installed":%s,"version":%s,"service":"%s","web_version":%s,"protocol_version":%s,"agent_version":%s}\n' \
+        printf '{"component":"master","installed":%s,"version":%s,"service":"%s","web_version":%s,"protocol_version":%s}\n' \
             "$installed" \
             "$(json_str_or_null "$version")" \
             "$service_state" \
             "$(json_str_or_null "$web_version")" \
-            "$(json_str_or_null "$protocol_version")" \
-            "$(json_str_or_null "$agent_version")"
+            "$(json_str_or_null "$protocol_version")"
     else
         printf '组件: master\n'
         printf '安装状态: %s\n' "$( [[ "$installed" == "true" ]] && printf '已安装' || printf '未安装' )"
@@ -564,7 +562,6 @@ cmd_status() {
         printf '主控版本: %s\n' "${version:--}"
         printf '网页版本: %s\n' "${web_version:--}"
         printf '协议版本: %s\n' "${protocol_version:--}"
-        printf '配套节点端版本: %s\n' "${agent_version:--}"
     fi
 }
 

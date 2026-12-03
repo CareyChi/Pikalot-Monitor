@@ -70,9 +70,6 @@ impl ControlHandler for Agent {
             }
         });
         updater.sessions.send_replace(Some(session.clone()));
-        if !session.business_enabled() {
-            return;
-        }
         let (sender, receiver) = mpsc::unbounded_channel();
         self.probes = Some(sender);
         let probe_session = session.clone();

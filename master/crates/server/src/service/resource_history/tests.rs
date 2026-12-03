@@ -323,7 +323,9 @@ async fn sampler_uses_latest_online_values_and_deletes_removed_nodes_off_callbac
     let data = store.query(1, history::Range::Day1, NOW + 1).await.unwrap();
     assert_eq!(data.series["cpu"].d, vec![Some(9.0)]);
     assert_eq!(data.series["process_count"].d, vec![None]);
-    for id in [2, 3, 999] {
+    let data = store.query(2, history::Range::Day1, NOW + 1).await.unwrap();
+    assert_eq!(data.series["cpu"].d, vec![Some(1.0)]);
+    for id in [3, 999] {
         assert!(store
             .query(id, history::Range::Day1, NOW + 1)
             .await

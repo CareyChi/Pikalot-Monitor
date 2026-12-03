@@ -25,7 +25,7 @@ struct Release {
 
 #[derive(Deserialize)]
 struct Manifest {
-    protocol_version: u32,
+    version: String,
 }
 
 fn parse_version(version: &str) -> Option<([u64; 3], bool)> {
@@ -69,7 +69,6 @@ async fn find_target(
     download_base: &str,
     current: &str,
     channel: &str,
-    protocol: u32,
 ) -> Result<Option<String>, AgentError> {
     let (current_base, current_dev) = parse_version(current).ok_or("当前程序版本号格式无效")?;
     let client = reqwest::Client::builder()
@@ -122,7 +121,10 @@ async fn find_target(
 
     let url = release_url(download_base, &version, "agent-manifest.json")?;
     let manifest: Manifest = fetch_json(&client, &url, "agent-manifest.json", 1024 * 1024).await?;
-    Ok((manifest.protocol_version == protocol).then_some(version))
+    if manifest.version != version {
+        return Err("节点端发布清单版本不一致".into());
+    }
+    Ok(Some(version))
 }
 
 fn period(minutes: u32) -> Duration {
@@ -148,11 +150,8 @@ pub(crate) async fn run(
     channel: String,
     minutes: u32,
 ) {
-    // 首次收到兼容会话后开始计时，断开和重连不重置周期。
-    let mut session = match sessions
-        .wait_for(|session| session.as_ref().is_some_and(Session::business_enabled))
-        .await
-    {
+    // 首次建立会话后开始计时，断开和重连不重置周期。
+    let mut session = match sessions.wait_for(Option::is_some).await {
         Ok(session) => session.clone(),
         Err(_) => return,
     };
@@ -180,10 +179,7 @@ pub(crate) async fn run(
 }
 
 async fn check(lifecycle: &Arc<LifecycleManager>, session: &Session, channel: &str) {
-    if !session.business_enabled()
-        || session.node_config().disable_auto_update
-        || !lifecycle.is_idle()
-    {
+    if session.node_config().disable_auto_update || !lifecycle.is_idle() {
         return;
     }
 
@@ -194,7 +190,6 @@ async fn check(lifecycle: &Arc<LifecycleManager>, session: &Session, channel: &s
             lifecycle.download_base(),
             lifecycle.current_version(),
             channel,
-            session.master_protocol_version(),
         ),
     )
     .await;

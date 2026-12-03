@@ -353,9 +353,6 @@ fn database_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
 fn command_error(error: CommandError) -> ApiError {
     match error {
         CommandError::NodeOffline | CommandError::SendFailed => offline(),
-        CommandError::ProtocolMismatch => {
-            ApiError::new(ErrorCode::NodeUnsupported, "节点协议版本不一致")
-        }
         CommandError::Timeout => timed_out(),
         CommandError::InvalidDirection | CommandError::FrameTooLarge => {
             tracing::error!(%error, "转发指令发送失败");

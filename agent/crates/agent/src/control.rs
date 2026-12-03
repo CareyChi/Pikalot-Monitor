@@ -83,10 +83,6 @@ impl Session {
         self.master_protocol_version
     }
 
-    pub fn business_enabled(&self) -> bool {
-        self.master_protocol_version == self.local_protocol_version
-    }
-
     /// 获取当前生效的配置。每次处理新任务时读取。
     pub fn node_config(&self) -> NodeConfig {
         self.settings.borrow().clone()
@@ -112,9 +108,10 @@ impl Session {
         payload: Payload,
         sent: Option<oneshot::Sender<()>>,
     ) -> Result<SendOutcome, SendError> {
-        let basic = match &payload {
-            Payload::UpdateResult(_) | Payload::UninstallResult(_) => true,
-            Payload::HostInfo(_)
+        match &payload {
+            Payload::UpdateResult(_)
+            | Payload::UninstallResult(_)
+            | Payload::HostInfo(_)
             | Payload::Metrics(_)
             | Payload::PublicIp(_)
             | Payload::ProbeResult(_)
@@ -122,11 +119,8 @@ impl Session {
             | Payload::EndpointResult(_)
             | Payload::ConfigData(_)
             | Payload::ConfigSetResult(_)
-            | Payload::StreamError(_) => false,
+            | Payload::StreamError(_) => {}
             _ => return Err(SendError::InvalidDirection),
-        };
-        if !basic && !self.business_enabled() {
-            return Err(SendError::ProtocolMismatch);
         }
         let metrics = matches!(payload, Payload::Metrics(_));
         let uninstall_accepted = matches!(&payload, Payload::UninstallResult(result)
@@ -528,7 +522,7 @@ async fn receive(
                 match message? {
                     Some(Ok(Message::Binary(bytes))) => match decode(&bytes)? {
                         Some(Payload::SwitchEndpoint(request)) => {
-                            if session.business_enabled() && request.seq >= *processed_seq && !*uninstalling.borrow() {
+                            if request.seq >= *processed_seq && !*uninstalling.borrow() {
                                 *processed_seq = request.seq;
                                 let hello = registration(
                                     config, session.local_protocol_version, &request.address,
@@ -613,8 +607,7 @@ async fn dispatch(
         | Payload::RunTask(_)
         | Payload::ConfigGet(_)
         | Payload::ConfigSet(_)
-        | Payload::OpenStream(_)
-            if session.business_enabled() => {}
+        | Payload::OpenStream(_) => {}
         _ => return Ok(()),
     }
     let payload = match payload {

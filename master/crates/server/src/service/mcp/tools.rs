@@ -161,9 +161,6 @@ pub(super) async fn call(handler: &Handler, name: &str, args: Value) -> Result<O
                     ToolError::new("NODE_OFFLINE", "节点不在线")
                 }
                 CommandError::Timeout => ToolError::new("NODE_TIMEOUT", "等待节点结果超时"),
-                CommandError::ProtocolMismatch => {
-                    ToolError::new("NODE_UNSUPPORTED", "节点协议不兼容")
-                }
                 _ => ToolError::new("BAD_REQUEST", "无法下发命令"),
             })?;
             let value = json!({"success":result.success,"exit_code":result.exit_code,
