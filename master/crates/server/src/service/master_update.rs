@@ -19,6 +19,8 @@ const UPDATE_PATH: &str = "pikalot-master-update.path";
 const UPDATE_SERVICE: &str = "pikalot-master-update.service";
 const UPDATE_TIMER: &str = "pikalot-master-update.timer";
 const UNIT_DIR: &str = "/etc/systemd/system";
+const OPENRC_UPDATE_SERVICE: &str = "pikalot-master-update";
+const OPENRC_UNIT: &str = "/etc/init.d/pikalot-master-update";
 static AUTO_CHANGE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone)]
@@ -70,6 +72,53 @@ async fn unit_has(unit: &'static str, properties: &'static [&str]) -> bool {
     .unwrap_or(false)
 }
 
+fn uses_openrc() -> bool {
+    cfg!(target_os = "linux")
+        && !Path::new("/run/systemd/system").is_dir()
+        && Path::new(OPENRC_UNIT).is_file()
+}
+
+async fn openrc_running() -> bool {
+    tokio::task::spawn_blocking(|| {
+        Command::new("timeout")
+            .args(["2", "rc-service", OPENRC_UPDATE_SERVICE, "status"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn automatic_enabled() -> bool {
+    if uses_openrc() {
+        return Path::new(ROOT).join("automatic").is_file() && openrc_running().await;
+    }
+    unit_has(
+        UPDATE_TIMER,
+        &[
+            "LoadState=loaded",
+            "ActiveState=active",
+            "UnitFileState=enabled",
+        ],
+    )
+    .await
+}
+
+async fn update_running() -> bool {
+    if uses_openrc() {
+        return openrc_running().await;
+    }
+    unit_has(UPDATE_SERVICE, &["ActiveState=activating"]).await
+}
+
+fn automatic_marker() -> std::path::PathBuf {
+    if uses_openrc() {
+        Path::new(ROOT).join("automatic")
+    } else {
+        Path::new(UNIT_DIR).join(UPDATE_TIMER)
+    }
+}
+
 async fn supported() -> bool {
     if !Path::new(ROOT).join("manager.sh").is_file()
         || !fs::read_to_string(Path::new(ROOT).join("run.sh"))
@@ -78,6 +127,9 @@ async fn supported() -> bool {
         || !Path::new(ROOT).join("requests").is_dir()
     {
         return false;
+    }
+    if uses_openrc() {
+        return Path::new(ROOT).join("worker.sh").is_file() && openrc_running().await;
     }
     let (path, service) = tokio::join!(
         unit_has(UPDATE_PATH, &["LoadState=loaded", "ActiveState=active"]),
@@ -93,7 +145,7 @@ async fn state() -> String {
     let state = fs::read_to_string(STATUS)
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "idle".into());
-    if state == "running" && !unit_has(UPDATE_SERVICE, &["ActiveState=activating"]).await {
+    if state == "running" && !update_running().await {
         return fs::read_to_string(STATUS)
             .map(|s| match s.trim() {
                 "running" => "failed".into(),
@@ -120,18 +172,7 @@ fn automatic_state() -> &'static str {
 
 async fn current(channel: UpdateChannel) -> UpdateStatus {
     let automatic_state = automatic_state();
-    let (available, automatic, state) = tokio::join!(
-        supported(),
-        unit_has(
-            UPDATE_TIMER,
-            &[
-                "LoadState=loaded",
-                "ActiveState=active",
-                "UnitFileState=enabled"
-            ]
-        ),
-        state(),
-    );
+    let (available, automatic, state) = tokio::join!(supported(), automatic_enabled(), state(),);
     UpdateStatus {
         version: crate::PANEL_VERSION,
         channel: channel.0,
@@ -210,7 +251,7 @@ async fn set_auto(
         let status = current(channel).await;
         if status.available
             && status.automatic == body.automatic
-            && (body.automatic || !request_pending(Path::new(UNIT_DIR).join(UPDATE_TIMER))?)
+            && (body.automatic || !request_pending(automatic_marker())?)
         {
             return Ok(ok_data(status));
         }

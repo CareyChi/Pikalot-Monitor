@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { computed, createSSRApp, effectScope, h, nextTick, ref, shallowRef } from 'vue'
+import { computed, createSSRApp, effectScope, h, ref, shallowRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { i18n } from '../../i18n'
@@ -10,7 +10,6 @@ import NodeDetailPage from '../pages/NodeDetailPage.vue'
 import { providePublicHost, type PublicThemeHost } from '../themeHost'
 import RealtimeChartCard from './RealtimeChartCard.vue'
 import { buildResourceChartDatasets, formatResourceTime, useResourceHistorySelection } from './resourceHistory'
-import { useRealtimeSamples } from './series'
 
 function node(): NodeView {
   return {
@@ -120,39 +119,43 @@ describe('P5 resource history chart data', () => {
     expect(formatResourceTime(date.getTime() / 1000)).toBe('04-05 06:07')
   })
 
-  test('blocks unavailable ranges and resets selection immediately on mode, node or enabled changes', () => {
+  test('loads the latest 24 hours automatically and gates longer ranges by identity', () => {
     const scope = effectScope()
     const mode = ref<SessionMode>('guest')
     const nodeId = ref<number | null>(1)
     const enabled = ref(true)
     const getHistory = vi.fn(() => ref<ResourceHistoryState>({ status: 'loading', data: null }))
     const selection = scope.run(() => useResourceHistorySelection({ mode, nodeId, enabled, getHistory }))!
+    expect(getHistory).toHaveBeenLastCalledWith(1, '1d')
     selection.selectRange('7d')
     expect(selection.range.value).toBe('realtime')
-    expect(getHistory).not.toHaveBeenCalled()
+    expect(getHistory).toHaveBeenCalledTimes(1)
     mode.value = 'auth'
     selection.selectRange('7d')
     expect(selection.range.value).toBe('7d')
     expect(getHistory).toHaveBeenLastCalledWith(1, '7d')
     nodeId.value = 2
     expect(selection.range.value).toBe('realtime')
-    expect(selection.historyState.value.data).toBeNull()
+    expect(getHistory).toHaveBeenLastCalledWith(2, '1d')
     selection.selectRange('30d')
+    expect(getHistory).toHaveBeenLastCalledWith(2, '30d')
     enabled.value = false
     expect(selection.range.value).toBe('realtime')
-    selection.selectRange('1d')
-    expect(getHistory).toHaveBeenCalledTimes(2)
+    expect(selection.historyState.value.status).toBe('absent')
     enabled.value = true
-    selection.selectRange('1d')
+    expect(getHistory).toHaveBeenLastCalledWith(2, '1d')
+    selection.selectRange('7d')
     mode.value = 'guest'
     expect(selection.range.value).toBe('realtime')
-    expect(selection.historyState.value.status).toBe('absent')
+    expect(getHistory).toHaveBeenLastCalledWith(2, '1d')
+    const calls = getHistory.mock.calls.length
+    selection.selectRange('1d')
     selection.selectRange('bad-range')
-    expect(getHistory).toHaveBeenCalledTimes(3)
+    expect(getHistory).toHaveBeenCalledTimes(calls)
     scope.stop()
   })
 
-  test('tracks readonly computed history and isolates replaced or cleared selections', () => {
+  test('tracks the selected history source and returns to persisted 24-hour data', () => {
     const scope = effectScope()
     const daily = shallowRef<ResourceHistoryState>({ status: 'loading', data: null })
     const weekly = shallowRef<ResourceHistoryState>({ status: 'loading', data: null })
@@ -160,75 +163,41 @@ describe('P5 resource history chart data', () => {
       computed(() => (range === '1d' ? daily : weekly).value),
     )
     const selection = scope.run(() => useResourceHistorySelection({
-      mode: ref<SessionMode>('auth'),
-      nodeId: ref<number | null>(1),
-      enabled: ref(true),
-      getHistory,
+      mode: ref<SessionMode>('auth'), nodeId: ref<number | null>(1), enabled: ref(true), getHistory,
     }))!
-
-    selection.selectRange('1d')
     expect(selection.historyState.value).toEqual({ status: 'loading', data: null })
     daily.value = { status: 'ready', data: historyData() }
-    expect(selection.historyState.value).toBe(daily.value)
     expect(selection.hasData.value).toBe(true)
-
     selection.selectRange('7d')
     expect(getHistory).toHaveBeenLastCalledWith(1, '7d')
-    daily.value = { status: 'error', data: null }
-    expect(selection.historyState.value).toEqual({ status: 'loading', data: null })
-    weekly.value = { status: 'ready', data: historyData(true) }
     expect(selection.historyState.value).toBe(weekly.value)
+    weekly.value = { status: 'ready', data: historyData(true) }
     expect(selection.hasData.value).toBe(false)
-
     selection.selectRange('realtime')
-    weekly.value = { status: 'ready', data: historyData() }
-    expect(selection.historyState.value).toEqual({ status: 'absent', data: null })
+    expect(selection.historyState.value).toBe(daily.value)
+    expect(selection.hasData.value).toBe(true)
     scope.stop()
   })
 
-  test('real-time samples keep accumulating while viewing history and reappear when returning', async () => {
-    const scope = effectScope()
-    const mode = ref<SessionMode>('auth')
-    const nodeId = ref<number | null>(1)
-    const currentNode = shallowRef<NodeView | null>(node())
-    let now = 1_800_000_000_000
-    const history = ref<ResourceHistoryState>({ status: 'ready', data: historyData() })
-    const state = scope.run(() => {
-      const realtime = useRealtimeSamples({ mode, nodeId, ready: ref(true), node: currentNode, now: () => now })
-      const selection = useResourceHistorySelection({ mode, nodeId, enabled: ref(true), getHistory: () => history })
-      const datasets = computed(() => selection.range.value === 'realtime'
-        ? realtime.datasets.value : buildResourceChartDatasets(selection.historyState.value.data))
-      return { realtime, selection, datasets }
-    })!
-    expect(state.datasets.value.cpu[1]).toEqual([25])
-    state.selection.selectRange('1d')
-    expect(state.datasets.value.cpu[1]).toEqual([100, null])
-    now += 3000
-    currentNode.value = { ...node(), live: { ...node().live, cpu: 45 } }
-    await nextTick()
-    expect(state.realtime.samples.value).toHaveLength(2)
-    state.selection.selectRange('realtime')
-    expect(state.datasets.value.cpu[1]).toEqual([25, 45])
-    expect(state.datasets.value.memory[1]).toEqual([25, 25])
-    scope.stop()
-  })
 })
 
 describe('P5 node resource history UI', () => {
   test.each([
     ['guest', true],
     ['auth', false],
-  ] as const)('%s with enabled=%s can only select realtime and sends no history request', async (mode, enabled) => {
+  ] as const)('%s with enabled=%s can only select realtime', async (mode, enabled) => {
     const result = await renderPage({ mode, enabled, range: '7d' })
     expect(result.vm.resourceRange).toBe('realtime')
-    expect(result.getHistory).not.toHaveBeenCalled()
+    if (enabled) expect(result.getHistory).toHaveBeenLastCalledWith(1, '1d')
+    else expect(result.getHistory).not.toHaveBeenCalled()
     expect(result.html).toContain('资源时间范围')
     const historyButtons = [...result.html.matchAll(/<button[^>]*role="tab"[^>]*>[\s\S]*?<\/button>/g)]
-      .map((match) => match[0]).filter((button) => /1 天|7 天|30 天/.test(button))
-    expect(historyButtons).toHaveLength(3)
+      .map((match) => match[0]).filter((button) => /7 天|30 天/.test(button))
+    expect(historyButtons).toHaveLength(2)
+    expect(result.html).not.toContain('1 天')
     expect(historyButtons.every((button) => button.includes('disabled'))).toBe(true)
     expect(result.charts).toHaveLength(6)
-    expect(result.charts.every((chart) => chart.absoluteTime === false)).toBe(true)
+    expect(result.charts.every((chart) => chart.absoluteTime === enabled)).toBe(true)
   })
 
   test.each(['zh-CN', 'en'] as const)('authenticated history renders six charts in %s with byte capacity and current-value headers', async (locale) => {
@@ -253,13 +222,13 @@ describe('P5 node resource history UI', () => {
     [{ status: 'ready', data: historyData(true) }, '暂无资源历史数据'],
     [{ status: 'absent', data: null }, '资源历史不可用'],
   ] as const)('renders independent state %j without showing real-time data as history', async (state, text) => {
-    const result = await renderPage({ mode: 'auth', enabled: true, range: '1d', state: state as ResourceHistoryState })
+    const result = await renderPage({ mode: 'auth', enabled: true, range: 'realtime', state: state as ResourceHistoryState })
     expect(result.html).toContain(text)
     expect(result.charts[0]!.data).toEqual([[], []])
     if (state.status === 'error') {
       expect(result.html).toContain('重试')
-      result.vm.selectResourceRange('1d')
-      expect(result.getHistory).toHaveBeenCalledTimes(2)
+      result.vm.selectResourceRange('realtime')
+      expect(result.getHistory).toHaveBeenLastCalledWith(1, '1d')
     }
   })
 })

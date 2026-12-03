@@ -54,7 +54,7 @@ async function renderOverviewHtml(summary: Summary, localeValue: 'zh-CN' | 'en' 
  * 挂载后取得 Overview 组件实例暴露的 toggleFilter，即模板 @click 绑定的同一个处理函数。
  */
 interface OverviewHandle {
-  toggleFilter: (target: Exclude<ListFilter, 'all'>) => void
+  toggleFilter: (target: ListFilter) => void
 }
 
 async function mountOverview(summary: Summary): Promise<OverviewHandle> {
@@ -154,12 +154,16 @@ describe('默认主题 Overview', () => {
     overview.toggleFilter('offline')
     expect(setFilter).toHaveBeenLastCalledWith('offline')
     expect(setFilter).toHaveBeenCalledTimes(3)
+    overview.toggleFilter('all')
+    expect(setFilter).toHaveBeenLastCalledWith('all')
+    expect(summary.filter).toBe('all')
   })
 
-  test('服务器总数与网络卡为非交互元素，只有在线与离线卡片是按钮', async () => {
+  test('服务器总数、在线与离线卡片为筛选按钮，网络卡为非交互元素', async () => {
     const html = await renderOverviewHtml(createSummary())
-    expect(html.match(/<button/g)).toHaveLength(2)
-    expect(html).toMatch(/<div class="pk-default-overview__card"><div class="pk-default-overview__title">服务器总数<\/div>/)
+    expect(html.match(/<button/g)).toHaveLength(3)
+    expect(html).toContain('pk-default-overview__card--active-total')
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*><div class="pk-default-overview__title">服务器总数<\/div>/)
     expect(html).toMatch(/<div class="pk-default-overview__card pk-default-overview__card--network">/)
   })
 

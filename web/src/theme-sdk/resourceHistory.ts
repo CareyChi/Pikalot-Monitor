@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef, type Ref } from 'vue'
 import { DEFAULT_TIMEOUT_MS } from '../shared/http'
-import type { HistoryRange } from './parse'
+import type { HistoryRange, SessionMode } from './parse'
 import type { ResourceHistoryData, ResourceHistoryState, ResourceMetric } from './types'
 
 export const RESOURCE_METRICS: readonly ResourceMetric[] = [
@@ -57,6 +57,7 @@ interface ResourceEntry {
 export interface ResourceHistoryStoreOptions {
   available: Readonly<Ref<boolean>>
   fetcher: typeof fetch
+  mode?: () => SessionMode
   onUnauthorized(): void
 }
 
@@ -83,6 +84,9 @@ export function createResourceHistoryStore(options: ResourceHistoryStoreOptions)
     generation.value += 1
   }
 
+  const mode = () => options.mode?.() ?? 'auth'
+  const permitted = (range: HistoryRange) => options.available.value && (mode() === 'auth' || range === '1d')
+
   function loadEntry(nodeId: number, range: HistoryRange): ResourceEntry {
     const key = `${nodeId}:${range}`
     const cached = entries.get(key)
@@ -105,7 +109,7 @@ export function createResourceHistoryStore(options: ResourceHistoryStoreOptions)
       !disposed.value &&
       !entry.controller.signal.aborted &&
       generation.value === requestGeneration &&
-      options.available.value
+      permitted(range)
     const fail = () => {
       entry.state.value = { status: 'error', data: null }
       if (entries.get(key) === entry) entries.delete(key)
@@ -121,12 +125,12 @@ export function createResourceHistoryStore(options: ResourceHistoryStoreOptions)
     void (async () => {
       try {
         const response = await fetcher(
-          `/api/v1/nodes/${nodeId}/metrics?range=${range}`,
+          mode() === 'guest' ? `/data/v1/node/${nodeId}/metrics-1d.json` : `/api/v1/nodes/${nodeId}/metrics?range=${range}`,
           { signal: entry.controller.signal },
         )
         if (!isCurrent()) return
         if (!response.ok) {
-          if (response.status === 401) options.onUnauthorized()
+          if (response.status === 401 && mode() === 'auth') options.onUnauthorized()
           if (isCurrent()) fail()
           return
         }
@@ -155,7 +159,7 @@ export function createResourceHistoryStore(options: ResourceHistoryStoreOptions)
     let entryGeneration = -1
     const result = computed<ResourceHistoryState>(() => {
       const currentGeneration = generation.value
-      if (disposed.value || !options.available.value) return ABSENT
+      if (disposed.value || !permitted(range)) return ABSENT
       if (!entry || entryGeneration !== currentGeneration) {
         entryGeneration = currentGeneration
         entry = loadEntry(nodeId, range)

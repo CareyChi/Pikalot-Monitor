@@ -1140,6 +1140,15 @@ jobs:
           echo "pikalot_sh=$sh_sha $sh_size" >> "$GITHUB_OUTPUT"
           echo "节点端 Linux amd64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
 
+      - name: Alpine Linux OpenRC 节点端验收
+        run: |
+          set -euo pipefail
+          docker run --rm --init --tmpfs /run -v "$GITHUB_WORKSPACE:/repo:ro" alpine:3.23 sh -ec '
+            apk add --no-cache bash openrc coreutils curl ca-certificates flock
+            bash /repo/script/test-openrc.sh agent /repo/agent/target/x86_64-unknown-linux-musl/release/pikalot-agent
+          '
+          echo "Alpine Linux 3.23 节点端 OpenRC 服务生命周期" >> "$RUNNER_TEMP/verified"
+
       - name: 上传到草稿
         if: ${{ needs.check.outputs.mode != 'pull_request' }}
         env:
@@ -1650,6 +1659,15 @@ jobs:
           sh_size=$(stat -c %s script/pikalot.sh)
           echo "pikalot_sh=$sh_sha $sh_size" >> "$GITHUB_OUTPUT"
           echo "主控 Linux amd64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
+
+      - name: Alpine Linux OpenRC 主控验收
+        run: |
+          set -euo pipefail
+          docker run --rm --init --tmpfs /run -v "$GITHUB_WORKSPACE:/repo:ro" alpine:3.23 sh -ec '
+            apk add --no-cache bash openrc coreutils curl ca-certificates flock runuser
+            bash /repo/script/test-openrc.sh master /repo/master/target/x86_64-unknown-linux-musl/release/pikalot-master
+          '
+          echo "Alpine Linux 3.23 主控 OpenRC 服务生命周期与更新调度" >> "$RUNNER_TEMP/verified"
 
       - name: 上传到草稿
         if: ${{ needs.check.outputs.mode != 'pull_request' }}

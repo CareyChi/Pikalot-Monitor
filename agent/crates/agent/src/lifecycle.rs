@@ -216,21 +216,64 @@ impl ProcessLauncher for SystemLauncher {
             OsString::from("--staging-dir"),
             staging_dir.path().as_os_str().to_owned(),
         ];
-        Ok(Box::new(spawn_detached(
-            "update",
-            Some(staging_dir),
-            &args,
-        )?))
+        spawn_detached("update", Some(staging_dir), &args)
     }
 
     fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
         let args = [OsString::from("uninstall-apply")];
+        #[cfg(target_os = "linux")]
+        if uses_openrc() {
+            let mut child = spawn_openrc_helper(&args)?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
         spawn_detached("uninstall", None, &args).map(|_| ())
     }
 }
 
 #[cfg(target_os = "linux")]
 struct UpdateUnit(String);
+
+#[cfg(target_os = "linux")]
+fn uses_openrc() -> bool {
+    !Path::new("/run/systemd/system").is_dir() && Path::new("/etc/init.d/pikalot-agent").is_file()
+}
+
+#[cfg(target_os = "linux")]
+struct OpenRcSupervisor(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl UpdateProcess for OpenRcSupervisor {
+    fn has_exited(&mut self) -> Result<bool, AgentError> {
+        Ok(self.0.try_wait()?.is_some())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_openrc_helper(args: &[OsString]) -> Result<std::process::Child, AgentError> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // 与节点服务分离会话，确保停止节点后仍能执行升级或卸载。
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    Ok(command.spawn()?)
+}
 
 #[cfg(target_os = "linux")]
 impl UpdateProcess for UpdateUnit {
@@ -300,7 +343,10 @@ fn spawn_detached(
     kind: &str,
     _staging_dir: Option<&tempfile::TempDir>,
     args: &[OsString],
-) -> Result<UpdateUnit, AgentError> {
+) -> Result<Box<dyn UpdateProcess>, AgentError> {
+    if uses_openrc() {
+        return Ok(Box::new(OpenRcSupervisor(spawn_openrc_helper(args)?)));
+    }
     let exe = env::current_exe()?;
     let unit = format!("pikalot-agent-{kind}-{}", uuid::Uuid::new_v4().simple());
     let output = Command::new("systemd-run")
@@ -319,7 +365,7 @@ fn spawn_detached(
         };
         return Err(detail.into());
     }
-    Ok(UpdateUnit(format!("{unit}.service")))
+    Ok(Box::new(UpdateUnit(format!("{unit}.service"))))
 }
 
 #[cfg(windows)]
@@ -327,7 +373,7 @@ fn spawn_detached(
     kind: &str,
     staging_dir: Option<&tempfile::TempDir>,
     args: &[OsString],
-) -> Result<WindowsSupervisor, AgentError> {
+) -> Result<Box<dyn UpdateProcess>, AgentError> {
     let uninstall_dir = match staging_dir {
         Some(_) => None,
         None => Some(
@@ -349,7 +395,7 @@ fn spawn_detached(
         // 卸载启动后的目录归监督进程所有。
         let _ = uninstall_dir.keep();
     }
-    Ok(WindowsSupervisor(supervisor))
+    Ok(Box::new(WindowsSupervisor(supervisor)))
 }
 
 #[cfg(windows)]
@@ -1080,19 +1126,45 @@ pub(crate) trait ServiceControl {
     fn is_running(&mut self) -> Result<bool, AgentError>;
 }
 
-pub(crate) struct SystemServiceControl;
+#[derive(Default)]
+pub(crate) struct SystemServiceControl {
+    #[cfg(target_os = "linux")]
+    openrc_pid: Option<u32>,
+}
 
 #[cfg(target_os = "linux")]
 impl ServiceControl for SystemServiceControl {
     fn stop(&mut self) -> Result<(), AgentError> {
-        run_systemctl(&["stop", SERVICE_NAME])
+        self.openrc_pid = None;
+        if uses_openrc() {
+            run_service_command("rc-service", &[SERVICE_NAME, "stop"])
+        } else {
+            run_service_command("systemctl", &["stop", SERVICE_NAME])
+        }
     }
 
     fn start(&mut self) -> Result<(), AgentError> {
-        run_systemctl(&["start", SERVICE_NAME])
+        if uses_openrc() {
+            run_service_command("rc-service", &[SERVICE_NAME, "start"])?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(pid) = openrc_agent_pid()? {
+                    self.openrc_pid = Some(pid);
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err("OpenRC 节点进程未启动".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        run_service_command("systemctl", &["start", SERVICE_NAME])
     }
 
     fn is_running(&mut self) -> Result<bool, AgentError> {
+        if uses_openrc() {
+            return Ok(self.openrc_pid.is_some() && openrc_agent_pid()? == self.openrc_pid);
+        }
         let status = Command::new("systemctl")
             .args(["is-active", "--quiet", SERVICE_NAME])
             .status()?;
@@ -1101,13 +1173,37 @@ impl ServiceControl for SystemServiceControl {
 }
 
 #[cfg(target_os = "linux")]
-fn run_systemctl(args: &[&str]) -> Result<(), AgentError> {
-    let output = Command::new("systemctl").args(args).output()?;
+fn openrc_agent_pid() -> Result<Option<u32>, AgentError> {
+    let supervisor = match fs::read_to_string("/run/pikalot-agent.pid") {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let supervisor: u32 = supervisor.trim().parse()?;
+    let children =
+        match fs::read_to_string(format!("/proc/{supervisor}/task/{supervisor}/children")) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+    let mut pids = children.split_whitespace();
+    let Some(pid) = pids.next() else {
+        return Ok(None);
+    };
+    if pids.next().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(pid.parse()?))
+}
+
+#[cfg(target_os = "linux")]
+fn run_service_command(command: &str, args: &[&str]) -> Result<(), AgentError> {
+    let output = Command::new(command).args(args).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         let detail = if stderr.is_empty() {
             format!(
-                "systemctl {} 失败（退出码 {}）",
+                "{command} {} 失败（退出码 {}）",
                 args.join(" "),
                 output.status
             )
@@ -1243,7 +1339,7 @@ pub fn run_update_apply(args: impl IntoIterator<Item = OsString>) -> Result<(), 
         staging_dir,
     };
 
-    let mut controller = SystemServiceControl;
+    let mut controller = SystemServiceControl::default();
     match apply_update(&opts, &mut controller, HEALTH_WINDOW, HEALTH_POLL)? {
         ApplyOutcome::Succeeded => Ok(()),
         ApplyOutcome::RolledBack(reason) => Err(reason.into()),
@@ -1416,10 +1512,19 @@ pub fn run_uninstall_apply(args: impl IntoIterator<Item = OsString>) -> Result<(
 
 #[cfg(target_os = "linux")]
 fn uninstall_system() -> Result<(), AgentError> {
-    let _ = run_systemctl(&["stop", SERVICE_NAME]);
-    let _ = run_systemctl(&["disable", SERVICE_NAME]);
-    remove_if_exists(Path::new("/etc/systemd/system/pikalot-agent.service"))?;
-    let _ = run_systemctl(&["daemon-reload"]);
+    if uses_openrc() {
+        run_service_command("rc-service", &[SERVICE_NAME, "stop"])?;
+        if Path::new("/etc/runlevels/default/pikalot-agent").is_symlink() {
+            run_service_command("rc-update", &["del", SERVICE_NAME, "default"])?;
+        }
+        remove_if_exists(Path::new("/etc/init.d/pikalot-agent"))?;
+        remove_if_exists(Path::new("/var/log/pikalot-agent.log"))?;
+    } else {
+        let _ = run_service_command("systemctl", &["stop", SERVICE_NAME]);
+        let _ = run_service_command("systemctl", &["disable", SERVICE_NAME]);
+        remove_if_exists(Path::new("/etc/systemd/system/pikalot-agent.service"))?;
+        let _ = run_service_command("systemctl", &["daemon-reload"]);
+    }
 
     let install_dir = default_install_dir()?;
     if install_dir.exists() {
@@ -1467,7 +1572,7 @@ fn delete_windows_service() -> Result<(), AgentError> {
 
     const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
 
-    let mut controller = SystemServiceControl;
+    let mut controller = SystemServiceControl::default();
     let _ = controller.stop();
 
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;

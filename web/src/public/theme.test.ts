@@ -13,8 +13,6 @@ import {
   usePublicTheme,
 } from './theme'
 
-const STORAGE_KEY = 'pikalot-theme-mode'
-
 interface TestNode {
   children: TestNode[]
   parent: TestNode | null
@@ -65,7 +63,7 @@ function mountTheme(
 }
 
 describe('前后台明暗偏好同步', () => {
-  let storedValues: Map<string, string>
+  let cookie: string
   let attributes: Map<string, string>
   let classes: Set<string>
   let addChangeListener: ReturnType<typeof vi.fn>
@@ -73,7 +71,7 @@ describe('前后台明暗偏好同步', () => {
   let mediaQuery: MediaQueryList
 
   beforeEach(() => {
-    storedValues = new Map([[STORAGE_KEY, 'system']])
+    cookie = ''
     attributes = new Map()
     classes = new Set()
     addChangeListener = vi.fn()
@@ -89,11 +87,9 @@ describe('前后台明暗偏好同步', () => {
       removeListener: vi.fn(),
     }
 
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storedValues.get(key) ?? null,
-      setItem: (key: string, value: string) => storedValues.set(key, value),
-    })
     vi.stubGlobal('document', {
+      get cookie() { return cookie },
+      set cookie(value: string) { cookie = value.split(';')[0]! },
       documentElement: {
         setAttribute: (name: string, value: string) => attributes.set(name, value),
         classList: {
@@ -174,8 +170,8 @@ describe('前后台明暗偏好同步', () => {
     expect(removeChangeListener).toHaveBeenCalledTimes(2)
   })
 
-  test('存储不可用时仍以 system 模式应用系统主题', () => {
-    vi.stubGlobal('localStorage', undefined)
+  test('无 Cookie 时以 system 模式应用系统主题', () => {
+    cookie = ''
     mediaQuery = { ...mediaQuery, matches: true }
 
     initPublicTheme()
@@ -183,5 +179,9 @@ describe('前后台明暗偏好同步', () => {
 
     expect(attributes.get('data-theme')).toBe('dark')
     expect(classes.has('dark')).toBe(true)
+    setAdminThemeMode('light')
+    expect(cookie).toBe('pikalot-theme-mode=light')
+    initPublicTheme()
+    expect(attributes.get('data-theme')).toBe('light')
   })
 })

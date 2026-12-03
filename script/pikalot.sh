@@ -20,7 +20,16 @@ readonly MASTER_BIN="${MASTER_BIN_DIR}/pikalot-master"
 readonly MASTER_CONFIG="${ETC_BASE_DIR}/master.toml"
 readonly MASTER_DEFAULT_DATA_DIR="${VAR_BASE_DIR}/master"
 readonly MASTER_SERVICE="pikalot-master"
-readonly MASTER_UNIT="/etc/systemd/system/${MASTER_SERVICE}.service"
+INIT_SYSTEM=systemd
+if [[ ! -d /run/systemd/system && ( -f /etc/alpine-release || -x /sbin/openrc-run ) ]]; then
+    INIT_SYSTEM=openrc
+fi
+readonly INIT_SYSTEM
+if [[ "$INIT_SYSTEM" == openrc ]]; then
+    readonly MASTER_UNIT="/etc/init.d/${MASTER_SERVICE}"
+else
+    readonly MASTER_UNIT="/etc/systemd/system/${MASTER_SERVICE}.service"
+fi
 readonly MASTER_USER="pikalot"
 readonly MASTER_UPDATE_DIR="${OPT_BASE_DIR}/master-update"
 readonly MASTER_UPDATE_UNIT="/etc/systemd/system/pikalot-master-update"
@@ -35,7 +44,13 @@ readonly AGENT_BIN_DIR="${OPT_BASE_DIR}/agent"
 readonly AGENT_BIN="${AGENT_BIN_DIR}/pikalot-agent"
 readonly AGENT_CONFIG="${ETC_BASE_DIR}/agent.toml"
 readonly AGENT_SERVICE="pikalot-agent"
-readonly AGENT_UNIT="/etc/systemd/system/${AGENT_SERVICE}.service"
+if [[ "$INIT_SYSTEM" == openrc ]]; then
+    readonly AGENT_UNIT="/etc/init.d/${AGENT_SERVICE}"
+else
+    readonly AGENT_UNIT="/etc/systemd/system/${AGENT_SERVICE}.service"
+fi
+readonly OPENRC_UPDATE_UNIT="/etc/init.d/pikalot-master-update"
+readonly OPENRC_LOG_DIR="/var/log"
 
 TMP_FILES=()
 TMP_DIRS=()
@@ -106,6 +121,111 @@ check_linux_os() {
     fi
 }
 
+check_service_commands() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        check_commands rc-service rc-update supervise-daemon
+    else
+        check_command systemctl
+    fi
+}
+
+prepare_linux_install() {
+    if [[ -f /etc/alpine-release ]]; then
+        local -a packages=(bash curl ca-certificates coreutils flock) missing=()
+        local package
+        if [[ "$1" == master ]]; then packages+=(runuser); fi
+        for package in "${packages[@]}"; do
+            apk info -e "$package" >/dev/null 2>&1 || missing+=("$package")
+        done
+        if (( ${#missing[@]} )); then
+            apk add --no-cache "${missing[@]}" || die "$EXIT_ENV" "安装 Alpine Linux 依赖失败"
+        fi
+    fi
+    check_service_commands
+}
+
+service_registered() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        rc-service --exists "$1"
+    else
+        systemctl cat "$1.service" >/dev/null 2>&1
+    fi
+}
+
+service_active() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        rc-service "$1" status >/dev/null 2>&1
+    else
+        systemctl is-active --quiet "$1"
+    fi
+}
+
+service_action() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        rc-service "$2" "$1"
+    else
+        systemctl "$1" "$2"
+    fi
+}
+
+service_reload() {
+    if [[ "$INIT_SYSTEM" == systemd ]]; then
+        systemctl daemon-reload
+    fi
+}
+
+service_enable() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        rc-update add "$1" default && service_action start "$1"
+    else
+        systemctl enable --now "$1"
+    fi
+}
+
+service_disable() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        local result=0
+        service_action stop "$1" || result=1
+        if [[ -L "/etc/runlevels/default/$1" ]]; then rc-update del "$1" default || result=1; fi
+        return "$result"
+    else
+        systemctl disable --now "$1"
+    fi
+}
+
+service_unit_mode() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then printf '0755'; else printf '0644'; fi
+}
+
+create_master_user() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        addgroup -S "$MASTER_USER" || return 1
+        if ! adduser -S -D -H -s /sbin/nologin -G "$MASTER_USER" "$MASTER_USER"; then
+            delgroup "$MASTER_USER"
+            return 1
+        fi
+    else
+        useradd --system --no-create-home --shell /usr/sbin/nologin "$MASTER_USER"
+    fi
+}
+
+delete_master_user() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        deluser "$MASTER_USER" || return 1
+        if grep -q "^$MASTER_USER:" /etc/group; then delgroup "$MASTER_USER"; fi
+    else
+        userdel "$MASTER_USER"
+    fi
+}
+
+service_log_hint() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        printf '日志：%s/%s.log\n' "$OPENRC_LOG_DIR" "$1"
+    else
+        printf '日志：journalctl -u %s -n 50\n' "$1"
+    fi
+}
+
 detect_arch() {
     local machine
     machine="$(uname -m)"
@@ -155,7 +275,7 @@ is_component_installed() {
     if [[ -d "$bin_dir" || -f "$unit_path" ]]; then
         return 0
     fi
-    if command -v systemctl >/dev/null 2>&1 && systemctl cat "${service_name}.service" >/dev/null 2>&1; then
+    if service_registered "$service_name" >/dev/null 2>&1; then
         return 0
     fi
     return 1
@@ -278,7 +398,7 @@ cmd_service_action() {
     local action="$1"
     local component="$2"
     check_root
-    check_command systemctl
+    check_service_commands
 
     if ! is_component_installed "$component"; then
         die "$EXIT_FAIL" "${component} 未安装"
@@ -286,8 +406,8 @@ cmd_service_action() {
 
     local service_name
     service_name="$(component_service_name "$component")"
-    if ! systemctl "$action" "$service_name"; then
-        die "$EXIT_FAIL" "执行 systemctl ${action} ${service_name} 失败"
+    if ! service_action "$action" "$service_name"; then
+        die "$EXIT_FAIL" "执行 ${action} ${service_name} 失败"
     fi
 }
 
@@ -295,7 +415,7 @@ cmd_status() {
     local component="$1"
     local json_mode="$2"
     check_root
-    check_command systemctl
+    check_service_commands
 
     local installed="false"
     local service_state="not_installed"
@@ -304,7 +424,7 @@ cmd_status() {
 
     if is_component_installed "$component"; then
         installed="true"
-        if systemctl is-active "$service_name" >/dev/null 2>&1; then
+        if service_active "$service_name"; then
             service_state="running"
         else
             service_state="stopped"
@@ -376,7 +496,7 @@ cmd_logs() {
     local lines="$2"
     local follow="$3"
     check_root
-    check_command journalctl
+    check_service_commands
 
     if ! is_component_installed "$component"; then
         die "$EXIT_FAIL" "${component} 未安装"
@@ -384,6 +504,14 @@ cmd_logs() {
 
     local service_name
     service_name="$(component_service_name "$component")"
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        local -a args=(-n "${lines:-10}")
+        [[ "$follow" != 1 ]] || args+=(-f)
+        tail "${args[@]}" -- "$OPENRC_LOG_DIR/$service_name.log" ||
+            die "$EXIT_FAIL" "读取 ${service_name} 日志失败"
+        return
+    fi
+    check_command journalctl
     local -a jargs=(-u "$service_name" --no-pager)
     if [[ -n "$lines" ]]; then
         jargs+=(-n "$lines")
@@ -411,7 +539,7 @@ cmd_config_master_set() {
     local agent_tls="$3"
 
     check_root
-    check_command systemctl
+    check_service_commands
 
     if ! is_component_installed master; then
         die "$EXIT_FAIL" "master 未安装"
@@ -439,7 +567,7 @@ cmd_config_master_set() {
     if ! run_as_master_user "${args[@]}"; then
         die "$EXIT_FAIL" "修改主控连接设置失败"
     fi
-    if ! systemctl restart "$MASTER_SERVICE"; then
+    if ! service_action restart "$MASTER_SERVICE"; then
         die "$EXIT_FAIL" "主控连接设置已写入，但重启 ${MASTER_SERVICE} 失败"
     fi
 }
@@ -586,7 +714,7 @@ cmd_config_agent_set() {
     done
 
     check_root
-    check_command systemctl
+    check_service_commands
 
     if [[ ! -f "$AGENT_CONFIG" ]]; then
         die "$EXIT_FAIL" "节点端配置文件不存在: ${AGENT_CONFIG}"
@@ -597,7 +725,7 @@ cmd_config_agent_set() {
         update_toml_key_in_file "$AGENT_CONFIG" "${keys[$i]}" "${rendered_vals[$i]}"
     done
 
-    if ! systemctl restart "$AGENT_SERVICE"; then
+    if ! service_action restart "$AGENT_SERVICE"; then
         die "$EXIT_FAIL" "节点端配置已更新，但重启 ${AGENT_SERVICE} 失败"
     fi
 }
@@ -1268,6 +1396,33 @@ install_master_update_service() {
     install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$MASTER_UPDATE_DIR/requests" || return 1
     install -o root -g root -m 0755 -- "$manager" "$MASTER_UPDATE_DIR/manager.sh.new" || return 1
     mv -fT -- "$MASTER_UPDATE_DIR/manager.sh.new" "$MASTER_UPDATE_DIR/manager.sh" || return 1
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        cat > "$MASTER_UPDATE_DIR/timer.sh.new" <<'EOF' || return 1
+#!/bin/bash
+set -eu
+cd /opt/pikalot/master-update
+exec 9>timer.lock
+flock -x 9
+mode="$1"
+if [[ "$mode" == reconcile ]]; then
+    mode=off
+    if [[ -f automatic || -f requests/auto ]]; then mode=on; fi
+fi
+case "$mode" in
+    on)
+        if [[ ! -f automatic || ! -f last-slot ]]; then
+            read -r day hour <<< "$(date '+%Y%m%d %H')"
+            printf '%s-%s\n' "$day" "$((10#$hour / 6))" > last-slot.new
+            mv -fT -- last-slot.new last-slot
+        fi
+        touch automatic
+        ;;
+    off) rm -f -- automatic last-slot ;;
+    *) exit 1 ;;
+esac
+rm -f -- requests/auto
+EOF
+    else
     cat > "$MASTER_UPDATE_DIR/timer.sh.new" <<'EOF' || return 1
 #!/bin/bash
 set -eu
@@ -1316,6 +1471,7 @@ UNIT
 esac
 rm -f -- requests/auto
 EOF
+    fi
     mv -fT -- "$MASTER_UPDATE_DIR/timer.sh.new" "$MASTER_UPDATE_DIR/timer.sh" || return 1
     cat > "$MASTER_UPDATE_DIR/run.sh.new" <<'EOF' || return 1
 #!/bin/bash
@@ -1356,7 +1512,7 @@ for mode in on off; do
         timer_result=1
     fi
 done
-if [[ ! -e requests/update ]] && (( handled_timer == 1 )); then exit "$timer_result"; fi
+if [[ ! -e requests/update && "${1-}" != scheduled ]] && (( handled_timer == 1 )); then exit "$timer_result"; fi
 if [[ ! -e requests/update && ! -f automatic ]]; then exit 0; fi
 printf 'running\n' > status
 rm -f -- requests/update
@@ -1369,6 +1525,10 @@ fi
 EOF
     chmod 0755 "$MASTER_UPDATE_DIR/run.sh.new" &&
         mv -fT -- "$MASTER_UPDATE_DIR/run.sh.new" "$MASTER_UPDATE_DIR/run.sh" || return 1
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        install_openrc_master_update_worker
+        return "$?"
+    fi
     cat > "$MASTER_UPDATE_UNIT.service" <<EOF || return 1
 [Unit]
 Description=Pikalot Monitor Master Update
@@ -1399,7 +1559,75 @@ EOF
         systemctl enable --now pikalot-master-update.path
 }
 
+install_openrc_master_update_worker() {
+    cat > "$MASTER_UPDATE_DIR/worker.sh.new" <<'EOF' || return 1
+#!/bin/bash
+set -eu
+cd /opt/pikalot/master-update
+/bin/bash ./run.sh cleanup
+if [[ -f status && $(<status) == running ]]; then printf 'failed\n' > status; fi
+while :; do
+    due=0
+    if [[ -f automatic ]]; then
+        read -r day hour <<< "$(date '+%Y%m%d %H')"
+        slot="$day-$((10#$hour / 6))"
+        if [[ ! -f last-slot || $(<last-slot) != "$slot" ]]; then due=1; fi
+    fi
+    if [[ -e requests/update || -e requests/auto-on || -e requests/auto-off ]] || (( due )); then
+        args=()
+        if (( due )); then
+            printf '%s\n' "$slot" > last-slot.new
+            mv -fT -- last-slot.new last-slot
+            args+=(scheduled)
+        fi
+        if ! timeout --foreground --kill-after=10s 30m /bin/bash ./run.sh "${args[@]}"; then
+            /bin/bash ./run.sh cleanup
+            if [[ -f status && $(<status) == running ]]; then printf 'failed\n' > status; fi
+        fi
+    fi
+    sleep 1
+done
+EOF
+    mv -fT -- "$MASTER_UPDATE_DIR/worker.sh.new" "$MASTER_UPDATE_DIR/worker.sh" || return 1
+    cat > "$OPENRC_UPDATE_UNIT" <<EOF || return 1
+#!/sbin/openrc-run
+description="Pikalot Monitor Master Update"
+supervisor=supervise-daemon
+command=/bin/bash
+command_args="${MASTER_UPDATE_DIR}/worker.sh"
+directory=/
+pidfile=/run/pikalot-master-update.pid
+respawn_delay=5
+respawn_max=0
+stopgroup=yes
+output_log="${OPENRC_LOG_DIR}/pikalot-master-update.log"
+error_log="\$output_log"
+
+depend() {
+    use net
+}
+
+start_pre() {
+    checkpath -f -m 0600 -o root:root "\$output_log"
+}
+EOF
+    chmod 0755 "$OPENRC_UPDATE_UNIT" || return 1
+    /bin/bash "$MASTER_UPDATE_DIR/timer.sh" reconcile || return 1
+    rc-update add pikalot-master-update default || return 1
+    # 更新进程可能正由该服务启动，不得在升级中重启自身。
+    service_active pikalot-master-update || service_action start pikalot-master-update
+}
+
 remove_master_update_service() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        if [[ -f "$OPENRC_UPDATE_UNIT" ]]; then
+            service_disable pikalot-master-update >/dev/null 2>&1 || true
+            rm -f -- "$OPENRC_UPDATE_UNIT"
+        fi
+        rm -rf -- "$MASTER_UPDATE_DIR"
+        rm -f -- "$OPENRC_LOG_DIR/pikalot-master-update.log"
+        return
+    fi
     systemctl disable --now pikalot-master-update.path >/dev/null 2>&1 || true
     if [[ -f "$MASTER_UPDATE_UNIT.timer" ]]; then
         systemctl disable --now pikalot-master-update.timer >/dev/null 2>&1 || true
@@ -1533,6 +1761,32 @@ apply_agent_reinstall_config() {
 }
 
 render_master_unit() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        cat <<EOF
+#!/sbin/openrc-run
+description="Pikalot Monitor Master"
+supervisor=supervise-daemon
+command="${MASTER_BIN}"
+command_args="serve --config ${MASTER_CONFIG}"
+command_user="${MASTER_USER}:${MASTER_USER}"
+capabilities="^cap_net_bind_service"
+directory=/
+pidfile="/run/${MASTER_SERVICE}.pid"
+respawn_delay=5
+respawn_max=0
+output_log="${OPENRC_LOG_DIR}/${MASTER_SERVICE}.log"
+error_log="\$output_log"
+
+depend() {
+    use net
+}
+
+start_pre() {
+    checkpath -f -m 0600 -o "${MASTER_USER}:${MASTER_USER}" "\$output_log"
+}
+EOF
+        return
+    fi
     cat <<EOF
 [Unit]
 Description=Pikalot Monitor Master
@@ -1555,6 +1809,30 @@ EOF
 }
 
 render_agent_unit() {
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        cat <<EOF
+#!/sbin/openrc-run
+description="Pikalot Monitor Agent"
+supervisor=supervise-daemon
+command="${AGENT_BIN}"
+directory=/
+pidfile="/run/${AGENT_SERVICE}.pid"
+respawn_delay=5
+respawn_max=0
+rc_cgroup_cleanup=no
+output_log="${OPENRC_LOG_DIR}/${AGENT_SERVICE}.log"
+error_log="\$output_log"
+
+depend() {
+    use net
+}
+
+start_pre() {
+    checkpath -f -m 0600 -o root:root "\$output_log"
+}
+EOF
+        return
+    fi
     cat <<EOF
 [Unit]
 Description=Pikalot Monitor Agent
@@ -1718,7 +1996,13 @@ cmd_install_master() {
     local arch
     arch="$(detect_arch)"
     check_root
-    check_commands curl tar sha256sum systemctl useradd id chown chmod runuser flock timeout
+    prepare_linux_install master
+    check_commands curl tar sha256sum id chown chmod runuser flock timeout
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        check_commands adduser addgroup deluser delgroup
+    else
+        check_commands useradd userdel
+    fi
 
     if is_component_installed master; then
         report_already_installed master
@@ -1788,9 +2072,9 @@ cmd_install_master() {
             remove_master_update_service
         fi
         if (( created_master_unit == 1 )); then
-            systemctl disable --now "$MASTER_SERVICE" >/dev/null 2>&1 || true
+            service_disable "$MASTER_SERVICE" >/dev/null 2>&1 || true
             rm -f -- "$MASTER_UNIT"
-            systemctl daemon-reload >/dev/null 2>&1 || true
+            service_reload >/dev/null 2>&1 || true
         fi
         if (( created_master_bin_dir == 1 )); then
             rm -rf -- "$MASTER_BIN_DIR"
@@ -1820,7 +2104,7 @@ cmd_install_master() {
             rmdir -- "$OPT_BASE_DIR" 2>/dev/null || true
         fi
         if (( created_master_user == 1 )); then
-            userdel "$MASTER_USER" >/dev/null 2>&1 || true
+            delete_master_user >/dev/null 2>&1 || true
         fi
     }
 
@@ -1833,7 +2117,7 @@ cmd_install_master() {
 
     # 创建系统用户 pikalot（已存在则沿用）
     if ! id -u "$MASTER_USER" >/dev/null 2>&1; then
-        if ! useradd --system --no-create-home --shell /usr/sbin/nologin "$MASTER_USER"; then
+        if ! create_master_user; then
             fail_master_install "创建服务用户" "无法创建系统用户 ${MASTER_USER}"
         fi
         created_master_user=1
@@ -1980,20 +2264,20 @@ cmd_install_master() {
         fi
     fi
 
-    # 注册并启动 systemd 服务
+    # 注册并启动服务
     if ! render_master_unit > "$MASTER_UNIT"; then
         fail_master_install "写入服务单元" "写入 ${MASTER_UNIT} 失败"
     fi
     created_master_unit=1
-    if ! set_owner_mode root:root 0644 "$MASTER_UNIT"; then
+    if ! set_owner_mode root:root "$(service_unit_mode)" "$MASTER_UNIT"; then
         fail_master_install "设置服务单元权限" "${MASTER_UNIT}"
     fi
 
-    if ! systemctl daemon-reload; then
-        fail_master_install "重载 systemd" "systemctl daemon-reload 失败"
+    if ! service_reload; then
+        fail_master_install "重载服务配置" "重载失败"
     fi
-    if ! systemctl enable --now "$MASTER_SERVICE"; then
-        fail_master_install "启动服务" "systemctl enable --now ${MASTER_SERVICE} 失败"
+    if ! service_enable "$MASTER_SERVICE"; then
+        fail_master_install "启动服务" "启动 ${MASTER_SERVICE} 失败"
     fi
     if [[ ! -e "$MASTER_UPDATE_DIR" && ! -e "$MASTER_UPDATE_UNIT.service" &&
           ! -e "$MASTER_UPDATE_UNIT.path" && ! -e "$MASTER_UPDATE_UNIT.timer" ]]; then
@@ -2036,7 +2320,8 @@ cmd_install_agent() {
     local arch
     arch="$(detect_arch)"
     check_root
-    check_commands curl tar sha256sum systemctl chown chmod
+    prepare_linux_install agent
+    check_commands curl tar sha256sum chown chmod
 
     if is_component_installed agent; then
         report_already_installed agent
@@ -2097,9 +2382,9 @@ cmd_install_agent() {
 
     rollback_agent_install() {
         if (( created_agent_unit == 1 )); then
-            systemctl disable --now "$AGENT_SERVICE" >/dev/null 2>&1 || true
+            service_disable "$AGENT_SERVICE" >/dev/null 2>&1 || true
             rm -f -- "$AGENT_UNIT"
-            systemctl daemon-reload >/dev/null 2>&1 || true
+            service_reload >/dev/null 2>&1 || true
         fi
         if (( created_agent_bin_dir == 1 )); then
             rm -rf -- "$AGENT_BIN_DIR"
@@ -2192,15 +2477,15 @@ cmd_install_agent() {
         fail_agent_install "写入服务单元" "写入 ${AGENT_UNIT} 失败"
     fi
     created_agent_unit=1
-    if ! set_owner_mode root:root 0644 "$AGENT_UNIT"; then
+    if ! set_owner_mode root:root "$(service_unit_mode)" "$AGENT_UNIT"; then
         fail_agent_install "设置服务单元权限" "${AGENT_UNIT}"
     fi
 
-    if ! systemctl daemon-reload; then
-        fail_agent_install "重载 systemd" "systemctl daemon-reload 失败"
+    if ! service_reload; then
+        fail_agent_install "重载服务配置" "重载失败"
     fi
-    if ! systemctl enable --now "$AGENT_SERVICE"; then
-        fail_agent_install "启动服务" "systemctl enable --now ${AGENT_SERVICE} 失败"
+    if ! service_enable "$AGENT_SERVICE"; then
+        fail_agent_install "启动服务" "启动 ${AGENT_SERVICE} 失败"
     fi
 
     if (( config_existed == 1 && tls_explicit == 0 )); then
@@ -2293,7 +2578,12 @@ wait_for_master_upgrade_health() {
     local port="" state http_status remaining
     while (( SECONDS < deadline )); do
         remaining=$((deadline - SECONDS))
-        state="$(timeout "$remaining" systemctl show --property=ActiveState --value "$service")" || return 1
+        if [[ "$INIT_SYSTEM" == openrc ]]; then
+            state=inactive
+            if timeout "$remaining" rc-service "$service" status >/dev/null 2>&1; then state=active; fi
+        else
+            state="$(timeout "$remaining" systemctl show --property=ActiveState --value "$service")" || return 1
+        fi
         if [[ "$state" == active ]]; then
             remaining=$((deadline - SECONDS))
             (( remaining > 0 )) || return 1
@@ -2310,7 +2600,7 @@ wait_for_master_upgrade_health() {
             (( remaining <= 2 )) || remaining=2
             if http_status="$(curl --silent --noproxy '*' --max-time "$remaining" -o /dev/null -w '%{http_code}' \
                 "http://127.0.0.1:$port/api/v1/health")" && [[ "$http_status" == 200 ]] &&
-                (( SECONDS < deadline )) && timeout "$((deadline - SECONDS))" systemctl is-active --quiet "$service"; then
+                (( SECONDS < deadline )) && service_active "$service"; then
                 return 0
             fi
         fi
@@ -2321,6 +2611,17 @@ wait_for_master_upgrade_health() {
 
 agent_upgrade_service_state() {
     local service="$1" properties
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        local supervisor child
+        service_active "$service" || return 1
+        supervisor="$(cat "/run/$service.pid")" || return 1
+        [[ "$supervisor" =~ ^[1-9][0-9]*$ ]] || return 1
+        child="$(cat "/proc/$supervisor/task/$supervisor/children")" || return 1
+        [[ "$child" =~ ^([1-9][0-9]*)[[:space:]]*$ ]] || return 1
+        kill -0 "${BASH_REMATCH[1]}" || return 1
+        printf '%s' "${BASH_REMATCH[1]}"
+        return
+    fi
     properties="$(systemctl show --property=ActiveState,MainPID,NRestarts "$service")" || return 1
     [[ "$properties" =~ (^|$'\n')ActiveState=active($'\n'|$) ]] || return 1
     [[ "$properties" =~ (^|$'\n')MainPID=[1-9][0-9]*($'\n'|$) ]] || return 1
@@ -2330,7 +2631,15 @@ agent_upgrade_service_state() {
 
 wait_for_agent_upgrade_health() {
     local service="$1" initial current second
-    initial="$(agent_upgrade_service_state "$service")" || return 1
+    if [[ "$INIT_SYSTEM" == openrc ]]; then
+        local deadline=$((SECONDS + 3))
+        until initial="$(agent_upgrade_service_state "$service" 2>/dev/null)"; do
+            (( SECONDS < deadline )) || return 1
+            sleep 0.1
+        done
+    else
+        initial="$(agent_upgrade_service_state "$service")" || return 1
+    fi
     for (( second = 0; second < 30; second++ )); do
         sleep 1 || return 1
         current="$(agent_upgrade_service_state "$service")" || return 1
@@ -2351,7 +2660,7 @@ finish_upgrade() {
     if (( service_stopping )); then
         local rolled_back=1
         if [[ -d "$work_dir/old" ]]; then
-            if (( service_starting )) && ! systemctl stop "$service"; then
+            if (( service_starting )) && ! service_action stop "$service"; then
                 rolled_back=0
             elif ! rm -rf -- "$bin_dir" || ! mv -T -- "$work_dir/old" "$bin_dir"; then
                 rolled_back=0
@@ -2361,15 +2670,15 @@ finish_upgrade() {
         fi
         if (( rolled_back == 0 )); then
             err "回滚失败。程序工作目录：$work_dir；数据库备份目录：${backup_dir:--}"
-            err "日志：journalctl -u $service -n 50"
+            service_log_hint "$service" >&2
             exit "$EXIT_FAIL"
         fi
-        if systemctl start "$service"; then
+        if service_action start "$service"; then
             err "已恢复并启动 $component v$current_version"
         else
             err "已恢复 $component v$current_version，启动旧版本失败"
         fi
-        err "日志：journalctl -u $service -n 50"
+        service_log_hint "$service" >&2
     fi
     if (( preserve_work == 0 )); then
         if [[ -n "$backup_work" ]]; then
@@ -2384,7 +2693,8 @@ cmd_upgrade() {
     local component="$1" requested_version="$2" channel="$3" channel_explicit="$4"
     check_linux_os
     check_root
-    check_commands curl tar sha256sum systemctl flock install
+    check_service_commands
+    check_commands curl tar sha256sum flock install
     if [[ "$component" == master ]]; then
         check_commands runuser timeout df stat
     fi
@@ -2403,7 +2713,7 @@ cmd_upgrade() {
     # 锁定安装根目录，替换程序目录时锁仍然有效。
     exec 9< "$OPT_BASE_DIR" || die "$EXIT_FAIL" "无法打开升级锁"
     flock -n 9 || die "$EXIT_FAIL" "已有升级正在执行"
-    if [[ ! -x "$bin_dir/$bin_name" ]] || ! systemctl cat "$service.service" >/dev/null 2>&1; then
+    if [[ ! -x "$bin_dir/$bin_name" ]] || ! service_registered "$service"; then
         die "$EXIT_FAIL" "$component 未安装或安装不完整"
     fi
 
@@ -2477,7 +2787,7 @@ cmd_upgrade() {
     fi
 
     service_stopping=1
-    systemctl stop "$service" || die "$EXIT_FAIL" "停止 $service 失败"
+    service_action stop "$service" || die "$EXIT_FAIL" "停止 $service 失败"
     if [[ "$component" == master ]]; then
         local pending data_dir history_db database
         pending="$(cd / && run_as_master_user "$work_dir/new/$bin_name" migrate --check --config "$config")" ||
@@ -2486,6 +2796,7 @@ cmd_upgrade() {
             data_dir="$(read_toml_string_key "$config" data_dir)" || data_dir="$MASTER_DEFAULT_DATA_DIR"
             history_db="$(read_toml_string_key "$config" history_db_path)" || history_db=""
             [[ "$data_dir" == /* ]] || data_dir="/$data_dir"
+            if [[ -z "$history_db" ]]; then history_db="${data_dir%/}/history.db"; fi
             if [[ -n "$history_db" && "$history_db" != /* ]]; then
                 history_db="/$history_db"
             fi
@@ -2517,11 +2828,15 @@ cmd_upgrade() {
     service_starting=1
     if [[ "$component" == master ]]; then
         local deadline=$((SECONDS + 30))
-        timeout 30 systemctl start --no-block "$service" || die "$EXIT_FAIL" "启动新版本失败"
+        if [[ "$INIT_SYSTEM" == openrc ]]; then
+            timeout 30 rc-service "$service" start || die "$EXIT_FAIL" "启动新版本失败"
+        else
+            timeout 30 systemctl start --no-block "$service" || die "$EXIT_FAIL" "启动新版本失败"
+        fi
         wait_for_master_upgrade_health "$service" "$deadline" "$bin_dir/$bin_name" "$config" ||
             die "$EXIT_FAIL" "主控健康检查失败"
     else
-        systemctl start "$service" || die "$EXIT_FAIL" "启动新版本失败"
+        service_action start "$service" || die "$EXIT_FAIL" "启动新版本失败"
         wait_for_agent_upgrade_health "$service" || die "$EXIT_FAIL" "节点端在 30 秒观察期内退出"
     fi
 
@@ -2575,7 +2890,7 @@ cmd_uninstall() {
 
     check_linux_os
     check_root
-    check_command systemctl
+    check_service_commands
 
     local service_name bin_dir unit_path
     service_name="$(component_service_name "$component")"
@@ -2595,9 +2910,12 @@ cmd_uninstall() {
         if [[ "$component" == master ]]; then
             remove_master_update_service
         fi
-        systemctl disable --now "$service_name" >/dev/null 2>&1 || true
+        service_disable "$service_name" >/dev/null 2>&1 || true
         rm -f -- "$unit_path"
-        systemctl daemon-reload
+        service_reload
+        if [[ "$INIT_SYSTEM" == openrc ]]; then
+            rm -f -- "$OPENRC_LOG_DIR/$service_name.log"
+        fi
         rm -rf -- "$bin_dir"
         rmdir -- "$OPT_BASE_DIR" 2>/dev/null || true
     fi
@@ -2621,7 +2939,7 @@ cmd_uninstall() {
             rmdir -- "$VAR_BASE_DIR" 2>/dev/null || true
             rmdir -- "$ETC_BASE_DIR" 2>/dev/null || true
             if id -u "$MASTER_USER" >/dev/null 2>&1; then
-                userdel "$MASTER_USER"
+                delete_master_user
             fi
         fi
     fi

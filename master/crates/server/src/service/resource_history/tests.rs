@@ -150,6 +150,55 @@ async fn disabled_history_has_no_storage_and_returns_404_only_after_authenticati
 }
 
 #[tokio::test]
+async fn public_realtime_is_limited_to_visible_nodes() {
+    let env = Fixture::new(true).await;
+    env.db
+        .write(|tx| {
+            tx.execute("UPDATE nodes SET hidden_for_guest = 1 WHERE id = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    env.history
+        .storage()
+        .unwrap()
+        .write(vec![
+            Record {
+                node_id: 1,
+                ts: NOW - 30_000,
+                cpu: Some(10.0),
+                ..Record::default()
+            },
+            Record {
+                node_id: 1,
+                ts: NOW - 86_430_000,
+                cpu: Some(99.0),
+                ..Record::default()
+            },
+        ])
+        .await
+        .unwrap();
+    let (status, body) = env.request("/data/v1/node/1/metrics-1d.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["series"]["cpu"]["d"], json!([10.0]));
+    for id in [2, 999] {
+        assert_eq!(
+            env.request(&format!("/data/v1/node/{id}/metrics-1d.json"), None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        env.request("/api/v1/nodes/1/metrics?range=7d", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    env.close().await;
+}
+
+#[tokio::test]
 async fn api22_enforces_scope_nodes_ranges_and_returns_nine_nullable_series() {
     let env = Fixture::new(true).await;
     env.history

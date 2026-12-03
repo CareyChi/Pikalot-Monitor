@@ -316,7 +316,7 @@ fn command(os: Os, repo: &str, version: &str, settings: &AgentInstallSettings) -
             let secret = sh_quote(&settings.secret);
             let version = sh_quote(version);
             format!(
-                "(p=$(mktemp) && trap 'rm -f -- \"$p\"' EXIT && curl -fsSL -o \"$p\" -- {url} && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
+                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates; fi && p=$(mktemp) && trap 'rm -f -- \"$p\"' EXIT && curl -fsSL -o \"$p\" -- {url} && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
             )
         }
         Os::Windows => {
@@ -700,6 +700,9 @@ mod tests {
             tls: true,
         };
         let linux = command(Os::Linux, repo, "1.2.3+abcdef0", &settings);
+        assert!(linux.contains(
+            "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates; fi"
+        ));
         assert!(linux.contains("curl -fsSL -o \"$p\" -- 'https://example.com/project/releases/download/agent-v1.2.3%2Babcdef0/pikalot.sh'"));
         assert!(linux.contains(r"PIKALOT_AGENT_SECRET='fake'\''$(example);$env:VAR'"));
         assert!(linux.contains("install agent --server 'example.com:443' --tls --version '1.2.3+abcdef0' --channel dev --non-interactive"));

@@ -44,22 +44,16 @@ describe('themeMode 明暗模式', () => {
     expect(isThemeMode(null)).toBe(false)
   })
 
-  test('读写存储与非法值回退 system', () => {
-    const store = new Map<string, string>()
-    const mockStorage = {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        store.set(key, value)
-      },
-    }
-
-    expect(readStoredThemeMode(mockStorage)).toBe('system')
-    writeStoredThemeMode('dark', mockStorage)
-    expect(store.get(THEME_MODE_STORAGE_KEY)).toBe('dark')
-    expect(readStoredThemeMode(mockStorage)).toBe('dark')
-
-    store.set(THEME_MODE_STORAGE_KEY, 'invalid')
-    expect(readStoredThemeMode(mockStorage)).toBe('system')
+  test('读写 Cookie 与非法值回退 system', () => {
+    const source = { cookie: '' }
+    expect(readStoredThemeMode(source)).toBe('system')
+    writeStoredThemeMode('dark', source)
+    expect(source.cookie).toContain(THEME_MODE_STORAGE_KEY + '=dark; Path=/; Max-Age=31536000; SameSite=Lax')
+    expect(readStoredThemeMode(source)).toBe('dark')
+    source.cookie = 'other=light; ' + THEME_MODE_STORAGE_KEY + '=invalid'
+    expect(readStoredThemeMode(source)).toBe('system')
+    writeStoredThemeMode('system', source)
+    expect(source.cookie).toContain('Max-Age=0')
     expect(readStoredThemeMode(null)).toBe('system')
   })
 

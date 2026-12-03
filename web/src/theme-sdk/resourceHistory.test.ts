@@ -62,6 +62,19 @@ describe('P5 resource history SDK', () => {
     expect(() => parseResourceHistory(payload)).toThrow()
   })
 
+  test('guests can read only the public 24-hour endpoint', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ data: data() }))
+    const store = createResourceHistoryStore({ available: ref(true), mode: () => 'guest', fetcher, onUnauthorized: vi.fn() })
+    expect(store.get(7, '7d').value.status).toBe('absent')
+    expect(store.get(7, '30d').value.status).toBe('absent')
+    const day = store.get(7, '1d')
+    await flush()
+    expect(day.value.status).toBe('ready')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher.mock.calls[0]![0]).toBe('/data/v1/node/7/metrics-1d.json')
+    store.dispose()
+  })
+
   test('calls the supplied fetch function without binding an options receiver', async () => {
     const receivers: unknown[] = []
     const fetcher: typeof fetch = function (this: unknown, input) {

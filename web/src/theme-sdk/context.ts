@@ -185,7 +185,8 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
   const hostThemeRef = ref<HostThemeMeta | null>(null)
   const hostExtensionsRef = ref<ExtensionModule[]>([])
   const resourceHistory = createResourceHistoryStore({
-    available: computed(() => currentMode === 'auth' && hostMetaRef.value.site?.resourceHistory === true),
+    available: computed(() => hostMetaRef.value.site?.resourceHistory === true),
+    mode: () => currentMode,
     fetcher,
     onUnauthorized: () => { handleUnauthorized('auth', modeVersion) },
   })

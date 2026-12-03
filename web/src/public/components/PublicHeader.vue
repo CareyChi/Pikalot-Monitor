@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { Languages, Moon, Sun } from '@lucide/vue'
 import { locale, setLocale, type Locale } from '../../i18n'
-import { PkButton, PkDropdownMenu, isThemeMode, type DropdownMenuItem } from '../../ui'
+import { PkButton, PkDropdownMenu, type DropdownMenuItem } from '../../ui'
 import { usePublicTheme } from '../theme'
 import { usePublicHost } from '../themeHost'
 
@@ -14,7 +14,7 @@ defineOptions({
 
 const { t } = useI18n()
 const host = usePublicHost()
-const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = usePublicTheme()
+const { resolved: resolvedTheme, setMode: setThemeMode } = usePublicTheme()
 
 const displaySiteName = computed(() => {
   const siteName = host.site.value?.name?.trim()
@@ -43,34 +43,14 @@ const languageItems = computed<DropdownMenuItem[]>(() => [
   },
 ])
 
-const themeItems = computed<DropdownMenuItem[]>(() => [
-  {
-    key: 'light',
-    label: t('public.header.theme.light'),
-    checked: themeMode.value === 'light',
-  },
-  {
-    key: 'dark',
-    label: t('public.header.theme.dark'),
-    checked: themeMode.value === 'dark',
-  },
-  {
-    key: 'system',
-    label: t('public.header.theme.system'),
-    checked: themeMode.value === 'system',
-  },
-])
-
 function onSelectLocale(key: string): void {
   if (key === 'zh-CN' || key === 'en') {
     setLocale(key as Locale)
   }
 }
 
-function onSelectTheme(key: string): void {
-  if (isThemeMode(key)) {
-    setThemeMode(key)
-  }
+function toggleTheme(): void {
+  setThemeMode(resolvedTheme.value === 'dark' ? 'light' : 'dark')
 }
 
 function onBrandClick(): void {
@@ -79,7 +59,7 @@ function onBrandClick(): void {
 
 defineExpose({
   onSelectLocale,
-  onSelectTheme,
+  toggleTheme,
   onBrandClick,
 })
 </script>
@@ -150,32 +130,18 @@ defineExpose({
           </template>
         </PkDropdownMenu>
 
-        <PkDropdownMenu
-          :items="themeItems"
-          align="end"
-          @select="onSelectTheme"
+        <PkButton
+          variant="outline"
+          size="sm"
+          icon-only
+          circle
+          :aria-label="t('public.header.theme.toggle')"
+          :aria-pressed="resolvedTheme === 'dark'"
+          @click="toggleTheme"
         >
-          <template #trigger>
-            <PkButton
-              variant="outline"
-              size="sm"
-              icon-only
-              circle
-              :aria-label="t('public.header.theme.toggle')"
-            >
-              <Moon
-                v-if="resolvedTheme === 'dark'"
-                :size="16"
-                aria-hidden="true"
-              />
-              <Sun
-                v-else
-                :size="16"
-                aria-hidden="true"
-              />
-            </PkButton>
-          </template>
-        </PkDropdownMenu>
+          <Moon v-if="resolvedTheme === 'dark'" :size="16" aria-hidden="true" />
+          <Sun v-else :size="16" aria-hidden="true" />
+        </PkButton>
 
         <div
           v-if="onlineCount !== null"

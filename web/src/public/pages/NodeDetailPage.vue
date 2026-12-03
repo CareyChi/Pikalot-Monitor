@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft } from '@lucide/vue'
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { locale as currentLocale } from '../../i18n'
@@ -84,7 +84,7 @@ watch(
 const { datasets } = useRealtimeSamples({
   mode: host.mode,
   nodeId: parsedNodeId,
-  ready: isDataReady,
+  ready: computed(() => isDataReady.value && host.site.value?.resourceHistory !== true),
   node: currentNode,
 })
 
@@ -103,11 +103,17 @@ const {
 
 const resourceRangeItems = computed<TabItem[]>(() => [
   { value: 'realtime', label: t('resourceHistory.realtime') },
-  { value: '1d', label: t('resourceHistory.range1d'), disabled: !canViewHistory.value },
   { value: '7d', label: t('resourceHistory.range7d'), disabled: !canViewHistory.value },
   { value: '30d', label: t('resourceHistory.range30d'), disabled: !canViewHistory.value },
 ])
-const isResourceHistory = computed(() => resourceRange.value !== 'realtime')
+const isResourceHistory = computed(() => host.site.value?.resourceHistory === true)
+let historyRefresh: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  historyRefresh = setInterval(() => {
+    if (resourceRange.value === 'realtime' && isResourceHistory.value) selectResourceRange('realtime')
+  }, 60_000)
+})
+onBeforeUnmount(() => clearInterval(historyRefresh))
 const chartDatasets = computed(() =>
   isResourceHistory.value
     ? buildResourceChartDatasets(resourceHistoryState.value.data)

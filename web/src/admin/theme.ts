@@ -12,10 +12,6 @@ const resolved = ref<ResolvedTheme>('light')
 let mediaQuery: MediaQueryList | null = null
 let activeConsumers = 0
 
-function getStorage(): Storage | null {
-  return typeof localStorage !== 'undefined' ? localStorage : null
-}
-
 function syncTheme(): void {
   resolved.value = applyThemeMode(mode.value)
 }
@@ -27,13 +23,13 @@ function onSystemThemeChange(): void {
 }
 
 export function initAdminTheme(): void {
-  mode.value = readStoredThemeMode(getStorage())
+  mode.value = readStoredThemeMode()
   syncTheme()
 }
 
 export function setAdminThemeMode(next: ThemeMode): void {
   mode.value = next
-  writeStoredThemeMode(next, getStorage())
+  writeStoredThemeMode(next)
   syncTheme()
 }
 

@@ -50,10 +50,11 @@ impl Default for Config {
 }
 impl Config {
     fn history_path(&self, main: &Path) -> Result<Option<PathBuf>, String> {
-        if self.history_db_path.is_empty() {
-            return Ok(None);
-        }
-        let path = PathBuf::from(&self.history_db_path);
+        let path = if self.history_db_path.is_empty() {
+            main.with_file_name("history.db")
+        } else {
+            PathBuf::from(&self.history_db_path)
+        };
         history::validate_path(main, &path).map_err(|error| error.to_string())?;
         Ok(Some(path))
     }
@@ -407,7 +408,7 @@ mod tests {
             assert!(!migrations::check(&path, &groups).unwrap());
             let connection = open_read_only(&path).unwrap();
             for (table, expected) in [
-                ("schema_migrations_core", 6),
+                ("schema_migrations_core", 7),
                 ("schema_migrations_traffic", 2),
                 ("schema_migrations_netcard", 2),
             ] {

@@ -206,11 +206,13 @@ pub fn aggregate<R: MonitoringReader>(
             }
             points.sort_by_key(|point| point.ts);
             let delays: Vec<_> = points.iter().map(|p| p.latency_ms.unwrap_or(0.0)).collect();
-            let loss = infer_loss(&delays);
             let mut stats = TargetSummary::default();
             let mut positive = Vec::new();
-            for ((point, delay), loss) in points.iter().zip(delays).zip(loss) {
+            for (point, delay) in points.iter().zip(delays) {
                 if (start..=end).contains(&point.ts) {
+                    let loss = point
+                        .packet_loss
+                        .unwrap_or(if delay > 0.0 { 0.0 } else { 100.0 });
                     stats.loss_sum += loss;
                     stats.loss_count += 1;
                     stats.has_non_total_loss |= loss != 100.0;
@@ -510,26 +512,38 @@ mod tests {
                 (4, 1, START - 1, Some(10.0)),
                 (4, 1, START, Some(0.0)),
             ],
-            stored_packet_loss: Some(0.0),
+            stored_packet_loss: None,
             automatic: BTreeMap::from([("ct".into(), vec![1, 2])]),
             fail: false,
         };
         let summary = aggregate(&fixture, &settings(), end + HOUR).unwrap();
         assert_eq!(summary.window_start, START);
         assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(10.0));
-        assert!(summary.nodes[&1].groups["ct"].loss.unwrap() > 50.0);
+        assert_eq!(summary.nodes[&1].groups["ct"].loss, Some(50.0));
         assert!(summary.nodes[&2].blocked);
         assert_eq!(summary.nodes[&2].groups["ct"].loss, Some(100.0));
         assert!(!summary.nodes[&3].blocked);
         assert_eq!(summary.nodes[&3].groups["ct"].loss, Some(100.0));
         assert_eq!(summary.nodes[&4].groups["ct"].latency_ms, None);
-        assert_eq!(summary.nodes[&4].groups["ct"].loss, Some(30.0));
+        assert_eq!(summary.nodes[&4].groups["ct"].loss, Some(100.0));
         let next = aggregate(&fixture, &settings(), START + DAY_MS).unwrap();
         assert_eq!(next.window_start, START + DAY_MS);
         assert!(next
             .nodes
             .values()
             .all(|node| node.groups.is_empty() && !node.blocked));
+    }
+
+    #[test]
+    fn uses_measured_packet_loss_instead_of_latency_heuristics() {
+        let fixture = Fixture {
+            rows: vec![(1, 1, START, Some(20.0)), (1, 2, START, Some(40.0))],
+            stored_packet_loss: Some(25.0),
+            automatic: BTreeMap::new(),
+            fail: false,
+        };
+        let summary = aggregate(&fixture, &settings(), START + HOUR).unwrap();
+        assert_eq!(summary.nodes[&1].groups["ct"].loss, Some(25.0));
     }
 
     #[test]

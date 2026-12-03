@@ -213,48 +213,21 @@ function mountReactivePreview(
   }
 }
 
-function createMemoryStorage(): Storage {
-  const store = new Map<string, string>()
-  return {
-    get length() {
-      return store.size
-    },
-    clear: () => store.clear(),
-    getItem: (key: string) => store.get(key) ?? null,
-    key: (index: number) => Array.from(store.keys())[index] ?? null,
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    setItem: (key: string, value: string) => {
-      store.set(key, value)
-    },
-  }
-}
-
 describe('ThemeCardPreview 组件', () => {
   const fetchSpy = vi.fn<typeof fetch>()
   const originalFetch = globalThis.fetch
-  const originalLocalStorage = globalThis.localStorage
 
   beforeEach(() => {
     loadInstalledThemeMock.mockReset()
     fetchSpy.mockReset()
     globalThis.fetch = fetchSpy as unknown as typeof fetch
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: createMemoryStorage(),
-      configurable: true,
-      writable: true,
-    })
+    vi.stubGlobal('document', { cookie: '', documentElement: null })
     setAdminThemeMode('light')
   })
 
   afterEach(() => {
     globalThis.fetch = originalFetch
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: originalLocalStorage,
-      configurable: true,
-      writable: true,
-    })
+    vi.unstubAllGlobals()
   })
 
   test('内置默认主题渲染 7 张样例卡，经 SDK 提供数据且不发出任何网络请求', async () => {

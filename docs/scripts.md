@@ -4,8 +4,8 @@
 
 ## 1. 环境
 
-- Linux（systemd），`x86_64` 与 `aarch64`；Bash 4 及以上。
-- Linux：需要 root。依赖 `curl`、`tar`、`sha256sum`；缺失时列出名称并退出。
+- Linux（systemd 或 OpenRC，包括 Alpine Linux），`x86_64` 与 `aarch64`；Bash 4 及以上。共用 musl 静态发布包。
+- Linux：需要 root。依赖 `curl`、`tar`、`sha256sum`。Alpine Linux 手动执行脚本前安装 `apk add --no-cache bash curl ca-certificates`，脚本自动补齐 coreutils、flock 及主控所需的 runuser；要求 OpenRC 已安装并启动。
 - Windows（仅节点端，`pikalot.ps1`）：Windows 10 与 Windows Server 2016 起，`x86_64`；Windows PowerShell 5.1；需要管理员权限。
 
 ## 2. 用法
@@ -114,7 +114,7 @@ Linux 主控安装按下列顺序执行。`init` 以 `pikalot` 用户运行，�
 - `upgrade` 带 `--channel` 即切换渠道。未给 `--version` 时按 §11.2 的版本顺序只向新版本更新；没有可更新版本时提示已是最新，退出码为 0，并写入所选渠道。
 - 安装与升级时记录所用渠道，写入该组件的配置文件。重装沿用现有配置且未给出 `--channel` 时，使用配置中记录的渠道；主控重装沿用配置时若显式给出不同的 `--channel`，只改写渠道键。
 - Linux 节点端服务以 root 运行，与原版一致；Windows 节点端服务以 LocalSystem 运行。主控服务以专用低权限用户运行，并能监听 1024 以下端口。
-- 主控安装和升级设置固定的 systemd 更新请求入口。后台的自动更新开关通过该入口创建并启用、停用并移除自动更新定时器。更新服务原子领取排队请求；超时只撤销未领取的请求，已领取的请求继续执行，界面轮询并显示定时器的实际生效状态。手动更新和自动调度共用管理脚本更新入口。
+- 主控安装和升级设置固定的更新请求入口：systemd 使用 path/service/timer，OpenRC 使用受 supervise-daemon 管理的更新服务，按本地时间 00:00、06:00、12:00、18:00 调度自动更新。后台的自动更新开关通过该入口创建并启用、停用并移除自动更新定时器。更新服务原子领取排队请求；超时只撤销未领取的请求，已领取的请求继续执行，界面轮询并显示定时器的实际生效状态。手动更新和自动调度共用管理脚本更新入口。
 - 配置与密钥文件权限：Linux 为 `0600`；Windows 按 §3 的 ACL 规则。连接密钥与密码不写日志，不回显。
 - 单独卸载一个组件不影响同机的另一个。
 - 脚本不修改防火墙与反向代理，反向代理可选。主控安装结束时输出面板端口、节点对接地址与 TLS 设置，以及使用反向代理或 CDN 时的要点：`/data/` 可缓存、`/api/` 与节点接入路径不缓存且支持 WebSocket。
@@ -156,9 +156,9 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 | 配置文件 | `/etc/pikalot/master.toml` | `/etc/pikalot/agent.toml` |
 | 数据目录 | `/var/lib/pikalot/master`（`--data-dir` 可改） | — |
 | 备份目录 | `<数据目录>/backup` | — |
-| systemd 服务 | `pikalot-master` | `pikalot-agent` |
+| systemd / OpenRC 服务 | `pikalot-master` | `pikalot-agent` |
 | 运行用户 | `pikalot`（系统用户，不可登录；服务授予 `CAP_NET_BIND_SERVICE`）；`init`、`migrate`、`migrate --check`、`serve` 均以该用户执行 | `root` |
-| 日志 | journald，`logs` 读取该服务的日志 | journald，同左 |
+| 日志 | systemd 使用 journald，OpenRC 使用 `/var/log/pikalot-master.log` | systemd 使用 journald，OpenRC 使用 `/var/log/pikalot-agent.log` |
 
 - 服务单元：主控 `ExecStart` 为程序目录中的 `pikalot-master serve --config /etc/pikalot/master.toml`，`Restart=on-failure`；节点端 `ExecStart=/opt/pikalot/agent/pikalot-agent`，`Restart=always`。两者 `RestartSec=5`，`After=network-online.target` 且 `Wants=network-online.target`，开机自启。Windows 节点端服务的启动命令为 `pikalot-agent.exe service`。
 - `uninstall --purge` 删除所卸载组件的程序目录、配置文件与数据目录。两个组件都卸载并清除后删除空的 `/etc/pikalot`；`pikalot` 用户随主控清除。

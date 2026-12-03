@@ -125,6 +125,7 @@ mod tests {
                 (4, "p5_features"),
                 (5, "waf_manual_only"),
                 (6, "monitor_service_classification"),
+                (7, "backfill_monitor_operators"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -158,6 +159,7 @@ mod tests {
                 (4, "p5_features".to_owned()),
                 (5, "waf_manual_only".to_owned()),
                 (6, "monitor_service_classification".to_owned()),
+                (7, "backfill_monitor_operators".to_owned()),
             ]
         );
 
@@ -236,6 +238,40 @@ mod tests {
                 .settings,
             Some(settings)
         );
+    }
+
+    #[test]
+    fn classifies_existing_services_without_overriding_explicit_operators() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut connection = open_writable(&directory.path().join(MAIN_DB_FILENAME)).unwrap();
+        let current = core();
+        let previous = MigrationGroup::new(
+            CORE_HISTORY_TABLE,
+            Runner::new(&current.runner.get_migrations()[..6]),
+        );
+        apply(&mut connection, &[previous]).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO users (id, username, password_hash, role, agent_secret)
+             VALUES (1, 'admin', 'fixture', 'admin', 'fixture');
+             INSERT INTO services (owner_id, name, target, operator, created_at, updated_at)
+             VALUES (1, '上海电信', 'example.com', 'other', 0, 0),
+                    (1, '北京联通', 'example.com', 'other', 0, 0),
+                    (1, 'China Mobile', 'example.com', 'other', 0, 0),
+                    (1, '电信联通', 'example.com', 'other', 0, 0),
+                    (1, '移动', 'example.com', 'ct', 0, 0),
+                    (1, 'unclassified', 'example.com', 'other', 0, 0);",
+            )
+            .unwrap();
+        apply(&mut connection, &[current]).unwrap();
+        let operators = connection
+            .prepare("SELECT operator FROM services ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(operators, ["ct", "cu", "cm", "other", "ct", "other"]);
     }
 
     #[test]

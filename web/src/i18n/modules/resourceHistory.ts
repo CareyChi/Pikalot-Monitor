@@ -4,7 +4,6 @@ export default defineLocaleMessages('resourceHistory', {
   'zh-CN': {
     rangeLabel: '资源时间范围',
     realtime: '实时',
-    range1d: '1 天',
     range7d: '7 天',
     range30d: '30 天',
     loading: '资源历史加载中',
@@ -16,7 +15,6 @@ export default defineLocaleMessages('resourceHistory', {
   en: {
     rangeLabel: 'Resource time range',
     realtime: 'Realtime',
-    range1d: '1 Day',
     range7d: '7 Days',
     range30d: '30 Days',
     loading: 'Loading resource history',

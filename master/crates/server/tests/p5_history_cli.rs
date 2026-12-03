@@ -67,7 +67,7 @@ fn p5_cli_check_lists_each_pending_database_without_creating_it() {
             .query_row("SELECT max(version) FROM schema_migrations_core", [], |r| r
                 .get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
     assert_eq!(
         connection
@@ -183,7 +183,7 @@ fn p5_cli_init_migrates_history_and_serve_rejects_invalid_history_before_listeni
     assert!(!stderr.contains("面板开始监听"), "{stderr}");
 }
 #[test]
-fn p5_cli_rejects_same_database_and_disabled_history_creates_no_extra_file() {
+fn p5_cli_rejects_same_database_and_defaults_to_history_in_data_directory() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join(MAIN_DB_FILENAME);
     let config_path = config(dir.path(), Some(&main));
@@ -192,7 +192,7 @@ fn p5_cli_rejects_same_database_and_disabled_history_creates_no_extra_file() {
     assert!(!main.exists());
     let config_path = config(dir.path(), None);
     success(&invoke(&config_path, "migrate", &[]));
-    assert!(!dir.path().join("history.db").exists());
+    assert!(dir.path().join("history.db").is_file());
 }
 
 #[test]

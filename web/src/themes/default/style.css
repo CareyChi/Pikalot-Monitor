@@ -712,6 +712,10 @@
   box-shadow: var(--pk-focus-ring);
 }
 
+.pk-theme .pk-default-overview__card--active-total {
+  box-shadow: 0 0 0 2px var(--pk-muted-foreground), var(--pk-card-shadow);
+}
+
 .pk-theme .pk-default-overview__card--active-online {
   box-shadow: 0 0 0 2px var(--pk-online), var(--pk-card-shadow);
 }

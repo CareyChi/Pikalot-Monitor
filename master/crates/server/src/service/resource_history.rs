@@ -192,10 +192,43 @@ impl MetricsSink for Inner {
 }
 
 pub(super) fn mount(router: Router) -> Router {
-    router.route(
-        "/api/v1/nodes/{id}/metrics",
-        get(read).layer(Extension(TokenAccess(&["pikalot:server:read"]))),
-    )
+    router
+        .route("/data/v1/node/{id}/metrics-1d.json", get(read_public_day))
+        .route(
+            "/api/v1/nodes/{id}/metrics",
+            get(read).layer(Extension(TokenAccess(&["pikalot:server:read"]))),
+        )
+}
+
+async fn read_public_day(
+    Extension(context): Extension<AuthContext>,
+    Extension(history): Extension<ResourceHistory>,
+    Path(id): Path<String>,
+) -> std::result::Result<Response, ApiError> {
+    let not_found = || ApiError::new(ErrorCode::NotFound, "节点不存在或资源历史未启用");
+    let inner = history.inner.as_ref().ok_or_else(not_found)?;
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(not_found)?;
+    if !snapshot::is_public_node(context.database(), id)
+        .await
+        .map_err(internal)?
+    {
+        return Err(not_found());
+    }
+    let payload = inner
+        .store
+        .query(id, history::Range::Day1, context.now_ms())
+        .await
+        .map_err(internal)?;
+    let mut response = ok_data(payload);
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 #[derive(Deserialize)]

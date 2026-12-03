@@ -183,7 +183,7 @@ async function renderWithHost(host: PublicThemeHost, component: object): Promise
 
 interface PublicHeaderHandle {
   onSelectLocale: (key: string) => void
-  onSelectTheme: (key: string) => void
+  toggleTheme: () => void
 }
 
 async function mountHeaderHandle(host: PublicThemeHost): Promise<PublicHeaderHandle> {
@@ -238,7 +238,7 @@ function createFakeDocumentRoot(): {
   return {
     attrs,
     classes,
-    doc: { documentElement: docElement } as unknown as Document,
+    doc: { documentElement: docElement, cookie: '' } as unknown as Document,
   }
 }
 
@@ -394,19 +394,18 @@ describe('前台顶栏：登录入口、语言切换与明暗主题切换', () =
     expect(locale.value).toBe('zh-CN')
     expect(storage.getItem('language')).toBe('zh-CN')
 
-    // 切换暗色、亮色、跟随系统
-    header.onSelectTheme('dark')
-    expect(storage.getItem(THEME_MODE_STORAGE_KEY)).toBe('dark')
+    // 单击切换暗色和亮色，保存 Cookie
+    header.toggleTheme()
+    expect(fakeDoc.doc.cookie).toContain(THEME_MODE_STORAGE_KEY + '=dark;')
     expect(fakeDoc.attrs['data-theme']).toBe('dark')
     expect(fakeDoc.classes.has('dark')).toBe(true)
 
-    header.onSelectTheme('light')
-    expect(storage.getItem(THEME_MODE_STORAGE_KEY)).toBe('light')
+    header.toggleTheme()
+    expect(fakeDoc.doc.cookie).toContain(THEME_MODE_STORAGE_KEY + '=light;')
     expect(fakeDoc.attrs['data-theme']).toBe('light')
     expect(fakeDoc.classes.has('dark')).toBe(false)
 
-    header.onSelectTheme('system')
-    expect(storage.getItem(THEME_MODE_STORAGE_KEY)).toBe('system')
+    expect(storage.getItem(THEME_MODE_STORAGE_KEY)).toBeNull()
 
     host.dispose()
   })

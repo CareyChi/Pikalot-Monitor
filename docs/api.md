@@ -402,13 +402,15 @@
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `GET /api/v1/nodes/<id>/metrics?range=1d\|7d\|30d` |
-| 权限 | 管理员 |
+| 权限 | 管理员；API 令牌需 `pikalot:server:read` |
 | 请求 | `range` |
 | 响应 | `series`：`cpu`、`mem_used`、`swap_used`、`disk_used`、`process_count`、`net_up_speed`、`net_down_speed`、`tcp_count`、`udp_count`，每项为 `{t: number[], d: (number|null)[]}`，t 为 UTC 毫秒、两数组等长，缺失指标保留 null，无记录的时间段不返回；按所选范围降采样（[architecture.md](architecture.md) §5） |
 | 错误 | 404：节点不可见，或资源历史未启用（响应 `fields` 无，界面按 meta 判断禁用按钮） |
 | 幂等与副作用 | 幂等；启用状态由 meta 的 `site.resource_history` 给出 |
 | 任务来源 | M03、F09 |
 | 完成状态 | 未开始 |
+
+公开节点的实时资源曲线使用 `GET /data/v1/node/<id>/metrics-1d.json`，响应为同一 `data.series` 结构，固定返回最近 24 小时。隐藏或不存在的节点返回 404，不允许游客查询更长范围；响应不缓存。
 
 ### API23 节点管理列表
 
@@ -1785,7 +1787,7 @@ NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超
 | `live_interval_secs` | `3` | 快照生成与轮询周期 |
 | `avg_ping_count` | `2` | 监测结果平均条数 |
 | `trusted_proxies` | `["127.0.0.0/8", "::1/128"]` | 可信代理网段（§1.8） |
-| `history_db_path` | 空 | 资源历史库路径，空为不启用 |
+| `history_db_path` | 空 | 资源历史库路径，空时使用数据目录中的 `history.db` |
 | `log_level` | `info` | 日志级别 |
 | `[oauth2.<名称>]` | 无 | 第三方登录提供方（API15） |
 

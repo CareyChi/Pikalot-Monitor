@@ -77,7 +77,7 @@
 | 编号 | 任务名 | 具体实现方式与验收 | 里程碑 | 完成状态 |
 | --- | --- | --- | --- | --- |
 | M01 | 节点接入 | 新库只创建唯一管理员及其连接密钥；校验密钥后按节点 UUID 识别节点，未登记的 UUID 自动登记到唯一管理员。升级已有数据库时保留历史账号角色、连接密钥与节点 `owner_id` 关联，既有节点仍按关联账号密钥接入，但这些历史成员凭据不授予管理后台权限；在线状态判定：最后活跃时间距当前不超过 30 秒；离线节点保留最后一次上报的动态值 | P1 | ✔ 完成 |
-| M02 | 实时状态 | 内存保存最新的全部动态指标，供快照生成。节点 `Metrics` 同时按 §12 换算核心流量增量并写入记录与基线；启用资源历史（P5）时每 30 秒写入 `node_metrics`（§8.2）。验收：（a）流量：首次只记基线；节点 `boot_time` 变化或累计回退时以本次累计值为增量；主控重启后从 `transfer_baselines` 继续；记录与基线同一事务。（b）资源历史（P5）：`history_db_path` 为空时 API22 返回 404，meta 的 `resource_history` 为假；启用后每 30 秒一条，查询按 [architecture.md](architecture.md) §5 降采样；API22 查询经 `node_metrics` 主键，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1（资源历史 P5） | 进行中 |
+| M02 | 实时状态 | 内存保存最新的全部动态指标，供快照生成。节点 `Metrics` 同时按 §12 换算核心流量增量并写入记录与基线；启用资源历史（P5）时每 30 秒写入 `node_metrics`（§8.2）。验收：（a）流量：首次只记基线；节点 `boot_time` 变化或累计回退时以本次累计值为增量；主控重启后从 `transfer_baselines` 继续；记录与基线同一事务。（b）资源历史（P5）：`history_db_path` 为空时默认在数据目录创建历史库，每 30 秒一条，查询按 [architecture.md](architecture.md) §5 降采样；API22 查询经 `node_metrics` 主键，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1（资源历史 P5） | 进行中 |
 | M03 | 指标与历史存储 | §6、§8 与 [architecture.md](architecture.md) §5：记录的表结构、索引、清理与迁移；`init`、`migrate`、`migrate --check` 的实现（§7.1、§8.1，`init` 含首个管理员）；`serve` 启动时执行待执行迁移，迁移失败则启动失败（§8.1，入口见 M25，监听见 M22）。依赖 M25（骨架）。验收分两批。第一批只依赖 M25（配置加载与 CLI 解析），在 M25 完成后执行，只包括（1）（2）（3）（7）（8）中的 P1 内容。（1）以 `init --config <文件> --port <端口> --agent-address <主机:端口> --admin-password-file <文件>` 初始化空库：先执行 `V0001__p1_core.sql`，再写入出厂设置、连接设置与首个管理员；`--agent-address` 不符合 api.md §10.5 的对接地址格式时 `init` 失败；已有管理员时再次执行 `init` 失败。`init` 完成后 `migrate --check --config <文件>` 无输出。改动已应用的迁移文件后 `migrate --config <文件>` 以非 0 退出。在存在待执行迁移的主库上，`migrate --check --config <文件>` 逐行输出主库路径；执行 `migrate --config <文件>` 后再次检查无输出，`schema_migrations_core` 记录的版本与 §8.1 文件一致。（2）第一批应存在的表为 `V0001__p1_core.sql` 的 11 张表：`users`、`sessions`、`nodes`、`node_geo`、`settings`、`endpoint_migration`、`endpoint_migration_nodes`、`endpoint_old_ports`、`transfer_records`、`transfer_baselines`、`waf_records`。逐表比对 `PRAGMA table_info`、`foreign_key_list`、`index_list` 与 §8.2：列名、类型、可空、默认值、外键删除行为与索引一致；库中不存在其他业务表。（3）对下列 SQL 做 `EXPLAIN QUERY PLAN`，计划均为 `SEARCH` 且不出现 `SCAN`：`SELECT id FROM nodes WHERE owner_id = ?`；`SELECT node_id, ts FROM transfer_records WHERE node_id = ? AND ts >= ? AND ts < ?`；`SELECT token_hash FROM sessions WHERE user_id = ?`。（7）03:30 清理的 P1 部分（清理函数以注入的时钟运行）：`sessions` 删除过期行，`transfer_records` 删除超过 30 天的行（周期流量规则部分随 P5 补验）；每批不超过 5000 行、每批一个事务。（8）直接删除 `nodes` 行后，同一事务内 `node_geo`、`transfer_baselines`、`transfer_records`、`endpoint_migration_nodes` 无该节点行（外键级联）。第二批随所属里程碑补验：（4）合成参考规模（25 节点 × 20 目标 × 30 天，约 2160 万行）写入并清理后，记录主库文件（含索引，`-wal` 合并后）的大小，大小不设上限（P2，依赖 `probe_records`）；（7）与（8）中 P2、P5 表的部分（`probe_records`、`node_metrics`、`alert_state`，以及监测服务删除后 `probe_records` 由后台清空、请求内只使用 `idx_probe_service`）；（9）资源历史库（P5）：启用后按 §8.1 执行 `node_metrics` 迁移，表结构与 §8.2 一致；（10）`serve` 迁移失败则启动失败（§8.1），迁移成功后才开始监听（监听随 M22）。（5）见 M07，（6）见 M02；API03、API21、API22、API54、令牌认证与会话认证的查询检查见 M07、M02、M17、M18、M04。其余条目随所属里程碑任务完成后补验。 | P1–P2（资源历史 P5） | 进行中 |
 | M04 | 管理员账号与会话 | 唯一管理员登录、退出、改名改密、禁用密码登录（首次安装的管理员由 `init` 创建，见 M03）。验收：历史成员凭据或会话不能建立管理员权限；会话认证按 `sessions` 主键查询，`EXPLAIN QUERY PLAN` 不出现 `SCAN` | P1 | ✔ 完成 |
 | M05 | 节点管理接口 | 增删改、排序权重、对游客隐藏、公开与私有备注、批量删除；手动指定地区（可空，留空按 IP 判定，规则见 N04）；刷新节点的 IP 数据（[architecture.md](architecture.md) §4.5）。验收：指定后国旗、国家/地区标签、详情页地区与卡片网络延迟颜色档位同步变化；清空后恢复按 IP 判定；节点端上报与 IP 变化不覆盖手动值 | P1 | 进行中 |
@@ -145,7 +145,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 - 网络历史提供延迟及可选的探测失败百分比。网络页与卡片展示的估算丢包百分比取自延迟序列，算法见 [extensions.md](extensions.md) §3.4。
 - 参考规模 25 节点 × 20 目标，30 天约 2160 万行（M03 验收时测量并记录数据库大小）；数据库大小不设上限。按节点与时间建索引，过期数据定期删除并回收空间。
 - 流量持久化：由节点上报的网卡累计计数器换算增量，按 §12 的周期写入记录；节点或主控重启、计数回退时结果须正确。
-- 资源历史是可选能力（配置项 `history_db_path`），现网未启用。未启用时资源图的 1 天、7 天、30 天按钮禁用（含登录后）；网络页的 7 天与 30 天只受登录限制；实时图由浏览器从打开页面起累积。
+- 资源历史默认启用（可通过 `history_db_path` 指定存储路径）。资源图实时范围为最近 24 小时；公开节点的实时数据供游客查看，7 天和 30 天范围仅登录后可用。
 
 ## 7. 技术栈与代码布局
 
@@ -378,7 +378,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 
 #### `node_metrics`（资源历史库，P5）
 
-主键 (`node_id`, `ts`)，`WITHOUT ROWID`；`ts` UTC 毫秒，每 30 秒一条；`cpu` REAL NULL；`mem_used`、`swap_used`、`disk_used`、`process_count`、`tcp_count`、`udp_count` INTEGER NULL（字段依据 API22；节点未提供或被跳过时为 NULL）；`net_up_speed`、`net_down_speed` REAL NULL（与 Metrics 的 double 一致）。不设外键；节点删除时由后台分批删除（§8.3）。未设置 `history_db_path` 时不创建该库。API22仅查询这九种瞬时指标，聚合段内取均值；不含累计流量与运行时间列。
+主键 (`node_id`, `ts`)，`WITHOUT ROWID`；`ts` UTC 毫秒，每 30 秒一条；`cpu` REAL NULL；`mem_used`、`swap_used`、`disk_used`、`process_count`、`tcp_count`、`udp_count` INTEGER NULL（字段依据 API22；节点未提供或被跳过时为 NULL）；`net_up_speed`、`net_down_speed` REAL NULL（与 Metrics 的 double 一致）。不设外键；节点删除时由后台分批删除（§8.3）。未设置 `history_db_path` 时使用数据目录中的 history.db。API22仅查询这九种瞬时指标，聚合段内取均值；不含累计流量与运行时间列。
 
 ### 8.3 查询与清理上界
 

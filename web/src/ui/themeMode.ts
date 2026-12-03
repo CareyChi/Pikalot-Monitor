@@ -14,18 +14,20 @@ export function resolveThemeMode(mode: ThemeMode, prefersDark: boolean): Resolve
   return prefersDark ? 'dark' : 'light'
 }
 
-export function readStoredThemeMode(storage?: Pick<Storage, 'getItem'> | null): ThemeMode {
-  if (!storage) return 'system'
-  const raw = storage.getItem(THEME_MODE_STORAGE_KEY)
-  return isThemeMode(raw) ? raw : 'system'
+export function readStoredThemeMode(source: Pick<Document, 'cookie'> | null = typeof document === 'undefined' ? null : document): ThemeMode {
+  const prefix = THEME_MODE_STORAGE_KEY + '='
+  const raw = source?.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith(prefix))?.slice(prefix.length)
+  return raw === 'light' || raw === 'dark' ? raw : 'system'
 }
 
 export function writeStoredThemeMode(
   mode: ThemeMode,
-  storage?: Pick<Storage, 'setItem'> | null,
+  source: Pick<Document, 'cookie'> | null = typeof document === 'undefined' ? null : document,
 ): void {
-  if (!storage) return
-  storage.setItem(THEME_MODE_STORAGE_KEY, mode)
+  if (!source) return
+  source.cookie = THEME_MODE_STORAGE_KEY + '=' + (mode === 'system' ? '' : mode) +
+    '; Path=/; Max-Age=' + (mode === 'system' ? 0 : 31536000) + '; SameSite=Lax' +
+    (typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '')
 }
 
 export function applyThemeMode(

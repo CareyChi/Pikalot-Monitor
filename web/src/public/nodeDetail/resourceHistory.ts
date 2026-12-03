@@ -3,7 +3,7 @@ import type { ResourceHistoryData, ResourceHistoryState } from '../../theme-sdk'
 import type { HistoryRange, SessionMode } from '../../theme-sdk/parse'
 import { buildChartDatasets, type RealtimeChartDatasets } from './series'
 
-export type ResourceRange = 'realtime' | HistoryRange
+export type ResourceRange = 'realtime' | '7d' | '30d'
 
 export function buildResourceChartDatasets(data: ResourceHistoryData | null): RealtimeChartDatasets {
   if (!data) return buildChartDatasets([])
@@ -50,18 +50,23 @@ export function useResourceHistorySelection(options: ResourceHistorySelectionOpt
     [options.mode, options.nodeId, options.enabled],
     () => {
       range.value = 'realtime'
-      historyRef.value = null
+      loadRange()
     },
-    { flush: 'sync' },
+    { flush: 'sync', immediate: true },
   )
 
+  function loadRange(): void {
+    const nodeId = options.nodeId.value
+    historyRef.value = nodeId !== null && options.enabled.value
+      ? options.getHistory(nodeId, range.value === 'realtime' ? '1d' : range.value)
+      : null
+  }
+
   function selectRange(value: string): void {
-    if (value !== 'realtime' && value !== '1d' && value !== '7d' && value !== '30d') return
+    if (value !== 'realtime' && value !== '7d' && value !== '30d') return
     if (value !== 'realtime' && (!canViewHistory.value || options.nodeId.value === null)) return
     range.value = value
-    historyRef.value = value === 'realtime'
-      ? null
-      : options.getHistory(options.nodeId.value!, value)
+    loadRange()
   }
 
   const hasData = computed(() => {

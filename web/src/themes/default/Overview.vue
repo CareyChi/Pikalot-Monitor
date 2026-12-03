@@ -30,10 +30,11 @@ const netDownTotalText = computed(() => formatBytes(props.summary.netDownTotal))
 const netUpSpeedText = computed(() => formatByteRate(props.summary.netUpSpeed))
 const netDownSpeedText = computed(() => formatByteRate(props.summary.netDownSpeed))
 
+const isTotalActive = computed(() => props.summary.filter === 'all')
 const isOnlineActive = computed(() => props.summary.filter === 'online')
 const isOfflineActive = computed(() => props.summary.filter === 'offline')
 
-function toggleFilter(target: Exclude<ListFilter, 'all'>) {
+function toggleFilter(target: ListFilter) {
   props.summary.setFilter(props.summary.filter === target ? 'all' : target)
 }
 
@@ -47,13 +48,19 @@ defineExpose({ toggleFilter })
     :style="themeVarsStyle"
     :aria-label="messages.overviewLabel"
   >
-    <div class="pk-default-overview__card">
+    <button
+      type="button"
+      class="pk-default-overview__card pk-default-overview__card--interactive"
+      :class="{ 'pk-default-overview__card--active-total': isTotalActive }"
+      :aria-pressed="isTotalActive"
+      @click="toggleFilter('all')"
+    >
       <div class="pk-default-overview__title">{{ messages.overviewTotal }}</div>
       <div class="pk-default-overview__metric">
         <span class="pk-default-overview__dot pk-default-overview__dot--total" aria-hidden="true" />
         <span class="pk-default-overview__value">{{ totalText }}</span>
       </div>
-    </div>
+    </button>
 
     <button
       type="button"

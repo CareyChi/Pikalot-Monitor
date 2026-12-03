@@ -577,8 +577,8 @@ async fn public_summary_excludes_hidden_services_and_reference() {
     let auth = response_json(auth).await;
     assert_eq!(
         auth["data"]["nodes"]["1"]["groups"],
-        json!({"ct": {"latency_ms": 5020.0, "loss": 30.0},
-               "cu": {"latency_ms": 10000.0, "loss": 60.0}})
+        json!({"ct": {"latency_ms": 5020.0, "loss": 0.0},
+               "cu": {"latency_ms": 10000.0, "loss": 0.0}})
     );
     assert_eq!(auth["data"]["nodes"]["4"]["blocked"], true);
     assert_eq!(auth["data"]["nodes"]["2"]["blocked"], false);
