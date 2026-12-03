@@ -6,81 +6,151 @@
 
 脚本从仓库实时获取并在内存中执行，不保存到本地。安装完成后输入 `pika` 打开程序内置管理菜单。更新旧版时也可直接使用以下命令，不依赖旧版管理脚本。
 
-### Linux（主控与节点端）
+### Linux
 
-使用 root 终端。Alpine Linux 先安装依赖：
+使用 root 的 Bash 终端。Alpine Linux 先执行：
 
 ```bash
 apk add --no-cache bash curl ca-certificates coreutils
 ```
 
-进入 Bash 后，复制下列命令定义本次终端会话的在线管理入口：
+Alpine 若当前是 `ash`，先输入 `bash`。
+
+#### 主控
+
+**GitHub 原链**
+
+安装
 
 ```bash
-pikalot() (
-    set -euo pipefail
-    url='https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh'
-    prefix=''
-    if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then
-        if grep -Fxq 'loc=CN' <<< "$trace"; then prefix='https://gh-proxy.org/'; fi
-    else
-        printf '%s\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2
-    fi
-    code=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "${prefix}${url}")
-    [[ "$code" == *$'\n# Linux 管理脚本入口。\n'* ]]
-    printf '%s\n' "$code" | bash -n
-    source <(printf '%s\n' "$code")
-    GITHUB_PROXY_PREFIX="$prefix"
-    GITHUB_PROXY_READY=1
-    main "$@"
-)
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install master
 ```
 
-选择所需命令：
+更新
 
-| 操作 | 主控 | 节点端 |
-| --- | --- | --- |
-| 安装（交互询问） | `pikalot --interactive-install master` | `pikalot --interactive-install agent` |
-| 更新 | `pikalot upgrade master` | `pikalot upgrade agent` |
-| 卸载（保留配置与数据） | `pikalot uninstall master --yes` | `pikalot uninstall agent --yes` |
-| 完全卸载 | `pikalot uninstall master --yes --purge` | `pikalot uninstall agent --yes --purge` |
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master
+```
 
-节点端也可以直接使用主控后台生成的无头安装命令。更新默认沿用已安装渠道，添加 `--channel dev` 切换至开发版，`--channel stable` 切换至正式版。
+卸载
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall master --yes
+```
+
+**GitHub 镜像**
+
+安装
+
+```bash
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install master
+```
+
+更新
+
+```bash
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master
+```
+
+卸载
+
+```bash
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall master --yes
+```
+
+#### 节点端
+
+**GitHub 原链**
+
+安装
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install agent
+```
+
+更新
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent
+```
+
+卸载
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall agent --yes
+```
+
+**GitHub 镜像**
+
+安装
+
+```bash
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install agent
+```
+
+更新
+
+```bash
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent
+```
+
+卸载
+
+```bash
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall agent --yes
+```
 
 ### Windows（节点端）
 
-在管理员 PowerShell 中执行，定义本次终端会话的在线管理入口：
+在管理员 PowerShell 中执行。
+
+**GitHub 原链**
+
+安装
 
 ```powershell
-function Invoke-Pikalot {
-    $cliArgs = @($args)
-    $ErrorActionPreference = 'Stop'
-    $url = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $prefix = ''
-    try {
-        $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content
-        if ($trace -cmatch '(?m)^loc=CN\r?$') { $prefix = 'https://gh-proxy.org/' }
-    } catch { Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }
-    $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Headers @{ 'Cache-Control' = 'no-cache' } -Uri ($prefix + $url)
-    $code = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
-    if (-not $code.StartsWith('# Pikalot Windows 节点端管理脚本。')) { throw '管理脚本内容无效' }
-    . ([ScriptBlock]::Create($code))
-    $script:GitHubProxyPrefix = $prefix
-    $script:GitHubProxyReady = $true
-    $rc = Invoke-PikalotMain -CliArgs $cliArgs
-    if ($rc -ne 0) { throw "管理操作失败（退出码 $rc）" }
-}
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('--interactive-install','agent') }
 ```
 
-| 操作 | 命令 |
-| --- | --- |
-| 安装（交互询问） | `Invoke-Pikalot '--interactive-install' 'agent'` |
-| 更新 | `Invoke-Pikalot 'upgrade' 'agent'` |
-| 卸载（保留配置与日志） | `Invoke-Pikalot 'uninstall' 'agent' '--yes'` |
-| 完全卸载 | `Invoke-Pikalot 'uninstall' 'agent' '--yes' '--purge'` |
+更新
 
-安装完成后重新打开管理员 CMD 或 PowerShell，输入 `pika`。从程序菜单发起 Windows 更新或卸载时，独立窗口会在菜单进程退出后执行操作。
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent') }
+```
+
+卸载
+
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('uninstall','agent','--yes') }
+```
+
+**GitHub 镜像**
+
+安装
+
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('--interactive-install','agent') }
+```
+
+更新
+
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent') }
+```
+
+卸载
+
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('uninstall','agent','--yes') }
+```
+
+### 说明
+
+- 每条命令独立执行，无需预先定义函数。原链和镜像用于获取管理脚本，安装包仍由脚本按公网出口地区选择下载方式。
+- 卸载默认保留配置和数据（Windows 保留配置和日志）；如需完全卸载，在 Linux 命令末尾添加 `--purge`，或在 Windows 的参数数组末尾添加 `,'--purge'`。
+- 更新默认沿用已安装渠道；Linux 可追加 `--channel dev` 或 `--channel stable`，Windows 可在参数数组末尾追加 `,'--channel','dev'` 或 `,'--channel','stable'`。
+- 节点端也可以直接使用主控后台生成的无头安装命令。
+- Windows 安装后重新打开管理员 CMD 或 PowerShell，即可输入 `pika`。旧版可直接通过上述更新命令迁移。
 
 更多参数与升级回滚规则见 [管理脚本](docs/scripts.md)。
 
