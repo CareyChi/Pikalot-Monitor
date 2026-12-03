@@ -184,7 +184,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 | `serve --config <文件>` | 执行待执行迁移后启动服务 |
 | `init --config <文件> [--port …] --agent-address … [--agent-tls] [--site-name …] [--admin-user …] [--admin-password-file …]` | 首次安装：建库、写入连接设置、创建首个管理员。未提供密码时随机生成并打印一次；已初始化时失败 |
 | `migrate --config <文件>` | 执行全部待执行迁移后退出，不启动服务；成功退出 0 |
-| `migrate --check --config <文件>` | 只读检查。把有待执行迁移的数据库文件路径逐行输出，没有则无输出；成功退出 0 |
+| `migrate --check --config <文件>` | 只读检查。逐行输出有待迁移的主库、显式配置的历史库和已有的默认历史库；尚未创建的默认历史库不列入备份清单，由迁移或启动时初始化。没有则无输出；成功退出 0 |
 | `set-connection --config <文件> [--port …] [--agent-address …] [--agent-tls \| --no-agent-tls]` | 供 `config master` 在本机直接修改面板端口、节点对接地址与 TLS，不经节点检测。选项含义与 `init` 相同，至少给出一项，未给出的项保持不变 |
 | `--version` | 输出主控版本、内嵌网页版本、协议版本、配套节点端版本 |
 

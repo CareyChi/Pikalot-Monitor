@@ -156,6 +156,56 @@ fn p5_cli_upgrade_from_v3_preserves_old_schema_and_reports_only_main() {
     );
 }
 #[test]
+fn implicit_history_creation_is_compatible_with_legacy_upgrade_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join(MAIN_DB_FILENAME);
+    let history = dir.path().join("history.db");
+    let config_path = config(dir.path(), None);
+    success(&invoke(&config_path, "migrate", &[]));
+    fs::remove_file(&history).unwrap();
+    {
+        let connection = open_writable(&main).unwrap();
+        connection
+            .execute("DELETE FROM schema_migrations_core WHERE version = 7", [])
+            .unwrap();
+    }
+
+    let check = invoke(&config_path, "migrate", &["--check"]);
+    success(&check);
+    assert_eq!(
+        String::from_utf8(check.stdout).unwrap().trim(),
+        main.display().to_string()
+    );
+    assert!(!history.exists());
+
+    success(&invoke(&config_path, "migrate", &[]));
+    assert!(history.is_file());
+    let check = invoke(&config_path, "migrate", &["--check"]);
+    success(&check);
+    assert!(check.stdout.is_empty());
+}
+
+#[test]
+fn existing_implicit_history_with_pending_migration_is_reported_for_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("history.db");
+    let config_path = config(dir.path(), None);
+    success(&invoke(&config_path, "migrate", &[]));
+    {
+        let connection = open_writable(&history).unwrap();
+        connection
+            .execute_batch("DROP TABLE node_metrics; DROP TABLE schema_migrations_history;")
+            .unwrap();
+    }
+    let check = invoke(&config_path, "migrate", &["--check"]);
+    success(&check);
+    assert_eq!(
+        String::from_utf8(check.stdout).unwrap().trim(),
+        history.display().to_string()
+    );
+}
+
+#[test]
 fn p5_cli_init_migrates_history_and_serve_rejects_invalid_history_before_listening() {
     let dir = tempfile::tempdir().unwrap();
     let history = dir.path().join("history.db");

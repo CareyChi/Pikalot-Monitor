@@ -202,7 +202,11 @@ fn run(args: &[String]) -> Result<(), String> {
                         println!("{}", database.display());
                     }
                     if let Some(path) = &history_path {
-                        if history::check(path)? {
+                        // 新建默认历史库无需备份，旧版升级脚本也不认识该隐式路径。
+                        // 已存在的默认库和显式配置的历史库仍纳入迁移检查。
+                        if (!config.history_db_path.is_empty() || path.try_exists()?)
+                            && history::check(path)?
+                        {
                             println!("{}", path.display());
                         }
                     }
