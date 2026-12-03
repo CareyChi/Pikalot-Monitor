@@ -19,6 +19,7 @@ fn frame(bytes: &[u8], outgoing: bool) -> Frame {
         header,
         len: bytes.len(),
         outgoing,
+        timestamp: Duration::ZERO,
     }
 }
 
@@ -119,7 +120,23 @@ async fn outcome_requires_capture_and_reply_and_reports_error_causes() {
     let syn_ack = || reply(&probe, SYN_ACK, 0);
     let run = |frames: Vec<Frame>| probe.response(Instant::now(), Frames(frames.into_iter()));
 
-    assert_eq!(run(vec![syn_ack(), sent()]).await.unwrap(), Duration::ZERO);
+    let mut outbound = sent();
+    outbound.timestamp = Duration::from_secs(10);
+    let mut inbound = syn_ack();
+    inbound.timestamp = outbound.timestamp + Duration::from_millis(39);
+    assert_eq!(
+        run(vec![inbound, outbound]).await.unwrap(),
+        Duration::from_millis(39)
+    );
+    let mut late = syn_ack();
+    late.timestamp = TIMEOUT + Duration::from_millis(1);
+    assert_eq!(
+        run(vec![sent(), late]).await.unwrap_err().to_string(),
+        TIMEOUT_ERROR
+    );
+    let mut outbound = sent();
+    outbound.timestamp = Duration::from_secs(10);
+    assert!(run(vec![outbound, syn_ack()]).await.is_err());
     for incomplete in [vec![sent()], vec![syn_ack()]] {
         let start = Instant::now();
         assert_eq!(

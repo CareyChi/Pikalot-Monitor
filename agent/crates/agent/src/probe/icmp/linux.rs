@@ -1,4 +1,10 @@
-use std::{io, mem::MaybeUninit, net::SocketAddr, slice, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use crate::probe::linux_timestamp;
 
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tokio::{
@@ -25,6 +31,7 @@ pub(super) async fn run(
     };
     let socket = Socket::new(Domain::for_address(address), Type::RAW, Some(protocol))
         .map_err(|error| permission_error(error, "需要 CAP_NET_RAW"))?;
+    linux_timestamp::enable(&socket)?;
     socket.set_nonblocking(true)?;
     // SAFETY: Socket 独占文件描述符，交由 AsyncFd 持有至释放。
     let socket = unsafe { AsyncFd::register(socket) }.map_err(io::Error::from)?;
@@ -56,7 +63,9 @@ async fn exchange(
         let packet = request(address.is_ipv4(), token, sequence);
         match socket
             .async_io(Interest::WRITABLE, |socket| {
-                let started = Instant::now();
+                let started = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(io::Error::other)?;
                 socket.send_to(&packet, &destination)?;
                 Ok(started)
             })
@@ -69,20 +78,26 @@ async fn exchange(
 
     let mut remaining = sent.iter().flatten().count();
     // 接收完整回显和最长 IPv4 头，多留一字节以识别超长报文。
-    let mut buffer = [MaybeUninit::uninit(); 60 + PACKET_LEN + 1];
+    let mut buffer = [0; 60 + PACKET_LEN + 1];
     while remaining > 0 && Instant::now() < deadline {
-        let (len, source) = socket
-            .async_io(Interest::READABLE, |socket| socket.recv_from(&mut buffer))
+        let (len, source, timestamp) = socket
+            .async_io(Interest::READABLE, |socket| {
+                linux_timestamp::receive(socket, &mut buffer, 0)
+            })
             .await?;
         let received = Instant::now();
-        // SAFETY: recv_from 已初始化前 len 个字节。
-        let packet = unsafe { slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), len) };
+        let packet = &buffer[..len];
         if let Some(sequence) = source
             .as_socket()
             .and_then(|source| matching_reply(address, source, token, packet))
         {
             if let Some(started) = sent[sequence].take() {
-                replies.record(sequence, received - started, received, deadline);
+                replies.record(
+                    sequence,
+                    linux_timestamp::rtt(started, timestamp)?,
+                    received,
+                    deadline,
+                );
                 remaining -= 1;
             }
         }

@@ -38,8 +38,8 @@ let controller: NetworkChartController | null = null
 
 const tooltipLabels = computed(() =>
   locale.value === 'en'
-    ? { avgDelay: 'Avg Delay', estimatedLoss: 'Est. Packet Loss' }
-    : { avgDelay: '平均延迟', estimatedLoss: '估算丢包率' },
+    ? { avgDelay: 'Avg Delay', packetLoss: 'Packet Loss' }
+    : { avgDelay: '平均延迟', packetLoss: '丢包率' },
 )
 
 const tooltipData = computed<NetworkTooltipData | null>(() => {

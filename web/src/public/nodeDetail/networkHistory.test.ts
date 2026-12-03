@@ -21,7 +21,6 @@ import {
   applyPeakShaving,
   buildNetworkChartData,
   buildNetworkTooltipData,
-  estimatePacketLoss,
   formatLatencyInt,
   formatLatencyMs,
   formatLossPercent,
@@ -151,22 +150,7 @@ afterEach(() => {
   setLocale('zh-CN')
 })
 
-describe('丢包推算（docs/extensions.md §3.4）与削峰算法（docs/ui.md §3.4）', () => {
-  test('丢包推算覆盖空序列、0/空、>=10000、>=3000、邻域波动与指数平滑', () => {
-    expect(estimatePacketLoss([])).toEqual([])
-
-    // 0 / null -> r = 100；>=10000 -> min(95, 60 + (d-10000)/1000)；>=3000 -> min(50, (d-3000)/200)
-    const loss = estimatePacketLoss([0, 12000, 50000, 5000, 100])
-    expect(loss).toEqual([100, 88.6, 90.52, 66.36, 46.45])
-
-    // 稳定低延迟：cv = 0 -> 全为 0
-    expect(estimatePacketLoss([20, 20, 20, 20, 20])).toEqual([0, 0, 0, 0, 0])
-
-    // 高波动邻域且 d_i > 2.5a 触发波动基础值与尖峰加成
-    const spiky = estimatePacketLoss([10, 10, 10, 10, 10, 10, 10, 10, 10, 200])
-    expect(spiky[9]!).toBeGreaterThan(0)
-  })
-
+describe('削峰算法（docs/ui.md §3.4）', () => {
   test('削峰算法前 10 点保持原值，第 11 点起压平极端尖峰并支持含 0 窗口', () => {
     expect(applyPeakShaving([])).toEqual([])
     expect(applyPeakShaving([10, 20, 30])).toEqual([10, 20, 30])
@@ -217,7 +201,7 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     expect(chart.hasAnyPoints).toBe(false)
   })
 
-  test('最新点为 0 视为有效值，丢包始终按原始延迟推算，单选/多选/全览与严格时间戳浮层正确对齐', () => {
+  test('成功的 0 毫秒为有效值，丢包使用实际数据，单选/多选/全览与严格时间戳浮层正确对齐', () => {
     const history: HistoryData = {
       nodeId: 1,
       services: [
@@ -230,8 +214,7 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
           serviceId: 1,
           t: [1_700_000_000_000, 1_700_000_060_000, 1_700_000_120_000],
           d: [20.5, 0, 45.2],
-          // 即使接口带回探测失败百分比，网络图丢包估算仍始终基于原始 avg_delay 序列
-          loss: [99, 99, 99],
+          loss: [0, 50, 25],
         },
         {
           serviceId: 2,
@@ -251,8 +234,10 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     expect(summaries[0]!.latestMs).toBe(45.2)
     expect(summaries[0]!.minMs).toBe(0)
     expect(summaries[0]!.maxMs).toBe(45.2)
-    expect(summaries[0]!.losses).toEqual(estimatePacketLoss([20.5, 0, 45.2]))
-    expect(summaries[0]!.losses).not.toEqual(history.series[0]!.loss)
+    expect(summaries[0]!.losses).toEqual([0, 50, 25])
+    expect(summaries[0]!.avgLoss).toBe(25)
+    expect(summaries[1]!.losses).toEqual([null, null])
+    expect(summaries[1]!.avgLoss).toBeNull()
     expect(formatLatencyMs(summaries[0]!.latestMs)).toBe('45.20ms')
     expect(formatLatencyInt(summaries[0]!.minMs)).toBe('0')
     expect(formatLatencyInt(summaries[0]!.maxMs)).toBe('45')
@@ -279,7 +264,7 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
 
     // 全览浮层：按严格时间戳只展示该时刻有值的可见目标（保留 0，跳过 undefined 与 null）
     const colorsAll = ['--pk-net-series-0', '--pk-net-series-1', '--pk-net-series-2']
-    const labels = { avgDelay: '平均延迟', estimatedLoss: '估算丢包率' }
+    const labels = { avgDelay: '平均延迟', packetLoss: '丢包率' }
     const tipT0 = buildNetworkTooltipData(allChart, colorsAll, 0, labels)
     expect(tipT0?.entries).toEqual([{ label: 'Alpha', valueText: '20.50ms', colorVar: '--pk-net-series-0' }])
     const tipT2 = buildNetworkTooltipData(allChart, colorsAll, 2, labels)
@@ -305,7 +290,7 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
       { label: 'Alpha', valueText: '0.00ms', colorVar: '--pk-net-series-0' },
     ])
 
-    // 单选：data 为 [xSec, lossSeries, latencySeries]（丢包面积在延迟线下层），且削峰不改变丢包估算
+    // 单选：data 为 [xSec, lossSeries, latencySeries]（丢包面积在延迟线下层），且削峰不改变实际丢包
     const singleRaw = buildNetworkChartData(summaries, new Set([1]), false)
     const singleShaved = buildNetworkChartData(summaries, new Set([1]), true)
     expect(singleRaw.showLossOverlay).toBe(true)
@@ -315,19 +300,36 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     expect(singleShaved.data[1]).toEqual(singleRaw.data[1])
     expect(singleShaved.data[2]).toEqual([20.5, 0, 45.2])
 
-    // 单选浮层：严格相同时间戳显示平均延迟（含 0）和估算丢包率
+    // 单选浮层：严格相同时间戳显示平均延迟（含 0）和丢包率
     const singleTipZero = buildNetworkTooltipData(singleRaw, ['--pk-net-series-0'], 1, labels)
     expect(singleTipZero?.entries).toEqual([
       { label: '平均延迟', valueText: '0.00ms', colorVar: '--pk-net-series-0' },
-      { label: '估算丢包率', valueText: formatLossPercent(summaries[0]!.losses[1]!), colorVar: '--pk-net-loss-color' },
+      { label: '丢包率', valueText: formatLossPercent(summaries[0]!.losses[1]!), colorVar: '--pk-net-loss-color' },
     ])
 
-    // 单选缺测点：延迟为 null 时跳过平均延迟，仍展示估算丢包率
+    // 缺少实际丢包和延迟的点不展示虚构的数据
     const singleMissing = buildNetworkChartData(summaries, new Set([3]), false)
     const missingTip = buildNetworkTooltipData(singleMissing, ['--pk-net-series-2'], 0, labels)
-    expect(missingTip?.entries).toEqual([
-      { label: '估算丢包率', valueText: '100.00%', colorVar: '--pk-net-loss-color' },
-    ])
+    expect(missingTip).toBeNull()
+  })
+
+  test('全失败点缺少 RTT，乱序时间戳不打乱实际丢包', () => {
+    const history: HistoryData = {
+      nodeId: 1,
+      services: [{ id: 1, name: 'Target' }],
+      series: [{ serviceId: 1, t: [3000, 1000, 2000], d: [0, 30, 0], loss: [100, 50, 0] }],
+    }
+    const summary = summarizeNetworkServices(history)[0]!
+    expect(summary.timesMs).toEqual([1000, 2000, 3000])
+    expect(summary.delays).toEqual([30, 0, null])
+    expect(summary.losses).toEqual([50, 0, 100])
+    expect(summary.latestMs).toBeNull()
+    expect(summary.minMs).toBe(0)
+    expect(summary.maxMs).toBe(30)
+    expect(summary.avgLoss).toBe(50)
+    const chart = buildNetworkChartData([summary], new Set([1]), false)
+    expect(chart.data[1]).toEqual([50, 0, 100])
+    expect(chart.data[2]).toEqual([30, 0, null])
   })
 
   test('全零序列的最小值和最大值均为 0', () => {
@@ -344,14 +346,15 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     expect(formatLatencyInt(summary.maxMs)).toBe('0')
   })
 
-  test('开启削峰后，丢包估算仍基于原始延迟且有效 0 值保留、缺测维持 null', () => {
+  test('开启削峰后，实际丢包保持不变且有效 0 值保留、缺测维持 null', () => {
     const base = 1_700_000_000_000
     const delays = [20, 0, 21, 19, 20, 22, 20, 21, 19, 20, 2000, Number.NaN, 21]
     const times = delays.map((_, i) => base + i * 60_000)
+    const loss = delays.map((_, i) => i === 11 ? null : i === 10 ? 50 : 0)
     const history: HistoryData = {
       nodeId: 1,
       services: [{ id: 1, name: 'Target' }],
-      series: [{ serviceId: 1, t: times, d: delays }],
+      series: [{ serviceId: 1, t: times, d: delays, loss }],
     }
     const summaries = summarizeNetworkServices(history)
 
@@ -367,9 +370,9 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
     const rawY = rawChart.data[2]!
     const shavedY = shavedChart.data[2]!
 
-    // 丢包始终基于原始延迟序列，不因开启削峰而改变
+    // 实际丢包不因开启削峰而改变
     expect(shavedLoss).toEqual(rawLoss)
-    expect(rawLoss).toEqual(estimatePacketLoss(summaries[0]!.delays))
+    expect(rawLoss).toEqual(loss)
 
     // 有值的 0 保留，缺测（NaN）维持 null
     expect(rawY[1]).toBe(0)

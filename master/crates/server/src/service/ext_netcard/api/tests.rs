@@ -268,7 +268,7 @@ async fn service_classification_change_refreshes_automatic_groups() {
         .write(move |tx| {
             tx.execute(
                 "INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss)
-                 VALUES (1, ?1, 1, 50, 100)",
+                 VALUES (1, ?1, 1, 50, 0)",
                 [now_ms],
             )?;
             Ok(())
@@ -534,10 +534,10 @@ async fn public_summary_excludes_hidden_services_and_reference() {
                     (id, owner_id, name, target, hidden_for_guest, created_at, updated_at)
                  VALUES (2, 1, 'hidden group target', 'example.com', 1, 0, 0),
                         (3, 1, 'hidden reference', 'example.com', 1, 0, 0);
-                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
-                 VALUES (1, 1000, 1, 40), (1, 1000, 2, 10000),
-                        (2, 1000, 1, 0), (2, 1000, 2, 40), (2, 1000, 3, 20),
-                        (4, 1000, 1, 0), (4, 1000, 2, 0), (4, 1000, 3, 20);
+                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss)
+                 VALUES (1, 1000, 1, 40, 0), (1, 1000, 2, 10000, 0),
+                        (2, 1000, 1, 0, 100), (2, 1000, 2, 40, 0), (2, 1000, 3, 20, 0),
+                        (4, 1000, 1, 0, 100), (4, 1000, 2, 0, 100), (4, 1000, 3, 20, 0);
                  UPDATE nodes SET hidden_for_guest = 0 WHERE id = 2;",
             )?;
             let mut settings = load_settings(tx)?;

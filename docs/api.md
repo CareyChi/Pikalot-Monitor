@@ -153,7 +153,7 @@
 | 方法与路径 | `GET /data/v1/node/<id>/net-1d.json` |
 | 权限 | 游客；节点须游客可见 |
 | 请求 | 路径 `id` |
-| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，0 表示无回应；可选 `loss` 探测失败百分比数组，与时间数组等长，未知为 `null`）。不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点） |
+| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，全失败以 0 表示且对应 `loss` 为 100%，成功的 0 毫秒为有效值；可选 `loss` 实际探测失败百分比数组，与时间数组等长，未知为 `null`）。不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点） |
 | 错误 | 404：节点不存在或对游客隐藏，两种情况响应完全相同 |
 | 幂等与副作用 | 幂等；按需生成并缓存 60 秒，同一节点的并发请求合并生成。`Cache-Control: public, max-age=60` |
 | 任务来源 | D02、D04、F10 |
@@ -1485,7 +1485,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 1 | `task_id` | uint64 | 否 | — | 原样回带 `ProbeTask.task_id` |
 | 2 | `service_id` | uint64 | 否 | — | 原样回带 `ProbeTask.service_id` |
 | 3 | `success` | bool | 否 | — | 是否成功 |
-| 4 | `latency_ms` | double | 是 | 毫秒 | 延迟；存在条件：`success` 为真，失败时省略（主控按 0 计入平均，[dev-master.md](dev-master.md) §6） |
+| 4 | `latency_ms` | double | 是 | 毫秒 | 延迟；存在条件：`success` 为真，失败时省略（主控不计入延迟平均，单独记录失败，[dev-master.md](dev-master.md) §6） |
 | 5 | `error` | string | 否 | — | 失败原因原文；成功时为空 |
 | 6 | `large_packet_used` | bool | 否 | — | 实际是否以大包执行；Windows 节点收到大包任务时为假 |
 | 7 | `certificate` | `Certificate` | 是 | — | HTTPS 目标取得服务器证书时存在，证书校验失败时同样存在（证书变化通知只在校验通过的探测间比较，见 [dev-agent.md](dev-agent.md) §8）；取不到时缺失合法（§10.5） |

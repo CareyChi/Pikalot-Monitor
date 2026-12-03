@@ -61,27 +61,27 @@ impl Exchange {
     ) -> Result<Duration, AgentError> {
         let deadline = sent + TIMEOUT;
         timeout_at(deadline, async {
-            let mut captured_syn = false;
-            let mut delay = None;
+            let mut captured_syn = None;
+            let mut syn_ack = None;
             loop {
                 let frame = receive.frame().await?;
-                let received = Instant::now();
-                if received >= deadline {
-                    return Err(TIMEOUT_ERROR.into());
-                }
                 match self.classify(&frame) {
-                    Some(Event::Sent) => captured_syn = true,
+                    Some(Event::Sent) => {
+                        captured_syn.get_or_insert(frame.timestamp);
+                    }
                     Some(Event::SynAck) => {
-                        delay.get_or_insert(received - sent);
+                        syn_ack.get_or_insert(frame.timestamp);
                     }
                     Some(Event::Reset) => return Err("大包 TCPing 收到 RST".into()),
                     Some(Event::WrongLength) => return Err("大包 TCPing 发出报文长度不符".into()),
                     None => {}
                 }
-                if captured_syn {
-                    if let Some(delay) = delay {
-                        return Ok(delay);
+                if let (Some(sent), Some(received)) = (captured_syn, syn_ack) {
+                    let delay = received.checked_sub(sent).ok_or("内核报文时间戳逆序")?;
+                    if delay >= TIMEOUT {
+                        return Err(TIMEOUT_ERROR.into());
                     }
+                    return Ok(delay);
                 }
             }
         })
@@ -160,6 +160,7 @@ struct Frame {
     header: [u8; 120],
     len: usize,
     outgoing: bool,
+    timestamp: Duration,
 }
 
 trait AsyncReceive {

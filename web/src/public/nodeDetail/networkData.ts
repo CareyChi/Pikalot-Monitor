@@ -12,8 +12,8 @@ export interface NetworkServiceSummary {
   readonly timesMs: ReadonlyArray<number>
   /** 对应时间点的原始延迟（毫秒；0 为有效值，null 表示缺测） */
   readonly delays: ReadonlyArray<number | null>
-  /** 对应时间点的推算丢包率（0–100，保留两位小数，始终基于原始延迟推算） */
-  readonly losses: ReadonlyArray<number>
+  /** 对应时间点的实际探测失败百分比（0–100；未知为 null） */
+  readonly losses: ReadonlyArray<number | null>
   /** 是否有至少一个数据点 */
   readonly hasData: boolean
   /** 最新一个点的延迟（毫秒，0 为有效值）；无数据点或最新点缺测时为 null */
@@ -60,93 +60,7 @@ export interface NetworkTooltipData {
 
 export interface NetworkTooltipLabels {
   readonly avgDelay: string
-  readonly estimatedLoss: string
-}
-
-function clamp(val: number, min: number, max: number): number {
-  if (val < min) return min
-  if (val > max) return max
-  return val
-}
-
-function round2(val: number): number {
-  return Math.round(val * 100) / 100
-}
-
-/**
- * 按 docs/extensions.md §3.4 推算单个目标整段延迟序列的丢包率（0–100，保留两位小数）。
- */
-export function estimatePacketLoss(delays: ReadonlyArray<number | null | undefined>): number[] {
-  const n = delays.length
-  if (n === 0) return []
-
-  const w =Math.min(10, Math.max(3, Math.floor(n / 10)))
-  const halfFloor = Math.floor(w / 2)
-  const halfCeil = Math.ceil(w / 2)
-
-  const out = new Array<number>(n)
-  let prevSmoothed = 0
-
-  for (let i = 0; i < n; i += 1) {
-    const d = delays[i]
-    let raw: number
-
-    if (d === null || d === undefined || !Number.isFinite(d) || d <= 0) {
-      raw = 100
-    } else if (d >= 10000) {
-      raw = Math.min(95, 60 + (d - 10000) / 1000)
-    } else if (d >= 3000) {
-      raw = Math.min(50, (d - 3000) / 200)
-    } else {
-      const start = Math.max(0, i - halfFloor)
-      const end = Math.min(n, i + halfCeil)
-      let cnt = 0
-      let sum = 0
-      for (let j = start; j < end; j += 1) {
-        const v = delays[j]
-        if (v !== null && v !== undefined && Number.isFinite(v) && v > 0) {
-          cnt += 1
-          sum += v
-        }
-      }
-
-      if (cnt <= 2) {
-        raw = 0
-      } else {
-        const mean = sum / cnt
-        let sqDiffSum = 0
-        for (let j = start; j < end; j += 1) {
-          const v = delays[j]
-          if (v !== null && v !== undefined && Number.isFinite(v) && v > 0) {
-            const diff = v - mean
-            sqDiffSum += diff * diff
-          }
-        }
-        const std = Math.sqrt(sqDiffSum / cnt)
-        const cv = std / mean
-
-        let base = 0
-        if (cv > 0.8) {
-          base = Math.min(25, 15 * cv)
-        } else if (cv > 0.5) {
-          base = Math.min(10, 8 * cv)
-        } else if (cv > 0.3) {
-          base = Math.min(5, 5 * cv)
-        }
-
-        if (d > 2.5 * mean) {
-          base += Math.min(15, 10 * (d / mean - 2.5))
-        }
-        raw = base
-      }
-    }
-
-    const smoothed = i === 0 ? clamp(raw, 0, 100) : clamp(0.3 * raw + 0.7 * prevSmoothed, 0, 100)
-    prevSmoothed = smoothed
-    out[i] = round2(smoothed)
-  }
-
-  return out
+  readonly packetLoss: string
 }
 
 /** 对小型数组原地插入排序并求中位数（避免大序列每步额外分配） */
@@ -244,69 +158,54 @@ export function applyPeakShaving(delays: ReadonlyArray<number | null | undefined
   return out
 }
 
-/** 检查并规范单个序列的时间升序与等长性；0 保留为有效值，非有限或负值规范为 null（缺测） */
+/** 规范同一序列的时间、延迟和实际丢包，并在全失败时将 RTT 视为缺测。 */
 function normalizeSeriesArrays(
   rawT: ReadonlyArray<number>,
   rawD: ReadonlyArray<number | null | undefined>,
-): { timesMs: number[]; delays: Array<number | null> } {
+  rawLoss?: ReadonlyArray<number | null>,
+): { timesMs: number[]; delays: Array<number | null>; losses: Array<number | null> } {
   const len = Math.min(rawT.length, rawD.length)
-  if (len === 0) {
-    return { timesMs: [], delays: [] }
-  }
-
+  const timesMs: number[] = []
+  const delays: Array<number | null> = []
+  const losses: Array<number | null> = []
   let isSorted = true
-  let hasInvalid = false
   for (let i = 0; i < len; i += 1) {
     const t = rawT[i]!
-    const d = rawD[i]
-    if (!Number.isFinite(t) || d === null || d === undefined || !Number.isFinite(d) || d < 0) {
-      hasInvalid = true
-      break
-    }
-    if (i > 0 && t < rawT[i - 1]!) {
+    if (!Number.isFinite(t)) continue
+    if (timesMs.length > 0 && t < timesMs[timesMs.length - 1]!) {
       isSorted = false
     }
-  }
-
-  if (isSorted && !hasInvalid) {
-    if (rawT.length === len && rawD.length === len) {
-      return { timesMs: rawT as number[], delays: rawD as number[] }
-    }
-    return { timesMs: rawT.slice(0, len), delays: rawD.slice(0, len) as number[] }
-  }
-
-  const pairs: Array<{ t: number; d: number | null }> = []
-  for (let i = 0; i < len; i += 1) {
-    const t = rawT[i]!
     const d = rawD[i]
-    if (Number.isFinite(t)) {
-      pairs.push({
-        t,
-        d: d !== null && d !== undefined && Number.isFinite(d) && d >= 0 ? d : null,
-      })
-    }
+    const loss = rawLoss?.[i]
+    const measured = typeof loss === 'number' && Number.isFinite(loss) && loss >= 0 && loss <= 100
+      ? loss
+      : null
+    timesMs.push(t)
+    delays.push(measured !== 100 && typeof d === 'number' && Number.isFinite(d) && d >= 0 ? d : null)
+    losses.push(measured)
   }
-  pairs.sort((a, b) => a.t - b.t)
+  if (isSorted) return { timesMs, delays, losses }
 
-  const timesMs = new Array<number>(pairs.length)
-  const delays = new Array<number | null>(pairs.length)
-  for (let i = 0; i < pairs.length; i += 1) {
-    timesMs[i] = pairs[i]!.t
-    delays[i] = pairs[i]!.d
+  const indices = timesMs.map((_, i) => i).sort((a, b) => timesMs[a]! - timesMs[b]!)
+  return {
+    timesMs: indices.map((i) => timesMs[i]!),
+    delays: indices.map((i) => delays[i]!),
+    losses: indices.map((i) => losses[i]!),
   }
-  return { timesMs, delays }
 }
 
-/** 将 API03 / API21 的 HistoryData 整理为各监测服务的统计摘要与推算丢包序列 */
+/** 将 API03 / API21 的 HistoryData 整理为各监测服务的统计摘要与实际丢包序列 */
 export function summarizeNetworkServices(data: HistoryData): NetworkServiceSummary[] {
-  const seriesByServiceId = new Map<number, { t: number[]; d: Array<number | null | undefined> }>()
+  const seriesByServiceId = new Map<number, HistoryData['series'][number]>()
   for (const item of data.series) {
     seriesByServiceId.set(item.serviceId, item)
   }
 
   return data.services.map((service, index): NetworkServiceSummary => {
     const raw = seriesByServiceId.get(service.id)
-    const { timesMs, delays } = raw ? normalizeSeriesArrays(raw.t, raw.d) : { timesMs: [], delays: [] }
+    const { timesMs, delays, losses } = raw
+      ? normalizeSeriesArrays(raw.t, raw.d, raw.loss)
+      : { timesMs: [], delays: [], losses: [] }
     const n = timesMs.length
 
     if (n === 0) {
@@ -325,11 +224,10 @@ export function summarizeNetworkServices(data: HistoryData): NetworkServiceSumma
       }
     }
 
-    // 丢包估算始终基于原始 avg_delay 序列（docs/extensions.md §3.4）
-    const losses = estimatePacketLoss(delays)
     let minMs = Number.POSITIVE_INFINITY
     let maxMs = Number.NEGATIVE_INFINITY
     let lossSum = 0
+    let lossCount = 0
 
     for (let i = 0; i < n; i += 1) {
       const d = delays[i]
@@ -337,7 +235,11 @@ export function summarizeNetworkServices(data: HistoryData): NetworkServiceSumma
         if (d < minMs) minMs = d
         if (d > maxMs) maxMs = d
       }
-      lossSum += losses[i]!
+      const loss = losses[i]
+      if (loss !== null && loss !== undefined) {
+        lossSum += loss
+        lossCount += 1
+      }
     }
 
     // 最新一个点的 0 是有效值，不能当作缺值（docs/ui.md §3.4）
@@ -357,7 +259,7 @@ export function summarizeNetworkServices(data: HistoryData): NetworkServiceSumma
       latestMs,
       minMs: Number.isFinite(minMs) ? minMs : null,
       maxMs: Number.isFinite(maxMs) ? maxMs : null,
-      avgLoss: lossSum / n,
+      avgLoss: lossCount > 0 ? lossSum / lossCount : null,
     }
   })
 }
@@ -410,7 +312,7 @@ function heapPop(heap: HeapNode[]): HeapNode {
 
 /**
  * 构建 uPlot 所需的 AlignedData（不降采样、不丢点、不插值）：
- * - 单选目标时直接 O(N) 构造，按 [xSec, lossSeries, latencySeries] 顺序排列（丢包面积在延迟线下层），丢包始终基于未削峰原始延迟。
+ * - 单选目标时直接 O(N) 构造，按 [xSec, lossSeries, latencySeries] 顺序排列（丢包面积在延迟线下层），丢包始终使用实际探测结果。
  * - 多选或全览时按时间戳严格对齐，保留有值的 0，缺测维持 null，非本系列采样位填 undefined。
  */
 export function buildNetworkChartData(
@@ -616,7 +518,7 @@ export function buildNetworkTooltipData(
     }
     if (lossVal !== null && lossVal !== undefined && Number.isFinite(lossVal)) {
       entries.push({
-        label: labels.estimatedLoss,
+        label: labels.packetLoss,
         valueText: formatLossPercent(lossVal),
         colorVar: '--pk-net-loss-color',
       })

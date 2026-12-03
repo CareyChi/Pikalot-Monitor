@@ -631,7 +631,7 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
     reply_probe(&mut socket, &current, None, Some(cert.clone())).await;
     reply_probe(&mut socket, &current, Some(999.0), None).await;
     let third = next_probe(&mut socket).await;
-    assert_eq!(stored_probes(&server).await, vec![(last_ts, 10.0)]);
+    assert_eq!(stored_probes(&server).await, vec![(last_ts, 20.0)]);
     assert_eq!(
         monitoring::list(&server.db, None).await.unwrap()[0]
             .certificate
@@ -647,7 +647,7 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
     let fifth = next_probe(&mut socket).await;
     assert_eq!(
         stored_probes(&server).await,
-        vec![(last_ts, 10.0), (zero_ts, 0.0)]
+        vec![(last_ts, 20.0), (zero_ts, 0.0)]
     );
     reply_probe(&mut socket, &fifth, Some(0.0), None).await;
     let sixth = next_probe(&mut socket).await;
@@ -656,7 +656,7 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
     let seventh = next_probe(&mut socket).await;
     assert_eq!(
         stored_probes(&server).await,
-        vec![(last_ts, 10.0), (zero_ts, 0.0), (mixed_ts, 0.0)]
+        vec![(last_ts, 20.0), (zero_ts, 0.0), (mixed_ts, 0.0)]
     );
     monitoring::delete(&server.db, &events, None, vec![id])
         .await

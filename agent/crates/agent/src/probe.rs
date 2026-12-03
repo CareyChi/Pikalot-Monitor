@@ -28,6 +28,9 @@ use crate::{AgentError, SendError, Session};
 mod icmp;
 #[cfg(any(target_os = "linux", test))]
 mod large_tcp;
+#[cfg(target_os = "linux")]
+mod linux_timestamp;
+mod tcp_info;
 
 const CONCURRENCY: usize = 64;
 const TCP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -107,9 +110,8 @@ async fn tcp(task: &ProbeTask, _result: &mut ProbeResult) -> Result<Duration, Ag
                 return large_tcp::run(addr, size, &mut _result.large_packet_used).await;
             }
         }
-        let start = Instant::now();
-        TcpStream::connect(addr).await?;
-        Ok(start.elapsed())
+        let stream = TcpStream::connect(addr).await?;
+        tcp_info::rtt(&stream)
     })
     .await?
 }

@@ -103,8 +103,11 @@ impl ProbeHistory {
     ) -> (Option<f64>, Option<f64>) {
         self.count += 1;
         self.failures += u64::from(!success);
-        let latency = latency_ms.unwrap_or(0.0);
-        self.average += (latency - self.average) / self.count as f64;
+        if success {
+            let latency = latency_ms.expect("成功探测已校验延迟");
+            let successes = self.count - self.failures;
+            self.average += (latency - self.average) / successes as f64;
+        }
         if self.count == average_count {
             let packet_loss = 100.0 * self.failures as f64 / self.count as f64;
             let average = std::mem::take(&mut self.average);
@@ -490,7 +493,7 @@ impl Scheduler {
             at: received_at,
             success: result.success,
             error: (!result.error.is_empty()).then_some(result.error),
-            latency_ms,
+            latency_ms: latency_ms.filter(|_| packet_loss != Some(100.0)),
             certificate: observed_certificate,
         };
         let write = ProbeWrite {
@@ -556,16 +559,19 @@ mod tests {
     }
 
     #[test]
-    fn average_includes_failed_zero_and_reported_failure_latency() {
+    fn averages_successes_and_counts_failures_independently() {
         let mut samples = history();
         assert_eq!(samples.record(true, Some(12.0), 2), (None, None));
-        assert_eq!(samples.record(false, None, 2), (Some(50.0), Some(6.0)));
+        assert_eq!(samples.record(false, None, 2), (Some(50.0), Some(12.0)));
 
-        assert_eq!(samples.record(false, Some(20.0), 2), (None, None));
+        assert_eq!(samples.record(false, None, 3), (None, None));
+        assert_eq!(samples.record(true, Some(10.0), 3), (None, None));
         assert_eq!(
-            samples.record(true, Some(10.0), 2),
-            (Some(50.0), Some(15.0))
+            samples.record(true, Some(30.0), 3),
+            (Some(100.0 / 3.0), Some(20.0))
         );
+        assert_eq!(samples.record(false, None, 2), (None, None));
+        assert_eq!(samples.record(false, None, 2), (Some(100.0), Some(0.0)));
     }
 
     #[test]

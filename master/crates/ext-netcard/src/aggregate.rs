@@ -197,31 +197,26 @@ pub fn aggregate<R: MonitoringReader>(
             .is_some_and(|points| {
                 points
                     .iter()
-                    .any(|p| (start..=end).contains(&p.ts) && p.latency_ms.is_some_and(|d| d > 0.0))
+                    .any(|p| (start..=end).contains(&p.ts) && rtt_weight(p) > 0.0)
             });
         let mut metrics = HashMap::new();
-        for (id, mut points) in series {
+        for (id, points) in series {
             if !selected.contains(&id) {
                 continue;
             }
-            points.sort_by_key(|point| point.ts);
-            let delays: Vec<_> = points.iter().map(|p| p.latency_ms.unwrap_or(0.0)).collect();
             let mut stats = TargetSummary::default();
-            let mut positive = Vec::new();
-            for (point, delay) in points.iter().zip(delays) {
-                if (start..=end).contains(&point.ts) {
-                    let loss = point
-                        .packet_loss
-                        .unwrap_or(if delay > 0.0 { 0.0 } else { 100.0 });
+            for point in points.iter().filter(|p| (start..=end).contains(&p.ts)) {
+                if let Some(loss) = point.packet_loss {
                     stats.loss_sum += loss;
                     stats.loss_count += 1;
-                    stats.has_non_total_loss |= loss != 100.0;
-                    if delay > 0.0 {
-                        positive.push(delay);
-                    }
+                }
+                stats.has_non_total_loss |= point.packet_loss != Some(100.0);
+                let weight = rtt_weight(point);
+                if weight > 0.0 {
+                    stats.delay_sum += point.latency_ms.unwrap() * weight;
+                    stats.delay_weight += weight;
                 }
             }
-            (stats.delay_sum, stats.delay_count) = filtered_delays(&mut positive);
             metrics.insert(id, stats);
         }
         let blocked = reference_reachable
@@ -236,25 +231,25 @@ pub fn aggregate<R: MonitoringReader>(
             let mut sums = TargetSummary::default();
             let mut seen = HashSet::new();
             for id in ids {
-                if let Some(stats) = metrics
-                    .get(&id)
-                    .filter(|s| s.loss_count > 0 && seen.insert(id))
-                {
-                    if stats.delay_count > 0 {
-                        sums.delay_sum += stats.delay_sum / stats.delay_count as f64;
-                        sums.delay_count += 1;
+                if let Some(stats) = metrics.get(&id).filter(|_| seen.insert(id)) {
+                    if stats.delay_weight > 0.0 {
+                        sums.delay_sum += stats.delay_sum / stats.delay_weight;
+                        sums.delay_weight += 1.0;
                     }
-                    sums.loss_sum += stats.loss_sum / stats.loss_count as f64;
-                    sums.loss_count += 1;
+                    if stats.loss_count > 0 {
+                        sums.loss_sum += stats.loss_sum / stats.loss_count as f64;
+                        sums.loss_count += 1;
+                    }
                 }
             }
-            if sums.loss_count > 0 {
+            if sums.loss_count > 0 || sums.delay_weight > 0.0 {
                 groups.insert(
                     group.key.clone(),
                     GroupSummary {
-                        latency_ms: (sums.delay_count > 0)
-                            .then(|| round(sums.delay_sum / sums.delay_count as f64, 100.0)),
-                        loss: Some(round(sums.loss_sum / sums.loss_count as f64, 10.0)),
+                        latency_ms: (sums.delay_weight > 0.0)
+                            .then(|| round(sums.delay_sum / sums.delay_weight, 100.0)),
+                        loss: (sums.loss_count > 0)
+                            .then(|| round(sums.loss_sum / sums.loss_count as f64, 10.0)),
                     },
                 );
             }
@@ -269,7 +264,7 @@ pub fn aggregate<R: MonitoringReader>(
 #[derive(Default)]
 struct TargetSummary {
     delay_sum: f64,
-    delay_count: usize,
+    delay_weight: f64,
     loss_sum: f64,
     loss_count: usize,
     has_non_total_loss: bool,
@@ -279,71 +274,12 @@ fn round(value: f64, scale: f64) -> f64 {
     (value * scale).round() / scale
 }
 
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_unstable_by(f64::total_cmp);
-    (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.0
-}
-
-fn filtered_delays(values: &mut Vec<f64>) -> (f64, usize) {
-    if values.len() >= 5 {
-        let center = median(values);
-        let mut deviations: Vec<_> = values.iter().map(|v| (v - center).abs()).collect();
-        let limit = center
-            + 40.0_f64
-                .max(0.5 * center)
-                .max(6.0 * median(&mut deviations));
-        values.retain(|&v| v <= limit);
+fn rtt_weight(point: &MonitoringSample) -> f64 {
+    match (point.latency_ms, point.packet_loss) {
+        (Some(_), Some(loss)) => 1.0 - loss / 100.0,
+        (Some(delay), None) if delay > 0.0 => 1.0,
+        _ => 0.0,
     }
-    (values.iter().sum(), values.len())
-}
-
-/// 从升序延迟序列推算丢包百分比，空延迟以 0 表示。
-pub fn infer_loss(delays: &[f64]) -> Vec<f64> {
-    let width = (delays.len() / 10).clamp(3, 10);
-    let mut previous = 0.0;
-    delays
-        .iter()
-        .enumerate()
-        .map(|(i, &delay)| {
-            let raw = if delay == 0.0 {
-                100.0
-            } else if delay >= 10_000.0 {
-                (60.0 + (delay - 10_000.0) / 1_000.0).min(95.0)
-            } else if delay >= 3_000.0 {
-                ((delay - 3_000.0) / 200.0).min(50.0)
-            } else {
-                let neighbors =
-                    &delays[i.saturating_sub(width / 2)..delays.len().min(i + width.div_ceil(2))];
-                let positive = || neighbors.iter().copied().filter(|&d| d > 0.0);
-                let count = positive().count();
-                if count <= 2 {
-                    0.0
-                } else {
-                    let mean = positive().sum::<f64>() / count as f64;
-                    let cv = (positive().map(|d| (d - mean).powi(2)).sum::<f64>() / count as f64)
-                        .sqrt()
-                        / mean;
-                    let base = if cv > 0.8 {
-                        (15.0 * cv).min(25.0)
-                    } else if cv > 0.5 {
-                        (8.0 * cv).min(10.0)
-                    } else if cv > 0.3 {
-                        (5.0 * cv).min(5.0)
-                    } else {
-                        0.0
-                    };
-                    base + (10.0 * (delay / mean - 2.5)).clamp(0.0, 15.0)
-                }
-            };
-            previous = if i == 0 {
-                raw
-            } else {
-                0.3 * raw + 0.7 * previous
-            }
-            .clamp(0.0, 100.0);
-            round(previous, 100.0)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -353,23 +289,6 @@ mod tests {
 
     const START: i64 = 21_600_000;
     const HOUR: i64 = 3_600_000;
-
-    #[test]
-    fn estimates_and_smooths_fixed_sequences() {
-        assert!(infer_loss(&[]).is_empty());
-        assert_eq!(
-            infer_loss(&[0.0, 100.0, 3_000.0, 5_000.0, 10_000.0, 50_000.0]),
-            [100.0, 70.0, 49.0, 37.3, 44.11, 59.38]
-        );
-        assert_eq!(infer_loss(&[100.0, 100.0, 200.0]), [0.0, 0.53, 0.37]);
-        assert_eq!(infer_loss(&[100.0, 100.0, 300.0]), [0.0, 1.36, 0.95]);
-        assert_eq!(infer_loss(&[100.0, 100.0, 1_000.0]), [0.0, 4.77, 3.34]);
-        let mut wide = vec![100.0; 100];
-        wide[53] = 2_900.0;
-        let loss = infer_loss(&wide);
-        assert_eq!(loss[52], 19.0);
-        assert_eq!(loss[53], 25.3);
-    }
 
     #[test]
     fn normalizes_legacy_carrier_groups_and_preserves_unique_service_mappings() {
@@ -422,8 +341,7 @@ mod tests {
     }
 
     struct Fixture {
-        rows: Vec<(i64, i64, i64, Option<f64>)>,
-        stored_packet_loss: Option<f64>,
+        rows: Vec<(i64, i64, i64, Option<f64>, Option<f64>)>,
         automatic: BTreeMap<String, Vec<i64>>,
         fail: bool,
     }
@@ -463,13 +381,13 @@ mod tests {
             Ok(self
                 .rows
                 .iter()
-                .filter_map(|&(node, service_id, ts, latency_ms)| {
+                .filter_map(|&(node, service_id, ts, latency_ms, packet_loss)| {
                     (node == node_id && (from_ms..to_ms).contains(&ts)).then_some(
                         MonitoringSample {
                             ts,
                             service_id,
                             latency_ms,
-                            packet_loss: self.stored_packet_loss,
+                            packet_loss,
                         },
                     )
                 })
@@ -496,29 +414,28 @@ mod tests {
         let end = START + 12 * HOUR;
         let fixture = Fixture {
             rows: vec![
-                (1, 1, START - 1, Some(0.0)),
-                (1, 1, START, Some(10.0)),
-                (1, 1, START + 1, Some(10.0)),
-                (1, 1, START + 2, Some(10.0)),
-                (1, 1, START + 3, Some(10.0)),
-                (1, 1, end, Some(200.0)),
-                (1, 1, end + 1, Some(1000.0)),
-                (1, 2, START, None),
-                (2, 1, START, None),
-                (2, 2, START, Some(0.0)),
-                (2, 3, end, Some(1.0)),
-                (3, 1, START, Some(0.0)),
-                (3, 3, end, Some(1.0)),
-                (4, 1, START - 1, Some(10.0)),
-                (4, 1, START, Some(0.0)),
+                (1, 1, START - 1, Some(0.0), Some(100.0)),
+                (1, 1, START, Some(10.0), Some(0.0)),
+                (1, 1, START + 1, Some(10.0), Some(0.0)),
+                (1, 1, START + 2, Some(10.0), Some(0.0)),
+                (1, 1, START + 3, Some(10.0), Some(0.0)),
+                (1, 1, end, Some(200.0), Some(0.0)),
+                (1, 1, end + 1, Some(1000.0), Some(0.0)),
+                (1, 2, START, None, Some(100.0)),
+                (2, 1, START, None, Some(100.0)),
+                (2, 2, START, Some(0.0), Some(100.0)),
+                (2, 3, end, Some(1.0), Some(0.0)),
+                (3, 1, START, Some(0.0), Some(100.0)),
+                (3, 3, end, Some(1.0), Some(0.0)),
+                (4, 1, START - 1, Some(10.0), Some(0.0)),
+                (4, 1, START, Some(0.0), Some(100.0)),
             ],
-            stored_packet_loss: None,
             automatic: BTreeMap::from([("ct".into(), vec![1, 2])]),
             fail: false,
         };
         let summary = aggregate(&fixture, &settings(), end + HOUR).unwrap();
         assert_eq!(summary.window_start, START);
-        assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(10.0));
+        assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(48.0));
         assert_eq!(summary.nodes[&1].groups["ct"].loss, Some(50.0));
         assert!(summary.nodes[&2].blocked);
         assert_eq!(summary.nodes[&2].groups["ct"].loss, Some(100.0));
@@ -537,8 +454,10 @@ mod tests {
     #[test]
     fn uses_measured_packet_loss_instead_of_latency_heuristics() {
         let fixture = Fixture {
-            rows: vec![(1, 1, START, Some(20.0)), (1, 2, START, Some(40.0))],
-            stored_packet_loss: Some(25.0),
+            rows: vec![
+                (1, 1, START, Some(20.0), Some(25.0)),
+                (1, 2, START, Some(40.0), Some(25.0)),
+            ],
             automatic: BTreeMap::new(),
             fail: false,
         };
@@ -547,10 +466,31 @@ mod tests {
     }
 
     #[test]
+    fn retains_high_latency_weights_successes_and_does_not_guess_legacy_loss() {
+        let fixture = Fixture {
+            rows: vec![
+                (1, 1, START, Some(30.0), Some(0.0)),
+                (1, 1, START + 1, Some(300.0), Some(50.0)),
+                (1, 1, START + 2, Some(0.0), Some(100.0)),
+                (1, 2, START, Some(0.0), Some(0.0)),
+                (2, 1, START, Some(40.0), None),
+                (2, 2, START, Some(0.0), None),
+            ],
+            automatic: BTreeMap::new(),
+            fail: false,
+        };
+        let summary = aggregate(&fixture, &settings(), START + HOUR).unwrap();
+        assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(60.0));
+        assert_eq!(summary.nodes[&1].groups["ct"].loss, Some(25.0));
+        assert_eq!(summary.nodes[&2].groups["ct"].latency_ms, Some(40.0));
+        assert_eq!(summary.nodes[&2].groups["ct"].loss, None);
+        assert!(!summary.nodes[&2].blocked);
+    }
+
+    #[test]
     fn propagates_history_failure() {
         let fixture = Fixture {
             rows: vec![],
-            stored_packet_loss: Some(0.0),
             automatic: BTreeMap::new(),
             fail: true,
         };
@@ -566,8 +506,10 @@ mod tests {
         settings.auto_by_operator = true;
         settings.groups[0].service_ids = vec![1, 3];
         let legacy = Fixture {
-            rows: vec![(1, 1, START, Some(20.0)), (1, 3, START, Some(80.0))],
-            stored_packet_loss: Some(0.0),
+            rows: vec![
+                (1, 1, START, Some(20.0), Some(0.0)),
+                (1, 3, START, Some(80.0), Some(0.0)),
+            ],
             automatic: BTreeMap::from([("other".into(), vec![1])]),
             fail: false,
         };
@@ -575,8 +517,10 @@ mod tests {
         assert_eq!(summary.nodes[&1].groups["ct"].latency_ms, Some(20.0));
 
         let classified = Fixture {
-            rows: vec![(1, 1, START, Some(20.0)), (1, 2, START, Some(40.0))],
-            stored_packet_loss: Some(0.0),
+            rows: vec![
+                (1, 1, START, Some(20.0), Some(0.0)),
+                (1, 2, START, Some(40.0), Some(0.0)),
+            ],
             automatic: BTreeMap::from([("ct".into(), vec![2]), ("other".into(), vec![1])]),
             fail: false,
         };

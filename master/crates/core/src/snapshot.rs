@@ -297,6 +297,17 @@ pub struct ProbeHistorySeries {
     pub losses: Vec<Option<f64>>,
 }
 
+fn finish_probe_bucket(series: &mut ProbeHistorySeries, count: u64, successes: f64) {
+    if let Some(delay) = series.delays.last_mut() {
+        if successes > 0.0 {
+            *delay /= successes;
+        }
+        if let Some(loss) = series.losses.last_mut().unwrap() {
+            *loss /= count as f64;
+        }
+    }
+}
+
 /// 对 UTC 毫秒区间 [start_ms, end_ms) 内的记录分段取均值，按服务权重降序、ID 升序。
 pub async fn load_probe_history(
     database: &Database,
@@ -314,7 +325,7 @@ pub async fn load_probe_history(
             let mut by_service = HashMap::new();
             while let Some(row) = rows.next()? {
                 let service_id = row.get(0)?;
-                let (_, series, count) = match by_service.entry(service_id) {
+                let (_, series, count, successes) = match by_service.entry(service_id) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => entry.insert((
                         row.get::<_, i64>(4)?,
@@ -326,41 +337,37 @@ pub async fn load_probe_history(
                             losses: Vec::new(),
                         },
                         0_u64,
+                        0.0_f64,
                     )),
                 };
                 let ts: i64 = row.get(1)?;
                 let bucket = ts.div_euclid(bucket_ms) * bucket_ms;
                 let delay: f64 = row.get(2)?;
                 let loss: Option<f64> = row.get(5)?;
+                let weight = loss.map_or(1.0, |loss| 1.0 - loss / 100.0);
                 if series.timestamps.last() == Some(&bucket) {
-                    *series.delays.last_mut().unwrap() += delay;
+                    *series.delays.last_mut().unwrap() += delay * weight;
                     let total = series.losses.last_mut().unwrap();
                     *total = total.zip(loss).map(|(a, b)| a + b);
                     *count += 1;
+                    *successes += weight;
                 } else {
-                    if let Some(sum) = series.delays.last_mut() {
-                        *sum /= *count as f64;
-                        if let Some(loss) = series.losses.last_mut().unwrap() {
-                            *loss /= *count as f64;
-                        }
-                    }
+                    finish_probe_bucket(series, *count, *successes);
                     series.timestamps.push(bucket);
-                    series.delays.push(delay);
+                    series.delays.push(delay * weight);
                     series.losses.push(loss);
                     *count = 1;
+                    *successes = weight;
                 }
             }
             let mut ordered: Vec<_> = by_service.into_values().collect();
-            ordered.sort_unstable_by(|(a_weight, a, _), (b_weight, b, _)| {
+            ordered.sort_unstable_by(|(a_weight, a, _, _), (b_weight, b, _, _)| {
                 b_weight.cmp(a_weight).then(a.service_id.cmp(&b.service_id))
             });
             Ok(ordered
                 .into_iter()
-                .map(|(_, mut series, count)| {
-                    *series.delays.last_mut().unwrap() /= count as f64;
-                    if let Some(loss) = series.losses.last_mut().unwrap() {
-                        *loss /= count as f64;
-                    }
+                .map(|(_, mut series, count, successes)| {
+                    finish_probe_bucket(&mut series, count, successes);
                     series.timestamps.shrink_to_fit();
                     series.delays.shrink_to_fit();
                     series
@@ -452,6 +459,29 @@ mod tests {
         assert_eq!(result[1].timestamps, [-30_000]);
         assert_eq!(result[1].delays, [7.0]);
         assert_eq!(records(&db).await, before);
+    }
+
+    #[tokio::test]
+    async fn probe_history_weights_rtt_by_successes_and_keeps_loss_independent() {
+        let (_dir, db) = setup_db().await;
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO services (id, owner_id, name, target, created_at, updated_at)
+                 VALUES (1, 1, '测试', 'example.com', 0, 0);
+                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss) VALUES
+                    (1, 1000, 1, 30, 0), (1, 2000, 1, 90, 50), (1, 3000, 1, 0, 100),
+                    (1, 31000, 1, 0, 100), (1, 61000, 1, 0, 0),
+                    (1, 91000, 1, 20, NULL), (1, 92000, 1, 40, 0);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let result = load_probe_history(&db, 1, 0, 120_000, 30_000, false)
+            .await
+            .unwrap();
+        assert_eq!(result[0].delays, [50.0, 0.0, 0.0, 30.0]);
+        assert_eq!(result[0].losses, [Some(50.0), Some(100.0), Some(0.0), None]);
     }
 
     async fn setup_db() -> (tempfile::TempDir, Database) {
