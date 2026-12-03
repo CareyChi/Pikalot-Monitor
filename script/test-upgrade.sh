@@ -225,7 +225,7 @@ test_channel_versions
 test_github_proxy() (
     # shellcheck disable=SC1091
     source "$script_dir/pikalot.sh"
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     curl() { printf 'ip=192.0.2.1\nloc=%s\n' "$region"; }
     for region in CN JP HK MO TW; do
         configure_github_proxy

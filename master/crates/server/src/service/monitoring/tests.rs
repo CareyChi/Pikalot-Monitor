@@ -566,9 +566,7 @@ async fn service_classification_survives_create_and_full_replacement() {
     ] {
         let mut invalid = config.clone();
         invalid[field] = value;
-        let (status, result) = app
-            .request(&app.admin, "PUT", &path, invalid, true)
-            .await;
+        let (status, result) = app.request(&app.admin, "PUT", &path, invalid, true).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
         assert_eq!(result["error"]["fields"][field], "invalid");
     }

@@ -340,8 +340,10 @@ mod tests {
         );
     }
 
+    type FixtureRow = (i64, i64, i64, Option<f64>, Option<f64>);
+
     struct Fixture {
-        rows: Vec<(i64, i64, i64, Option<f64>, Option<f64>)>,
+        rows: Vec<FixtureRow>,
         automatic: BTreeMap<String, Vec<i64>>,
         fail: bool,
     }
