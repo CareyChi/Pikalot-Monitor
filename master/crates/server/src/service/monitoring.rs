@@ -101,6 +101,7 @@ fn parse_config(body: Value) -> Result<ServiceConfig, ApiError> {
     }
     read_fields!(
         name => "name", weight => "weight", kind => "type", target => "target",
+        operator => "operator", ip_family => "ip_family",
         interval_secs => "interval_secs", probe_mode => "probe_mode",
         packet_size => "packet_size", cover => "cover", server_ids => "server_ids",
         hidden_for_guest => "hidden_for_guest", notification_group_id => "notification_group_id",

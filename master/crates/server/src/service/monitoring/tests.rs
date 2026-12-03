@@ -300,6 +300,10 @@ async fn monitoring_crud_owner_validation_and_certificate() {
 
     let base = json!({"name":"测试", "target":"https://example.com/path"});
     for (field, value, reason) in [
+        ("operator", json!("unknown"), "invalid"),
+        ("ip_family", json!("ipv5"), "invalid"),
+        ("operator", json!(123), "invalid"),
+        ("ip_family", Value::Null, "invalid"),
         ("target", json!("https:///missing-host"), "invalid"),
         ("target", json!("ftp://example.com"), "invalid"),
         ("interval_secs", json!(0), "invalid"),
@@ -486,4 +490,102 @@ async fn monitoring_probe_defaults_and_node_dispatch_list() {
     assert_eq!(response["data"]["packet_size"], Value::Null);
     assert_eq!(response["data"]["effective_packet_size"], 1400);
     assert_eq!(response["data"]["probe_mode"], "large");
+}
+
+#[tokio::test]
+async fn service_classification_survives_create_and_full_replacement() {
+    let app = App::new().await;
+    let mut config = json!({
+        "name": "分类服务",
+        "weight": 7,
+        "type": "tcp",
+        "target": "example.com:443",
+        "operator": "ct",
+        "ip_family": "ipv6",
+        "interval_secs": 45,
+        "probe_mode": "large",
+        "packet_size": 900,
+        "cover": "include",
+        "server_ids": [1, 2],
+        "hidden_for_guest": true,
+        "notification_group_id": null,
+        "notify_failure": true,
+        "max_latency_ms": 80,
+        "min_latency_ms": 10,
+        "notify_latency": true,
+        "enable_trigger_tasks": true,
+        "failure_task_ids": [],
+        "recover_task_ids": []
+    });
+    let assert_config = |service: &Value, expected: &Value| {
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(&service[key.as_str()], value, "字段 {key}");
+        }
+    };
+
+    let created = app.create(&app.admin, config.clone()).await;
+    assert_config(&created, &config);
+    assert_eq!(app.list(&app.admin).await, vec![created.clone()]);
+    let id = created["id"].as_i64().unwrap();
+    let path = format!("{SERVICES}/{id}");
+
+    app.db
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss)
+                 VALUES (1, 999, ?1, 25, 10)",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    for (operator, ip_family, server_ids) in [
+        ("cu", "ipv4", json!([1, 2])),
+        ("cm", "ipv6", json!([1, 2])),
+        ("cm", "ipv6", json!([2, 3])),
+    ] {
+        config["operator"] = json!(operator);
+        config["ip_family"] = json!(ip_family);
+        config["server_ids"] = server_ids;
+        let (status, result) = app
+            .request(&app.admin, "PUT", &path, config.clone(), true)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["data"]["id"], id);
+        assert_config(&result["data"], &config);
+        assert_eq!(app.list(&app.admin).await, vec![result["data"].clone()]);
+    }
+
+    for (field, value) in [
+        ("operator", json!("unknown")),
+        ("ip_family", json!("ipv5")),
+        ("operator", json!(123)),
+        ("ip_family", Value::Null),
+    ] {
+        let mut invalid = config.clone();
+        invalid[field] = value;
+        let (status, result) = app
+            .request(&app.admin, "PUT", &path, invalid, true)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+        assert_eq!(result["error"]["fields"][field], "invalid");
+    }
+    let services = app.list(&app.admin).await;
+    assert_eq!(services.len(), 1);
+    assert_config(&services[0], &config);
+    let history = app
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT latency_ms, packet_loss FROM probe_records
+                 WHERE node_id = 1 AND ts = 999 AND service_id = ?1",
+                [id],
+                |row| Ok((row.get::<_, f64>(0)?, row.get::<_, f64>(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(history, (25.0, 10.0));
 }

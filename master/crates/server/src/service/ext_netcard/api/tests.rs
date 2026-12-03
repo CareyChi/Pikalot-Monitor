@@ -593,6 +593,65 @@ async fn public_summary_excludes_hidden_services_and_reference() {
     assert_eq!(public["nodes"]["2"]["blocked"], true);
 }
 
+#[tokio::test]
+async fn automatic_groups_use_covered_visible_ipv4_services_before_manual_fallback() {
+    let fixture = Fixture::new().await;
+    let summaries = fixture
+        .service
+        .database
+        .write(|tx| {
+            tx.execute_batch(
+                "UPDATE nodes SET hidden_for_guest = 0 WHERE id = 2;
+                 UPDATE services SET cover = 'include', server_ids = '[1]' WHERE id = 1;
+                 INSERT INTO services
+                    (id, owner_id, name, target, operator, ip_family, cover, server_ids,
+                     hidden_for_guest, created_at, updated_at)
+                 VALUES
+                    (2, 1, '电信', 'example.com', 'ct', 'ipv4', 'include', '[1]', 0, 0, 0),
+                    (3, 1, '电信 v6', 'example.com', 'ct', 'ipv6', 'include', '[1,2]', 0, 0, 0),
+                    (4, 1, '联通', 'example.com', 'cu', 'ipv4', 'exclude', '[2]', 0, 0, 0),
+                    (5, 1, '移动', 'example.com', 'cm', 'ipv4', 'include', '[2]', 0, 0, 0),
+                    (6, 1, '隐藏电信', 'example.com', 'ct', 'ipv4', 'include', '[1]', 1, 0, 0),
+                    (7, 1, '未分类', 'example.com', 'other', 'ipv4', 'include', '[2]', 0, 0, 0),
+                    (8, 1, '未分类 v6', 'example.com', 'other', 'ipv6', 'include', '[2]', 0, 0, 0),
+                    (9, 2, '成员联通', 'example.com', 'cu', 'ipv4', 'exclude', '[]', 0, 0, 0);
+                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms, packet_loss)
+                 VALUES
+                    (1, 1000, 1, 900, 90), (2, 1000, 1, 900, 90),
+                    (1, 1000, 2, 20, 2), (2, 1000, 2, 900, 90),
+                    (1, 1000, 3, 900, 90), (2, 1000, 3, 900, 90),
+                    (1, 1000, 4, 30, 3), (2, 1000, 4, 900, 90),
+                    (1, 1000, 5, 900, 90), (2, 1000, 5, 40, 4),
+                    (1, 1000, 6, 60, 6),
+                    (2, 1000, 7, 50, 5), (2, 1000, 8, 900, 90),
+                    (1, 1000, 9, 900, 90), (2, 1000, 9, 70, 7);",
+            )?;
+            let mut settings = load_settings(tx)?;
+            settings.window_start = "08:00".into();
+            settings.groups[0].service_ids = vec![1, 7, 8, 5];
+            settings.groups[1].service_ids = vec![7];
+            Ok(compute_summaries(tx, settings, 1000)?)
+        })
+        .await
+        .unwrap();
+
+    let assert_group = |node: &NodeSummary, key: &str, latency: f64, loss: f64| {
+        assert_eq!(node.groups[key].latency_ms, Some(latency));
+        assert_eq!(node.groups[key].loss, Some(loss));
+    };
+    let public = &summaries.public.nodes;
+    let authenticated = &summaries.authenticated.nodes;
+    assert_group(&public[&1], "ct", 20.0, 2.0);
+    assert_group(&authenticated[&1], "ct", 40.0, 4.0);
+    assert_group(&public[&1], "cu", 30.0, 3.0);
+    assert!(!public[&1].groups.contains_key("cm"));
+    for nodes in [public, authenticated] {
+        assert_group(&nodes[&2], "ct", 50.0, 5.0);
+        assert_group(&nodes[&2], "cu", 70.0, 7.0);
+        assert_group(&nodes[&2], "cm", 40.0, 4.0);
+    }
+}
+
 fn node_ids(payload: &Value) -> Vec<&str> {
     payload["nodes"]
         .as_object()

@@ -255,6 +255,40 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     expect(editForm.probe_mode).toBe('large')
     expect(editForm.packet_size).toBe('')
   })
+
+  it('编辑覆盖范围时保留运营商、IP 类型和其他服务配置', () => {
+    const service = makeService({
+      type: 'tcp',
+      target: '[2001:db8::1]:443',
+      operator: 'cu',
+      ip_family: 'ipv6',
+      probe_mode: 'large',
+      packet_size: 900,
+      cover: 'include',
+      server_ids: [1],
+      notify_failure: true,
+      notify_latency: true,
+      max_latency_ms: 80,
+      min_latency_ms: 10,
+    })
+    const form = createEditServiceForm(service, ADMIN_DEFAULTS)
+    expect(form.operator).toBe('cu')
+    expect(form.ip_family).toBe('ipv6')
+    const before = buildServiceWritePayload(form)
+    form.server_ids = [2, 3]
+    expect(buildServiceWritePayload(form)).toEqual({
+      ...before,
+      server_ids: [2, 3],
+      operator: 'cu',
+      ip_family: 'ipv6',
+      probe_mode: 'large',
+      packet_size: 900,
+      target: service.target,
+      cover: 'include',
+      notify_failure: true,
+      notify_latency: true,
+    })
+  })
 })
 
 describe('ServiceFormDialog 联动、标注与 422 回显', () => {
