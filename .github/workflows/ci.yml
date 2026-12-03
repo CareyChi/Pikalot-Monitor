@@ -138,23 +138,22 @@ jobs:
           const head = process.env.GITHUB_SHA;
           const label = { master: '主控', agent: '节点端' };
           // 组件的文件构成：专属文件（存在即视为已开始）与齐备所需文件（专属文件加共享文件）。
-          // 共享文件 script/pikalot.sh 与 agent/protocol/VERSION 不计入“已开始”，
-          // 因此只有共享文件存在时两个组件都仍是“全部缺失”。
+          // agent/protocol/VERSION 为共享文件；管理脚本独立检查，不参与二进制发版。
           const COMPONENTS = {
             master: {
               tagRe: /^master-v\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i,
               own: ['master/Cargo.toml', 'web/package.json'],
-              required: ['master/Cargo.toml', 'web/package.json', 'script/pikalot.sh', 'agent/protocol/VERSION'],
-              // 改动路径映射（api.md §11.2）：master/、web/ 发主控；agent/protocol/ 与 script/ 两者都发
+              required: ['master/Cargo.toml', 'web/package.json', 'agent/protocol/VERSION'],
+              // 改动路径映射（api.md §11.2）：master/、web/ 发主控；agent/protocol/ 两者都发
               touches: (p) => p.startsWith('master/') || p.startsWith('web/')
-                || p.startsWith('agent/protocol/') || p.startsWith('script/'),
+                || p.startsWith('agent/protocol/'),
             },
             agent: {
               tagRe: /^agent-v\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i,
-              own: ['agent/Cargo.toml', 'script/pikalot.ps1'],
-              required: ['agent/Cargo.toml', 'script/pikalot.ps1', 'script/pikalot.sh', 'agent/protocol/VERSION'],
-              // agent/ 发节点端；agent/protocol/ 与 script/ 两者都发
-              touches: (p) => p.startsWith('agent/') || p.startsWith('script/'),
+              own: ['agent/Cargo.toml'],
+              required: ['agent/Cargo.toml', 'agent/protocol/VERSION'],
+              // agent/ 发节点端；agent/protocol/ 两者都发
+              touches: (p) => p.startsWith('agent/'),
             },
           };
           const fail = (msg) => {
@@ -916,6 +915,13 @@ jobs:
           set -euo pipefail
           echo "PowerShell 5.1 语法解析（script/*.ps1）" >> "$RUNNER_TEMP/verified"
 
+      - name: Windows 管理脚本独立更新测试
+        if: ${{ !cancelled() && steps.ps_parse.outcome == 'success' && needs.prepare.outputs.ps_scripts == 'true' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./script/test-manager.ps1
+
       - name: PSScriptAnalyzer
         id: ps_analyzer
         if: ${{ !cancelled() && steps.init_verified.outcome == 'success' && needs.prepare.outputs.ps_scripts == 'true' }}
@@ -1058,7 +1064,6 @@ jobs:
     outputs:
       agent_linux_amd64: ${{ steps.package.outputs.agent_linux_amd64 }}
       agent_manifest: ${{ steps.package.outputs.agent_manifest }}
-      pikalot_sh: ${{ steps.package.outputs.pikalot_sh }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - name: 检出
@@ -1135,9 +1140,6 @@ jobs:
           manifest_sha=$(sha256sum "$dist/agent-manifest.json" | cut -d' ' -f1)
           manifest_size=$(stat -c %s "$dist/agent-manifest.json")
           echo "agent_manifest=$manifest_sha $manifest_size" >> "$GITHUB_OUTPUT"
-          sh_sha=$(sha256sum script/pikalot.sh | cut -d' ' -f1)
-          sh_size=$(stat -c %s script/pikalot.sh)
-          echo "pikalot_sh=$sh_sha $sh_size" >> "$GITHUB_OUTPUT"
           echo "节点端 Linux amd64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
 
       - name: Alpine Linux OpenRC 节点端验收
@@ -1158,8 +1160,7 @@ jobs:
           set -euo pipefail
           gh release upload "$TAG" \
             "$RUNNER_TEMP/dist/pikalot-agent-linux-amd64.tar.gz" \
-            "$RUNNER_TEMP/dist/agent-manifest.json" \
-            script/pikalot.sh
+            "$RUNNER_TEMP/dist/agent-manifest.json"
 
       - name: 汇总已执行的验证
         id: verified
@@ -1276,7 +1277,6 @@ jobs:
       contents: write
     outputs:
       agent_windows_amd64: ${{ steps.package.outputs.agent_windows_amd64 }}
-      pikalot_ps1: ${{ steps.package.outputs.pikalot_ps1 }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - name: 检出
@@ -1334,7 +1334,7 @@ jobs:
           set -euo pipefail
           echo "节点端 Windows 二进制仅依赖系统 DLL（dumpbin）" >> "$RUNNER_TEMP/verified"
 
-      - name: 打包节点端与脚本
+      - name: 打包节点端
         id: package
         shell: pwsh
         run: |
@@ -1345,10 +1345,7 @@ jobs:
           Compress-Archive -LiteralPath 'agent\target\release\pikalot-agent.exe' -DestinationPath $zip
           $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
           $zipSize = (Get-Item -LiteralPath $zip).Length
-          $ps1Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'script\pikalot.ps1').Hash.ToLowerInvariant()
-          $ps1Size = (Get-Item -LiteralPath 'script\pikalot.ps1').Length
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "agent_windows_amd64=$zipHash $zipSize"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "pikalot_ps1=$ps1Hash $ps1Size"
 
       - name: 上传到草稿
         if: ${{ needs.check.outputs.mode != 'pull_request' }}
@@ -1359,7 +1356,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $zip = Join-Path $env:RUNNER_TEMP 'dist\pikalot-agent-windows-amd64.zip'
-          gh release upload $env:TAG $zip 'script\pikalot.ps1'
+          gh release upload $env:TAG $zip
           if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
 
       - name: 汇总已执行的验证
@@ -1384,9 +1381,7 @@ jobs:
       AGENT_LINUX_AMD64: ${{ needs.build-agent.outputs.agent_linux_amd64 }}
       AGENT_LINUX_ARM64: ${{ needs.build-agent-arm64.outputs.agent_linux_arm64 }}
       AGENT_MANIFEST: ${{ needs.build-agent.outputs.agent_manifest }}
-      PIKALOT_SH: ${{ needs.build-agent.outputs.pikalot_sh }}
       AGENT_WINDOWS_AMD64: ${{ needs.build-agent-windows.outputs.agent_windows_amd64 }}
-      PIKALOT_PS1: ${{ needs.build-agent-windows.outputs.pikalot_ps1 }}
       VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-agent.outputs.verified }};${{ needs.build-agent-arm64.outputs.verified }};${{ needs.build-agent-windows.outputs.verified }}
     steps:
       - name: 查找草稿
@@ -1419,8 +1414,6 @@ jobs:
             row pikalot-agent-linux-amd64.tar.gz "$AGENT_LINUX_AMD64"
             row pikalot-agent-linux-arm64.tar.gz "$AGENT_LINUX_ARM64"
             row pikalot-agent-windows-amd64.zip "$AGENT_WINDOWS_AMD64"
-            row pikalot.sh "$PIKALOT_SH"
-            row pikalot.ps1 "$PIKALOT_PS1"
             row agent-manifest.json "$AGENT_MANIFEST"
           } > "$RUNNER_TEMP/expected.tsv"
 
@@ -1550,7 +1543,6 @@ jobs:
       contents: write
     outputs:
       master_linux_amd64: ${{ steps.package.outputs.master_linux_amd64 }}
-      pikalot_sh: ${{ steps.package.outputs.pikalot_sh }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - name: 检出
@@ -1655,9 +1647,6 @@ jobs:
           sha=$(sha256sum "$dist/$asset" | cut -d' ' -f1)
           size=$(stat -c %s "$dist/$asset")
           echo "master_linux_amd64=$sha $size" >> "$GITHUB_OUTPUT"
-          sh_sha=$(sha256sum script/pikalot.sh | cut -d' ' -f1)
-          sh_size=$(stat -c %s script/pikalot.sh)
-          echo "pikalot_sh=$sh_sha $sh_size" >> "$GITHUB_OUTPUT"
           echo "主控 Linux amd64 交叉编译（musl 静态链接）" >> "$RUNNER_TEMP/verified"
 
       - name: Alpine Linux OpenRC 主控验收
@@ -1677,8 +1666,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$TAG" \
-            "$RUNNER_TEMP/dist/pikalot-master-linux-amd64.tar.gz" \
-            script/pikalot.sh
+            "$RUNNER_TEMP/dist/pikalot-master-linux-amd64.tar.gz"
 
       - name: 汇总已执行的验证
         id: verified
@@ -1834,7 +1822,6 @@ jobs:
       COMPANION: ${{ needs.check.outputs.companion }}
       MASTER_LINUX_AMD64: ${{ needs.build-master.outputs.master_linux_amd64 }}
       MASTER_LINUX_ARM64: ${{ needs.build-master-arm64.outputs.master_linux_arm64 }}
-      PIKALOT_SH: ${{ needs.build-master.outputs.pikalot_sh }}
       VERIFIED: ${{ needs.check.outputs.verified }};${{ needs.check-windows.outputs.verified }};${{ needs.build-master.outputs.verified }};${{ needs.build-master-arm64.outputs.verified }}
     steps:
       - name: 查找草稿
@@ -1866,7 +1853,6 @@ jobs:
           {
             row pikalot-master-linux-amd64.tar.gz "$MASTER_LINUX_AMD64"
             row pikalot-master-linux-arm64.tar.gz "$MASTER_LINUX_ARM64"
-            row pikalot.sh "$PIKALOT_SH"
           } > "$RUNNER_TEMP/expected.tsv"
 
       - name: 校验资产、上传 SHA256SUMS 并复核

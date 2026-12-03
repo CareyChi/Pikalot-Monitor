@@ -10,6 +10,9 @@ $ErrorActionPreference = 'Stop'
 
 $script:RepoUrl = 'https://github.com/CareyChi/Pikalot-Monitor'
 $script:RepoApiBase = 'https://api.github.com/repos/CareyChi/Pikalot-Monitor'
+$script:ManagerRawUrl = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
+$script:ManagerDir = Join-Path $env:ProgramFiles 'Pikalot Manager'
+$script:ManagerPath = Join-Path $script:ManagerDir 'pikalot.ps1'
 $script:AssetZipName = 'pikalot-agent-windows-amd64.zip'
 $script:ChecksumsName = 'SHA256SUMS'
 $script:TagPrefix = 'agent-v'
@@ -111,6 +114,70 @@ function Write-PikalotError {
 function Write-PikalotInfo {
     param([string]$Message)
     [Console]::Out.WriteLine($Message)
+}
+
+function Install-PikalotManagerEntry {
+    $launcher = Join-Path $script:ManagerDir 'pika.cmd'
+    $content = '@echo off' + "`r`n" +
+        '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0pikalot.ps1" %*' + "`r`n" +
+        'exit /b %errorlevel%' + "`r`n"
+    [IO.File]::WriteAllText($launcher, $content, [Text.Encoding]::ASCII)
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $entries = @($machinePath -split ';' | Where-Object { $_ })
+    if ($entries -notcontains $script:ManagerDir) {
+        [Environment]::SetEnvironmentVariable('Path', (($entries + $script:ManagerDir) -join ';'), 'Machine')
+    }
+    if (($env:Path -split ';') -notcontains $script:ManagerDir) {
+        $env:Path = $env:Path.TrimEnd(';') + ';' + $script:ManagerDir
+    }
+}
+
+function Update-PikalotManager {
+    param([string]$SourcePath, [switch]$AllowOffline)
+
+    New-Item -ItemType Directory -Path $script:ManagerDir -Force | Out-Null
+    $candidate = Join-Path $script:ManagerDir ('.pikalot-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $sourceIsInstalled = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($SourcePath), $script:ManagerPath)
+    try {
+        try {
+            Invoke-WebRequest -Uri $script:ManagerRawUrl -OutFile $candidate -UseBasicParsing -TimeoutSec 30 -Headers @{ 'Cache-Control' = 'no-cache' }
+            if ((Get-Content -LiteralPath $candidate -TotalCount 1) -ne '# Pikalot Windows 节点端管理脚本。') {
+                throw '管理脚本内容无效'
+            }
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($candidate, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw '管理脚本语法校验失败' }
+        }
+        catch {
+            if ($AllowOffline -and $sourceIsInstalled -and (Test-Path -LiteralPath $script:ManagerPath -PathType Leaf)) {
+                Write-PikalotError '无法检查管理脚本更新，使用本地脚本；安装和升级仍需在线检查。'
+                return $false
+            }
+            throw
+        }
+        $changed = -not (Test-Path -LiteralPath $script:ManagerPath -PathType Leaf)
+        if (-not $changed) {
+            $changed = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidate).Hash -ne
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $script:ManagerPath).Hash
+        }
+        if ($changed) {
+            if (Test-Path -LiteralPath $script:ManagerPath -PathType Leaf) {
+                $backup = $candidate + '.bak'
+                [IO.File]::Replace($candidate, $script:ManagerPath, $backup)
+                Remove-Item -LiteralPath $backup -Force
+            }
+            else {
+                [IO.File]::Move($candidate, $script:ManagerPath)
+            }
+            Write-PikalotInfo '管理脚本已更新。'
+        }
+        Install-PikalotManagerEntry
+        return ($changed -or -not $sourceIsInstalled)
+    }
+    finally {
+        if (Test-Path -LiteralPath $candidate) { Remove-Item -LiteralPath $candidate -Force }
+    }
 }
 
 function Test-IsInteractiveSession {
@@ -2149,6 +2216,41 @@ function Invoke-AgentConfig {
 # 交互菜单
 # ==============================================================================
 
+function Invoke-InteractiveAgentInstall {
+    $server = (Read-Host '主控地址（主机:端口）').Trim()
+    if (-not (Test-ValidServerAddress -Address $server)) {
+        Write-PikalotError "主控地址格式无效（须为 主机:端口）: $server"
+        return $script:ExitArgError
+    }
+    $tlsAnswer = (Read-Host '是否使用 TLS [y/N]').Trim().ToLowerInvariant()
+    $useTls = ($tlsAnswer -eq 'y' -or $tlsAnswer -eq 'yes')
+    $secureSecret = Read-Host '连接密钥' -AsSecureString
+    $plainSecret = ConvertFrom-SecureStringToPlain -SecureValue $secureSecret
+    if ([string]::IsNullOrWhiteSpace($plainSecret)) {
+        Write-PikalotError '连接密钥不能为空。'
+        return $script:ExitArgError
+    }
+    $opts = [ordered]@{
+        Version                = ''
+        Channel                = 'stable'
+        ChannelExplicit        = $false
+        Server                 = $server
+        Tls                    = $useTls
+        TlsExplicit            = $true
+        SecretFile             = ''
+        Uuid                   = ''
+        Nic                    = ''
+        NicExplicit            = $false
+        DisableCommandExecute  = $false
+        DisableNat             = $false
+        DisableForceUpdate     = $false
+        DisableAutoUpdate      = $false
+        DisableProbe           = $false
+        DisableRemoteUninstall = $false
+    }
+    return (Invoke-AgentInstall -Options $opts -SecretOverride $plainSecret)
+}
+
 function Invoke-InteractiveMenu {
     while ($true) {
         Write-PikalotInfo ''
@@ -2166,48 +2268,8 @@ function Invoke-InteractiveMenu {
 
         $choice = (Read-Host '请选择操作 [0-9]').Trim()
         switch ($choice) {
-            '1' {
-                $server = (Read-Host '主控地址（主机:端口）').Trim()
-                if (-not (Test-ValidServerAddress -Address $server)) {
-                    Write-PikalotError "主控地址格式无效（须为 主机:端口）: $server"
-                    continue
-                }
-                $tlsAnswer = (Read-Host '是否使用 TLS [y/N]').Trim().ToLowerInvariant()
-                $useTls = ($tlsAnswer -eq 'y' -or $tlsAnswer -eq 'yes')
-                $secureSecret = Read-Host '连接密钥' -AsSecureString
-                $plainSecret = ConvertFrom-SecureStringToPlain -SecureValue $secureSecret
-                if ([string]::IsNullOrWhiteSpace($plainSecret)) {
-                    Write-PikalotError '连接密钥不能为空。'
-                    continue
-                }
-                $opts = [ordered]@{
-                    Version                = ''
-                    Channel                = 'stable'
-                    ChannelExplicit        = $false
-                    Server                 = $server
-                    Tls                    = $useTls
-                    TlsExplicit            = $true
-                    SecretFile             = ''
-                    Uuid                   = ''
-                    Nic                    = ''
-                    NicExplicit            = $false
-                    DisableCommandExecute  = $false
-                    DisableNat             = $false
-                    DisableForceUpdate     = $false
-                    DisableAutoUpdate      = $false
-                    DisableProbe           = $false
-                    DisableRemoteUninstall = $false
-                }
-                [void](Invoke-AgentInstall -Options $opts -SecretOverride $plainSecret)
-            }
-            '2' {
-                $opts = [ordered]@{
-                    Version         = ''
-                    Channel         = 'stable'
-                    ChannelExplicit = $false
-                }
-                [void](Invoke-AgentUpgrade -Options $opts)
-            }
+            '1' { & $script:ManagerPath --interactive-install agent }
+            '2' { & $script:ManagerPath upgrade agent }
             '3' {
                 $confirm = (Read-Host '确认卸载节点端？[y/N]').Trim().ToLowerInvariant()
                 if ($confirm -ne 'y' -and $confirm -ne 'yes') {
@@ -2277,7 +2339,35 @@ function Invoke-InteractiveMenu {
 # ==============================================================================
 
 function Invoke-PikalotMain {
-    param([object[]]$CliArgs)
+    param([object[]]$CliArgs, [string]$SourcePath)
+
+    $refresh = $CliArgs.Count -eq 0 -or $CliArgs[0] -in @('install', 'upgrade', 'bootstrap', '--interactive-install')
+    if ($refresh) {
+        $envCheck = Test-PikalotEnvironment
+        if (-not $envCheck.Ok) {
+            Write-PikalotError $envCheck.Message
+            return $script:ExitEnvError
+        }
+        try {
+            $relaunch = Update-PikalotManager -SourcePath $SourcePath -AllowOffline:($CliArgs.Count -eq 0)
+        }
+        catch {
+            Write-PikalotError "管理脚本更新失败: $($_.Exception.Message)"
+            return $script:ExitVerifyError
+        }
+        if ($relaunch) {
+            & $script:ManagerPath @CliArgs
+            return $LASTEXITCODE
+        }
+        if ($CliArgs.Count -eq 1 -and $CliArgs[0] -eq 'bootstrap') {
+            Write-PikalotInfo '管理脚本已就绪，重新打开 CMD 后输入 pika 打开菜单。'
+            return $script:ExitOk
+        }
+        if ($CliArgs.Count -eq 2 -and $CliArgs[0] -eq '--interactive-install' -and $CliArgs[1] -eq 'agent') {
+            if (-not (Test-IsInteractiveSession)) { return $script:ExitArgError }
+            return (Invoke-InteractiveAgentInstall)
+        }
+    }
 
     $parsed = Parse-PikalotArguments -RawArgs $CliArgs
     if (-not $parsed.Ok) {
@@ -2322,5 +2412,5 @@ function Invoke-PikalotMain {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    exit (Invoke-PikalotMain -CliArgs $args)
+    exit (Invoke-PikalotMain -CliArgs $args -SourcePath $PSCommandPath)
 }

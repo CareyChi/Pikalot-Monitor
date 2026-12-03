@@ -24,7 +24,7 @@ if [[ "$component" == master ]]; then
     nexttrace_sha="$(sha256sum "$fixture/nexttrace_linux_amd64")"
     sed -i "s|^readonly NEXTTRACE_SHA256_AMD64=.*|readonly NEXTTRACE_SHA256_AMD64=\"${nexttrace_sha%% *}\"|" "$fixture/pikalot.sh"
 fi
-(cd "$fixture" && sha256sum "$asset" pikalot.sh > SHA256SUMS)
+(cd "$fixture" && sha256sum "$asset" > SHA256SUMS)
 
 curl() {
     local url="${!#}"
@@ -68,6 +68,9 @@ fi
 
 service="pikalot-$component"
 [[ -L "/etc/runlevels/default/$service" && -x "/etc/init.d/$service" ]]
+[[ -x /usr/local/bin/pika && -x /opt/pikalot/manager/pikalot.sh ]]
+cmp "$fixture/pikalot.sh" /opt/pikalot/manager/pikalot.sh
+manager() { /usr/local/bin/pika "$@"; }
 manager status "$component" --json | grep -q '"service":"running"'
 manager logs "$component" --lines 5
 manager stop "$component"

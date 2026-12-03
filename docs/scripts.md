@@ -1,6 +1,6 @@
 # 管理脚本
 
-`script/pikalot.sh` 是唯一的安装与管理入口。组件只有两个：**主控**（`master`，网页内嵌其中，随主控一起安装、升级、卸载，不单独列出）与**节点端**（`agent`）。二者可装在同一台主机。
+`script/pikalot.sh` 与 `script/pikalot.ps1` 是独立于二进制发布的安装与管理入口。组件只有两个：**主控**（`master`，网页内嵌其中，随主控一起安装、升级、卸载，不单独列出）与**节点端**（`agent`）。二者可装在同一台主机。
 
 ## 1. 环境
 
@@ -10,11 +10,36 @@
 
 ## 2. 用法
 
+首次使用或从旧版管理脚本迁移时，在 root SSH 终端执行：
+
+```bash
+if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi
+install -d -o root -g root -m 0755 /opt/pikalot/manager
+p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX)
+curl -fsSL -o "$p" --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh && bash -n "$p" && bash "$p" bootstrap
+rm -f -- "$p"
 ```
-pikalot.sh                                   交互菜单（仅终端）
-pikalot.sh <命令> <master|agent> [参数]      无头调用
-pikalot.ps1                                  交互菜单（Windows，仅节点端）
-pikalot.ps1 <命令> agent [参数]              无头调用（Windows，仅节点端）
+
+Windows 在管理员 PowerShell 执行：
+
+```powershell
+$dir = Join-Path $env:ProgramFiles 'Pikalot Manager'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1')
+try {
+    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1' -OutFile $p
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p bootstrap
+} finally {
+    Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+}
+```
+
+Linux 安装至 `/opt/pikalot/manager/pikalot.sh`，命令入口为 `/usr/local/bin/pika`；Windows 安装至 `%ProgramFiles%\Pikalot Manager\pikalot.ps1`，同目录的 `pika.cmd` 通过系统 PATH 提供命令入口（重新打开管理员 CMD 后生效）。安装、升级及打开交互菜单前检查 GitHub Raw 的 main 分支管理脚本，下载至管理目录、语法检查并按内容比较后原子替换；有新脚本时转由新版执行原命令。离线时已安装的脚本仍可打开菜单、执行维护操作，但安装或升级要求在线检查成功。脚本与主控、节点端的版本及发布渠道无关；旧版主控的后台更新入口在首次迁移时切换到该管理脚本。卸载组件不会删除管理入口。
+
+```
+pika                                        交互菜单（仅终端；Windows 仅节点端）
+pika bootstrap                              单独安装或更新管理脚本
+pika <命令> <master|agent> [参数]             无头调用（Windows 仅节点端）
 ```
 
 | 命令 | master | agent | 说明 |
@@ -167,7 +192,7 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 
 ## 5. 后台安装命令
 
-后台生成的节点安装命令使用固定版本的脚本下载地址与节点端无头参数，版本为主控的配套节点端版本（`--version`；开发版另带 `--channel dev`）。`--server` 与 `--tls` 取自系统设置中的节点对接地址与节点是否使用 TLS，连接密钥经环境变量传入。修改这两项设置后，已安装节点按连接设置迁移流程更新（[architecture.md](architecture.md) §4.4）；之后生成的命令使用最新设置。安装命令分 Linux 与 Windows 两项：Linux 命令调用 `pikalot.sh`，Windows 命令调用 `pikalot.ps1`，参数与环境变量相同。
+后台生成的节点安装命令从 GitHub Raw 的 main 分支下载独立管理脚本至管理目录，通过节点端无头参数安装主控配套的节点端二进制版本（`--version`；开发版另带 `--channel dev`）。`--server` 与 `--tls` 取自系统设置中的节点对接地址与节点是否使用 TLS，连接密钥经环境变量传入。修改这两项设置后，已安装节点按连接设置迁移流程更新（[architecture.md](architecture.md) §4.4）；之后生成的命令使用最新设置。安装命令分 Linux 与 Windows 两项：Linux 命令调用 `pikalot.sh`，Windows 命令调用 `pikalot.ps1`，参数与环境变量相同。
 
 ## 6. 任务
 
@@ -178,5 +203,5 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 | S03 | 主控安装与卸载 | 在干净 Debian 与 Ubuntu 上验证，含首个管理员；端口、节点对接地址、TLS 的交互询问（TLS 默认“否”，直接回车即不使用 TLS）与无头参数；无头模式缺 `--agent-address` 时报出参数名并以 2 退出；nexttrace 按 §4 安装，主控服务用户能用它查到公网 IP 的地区；卸载主控后该文件一并删除；安装后目录、配置与数据库的属主与权限按 §3 中 Linux 主控安装的步骤，`init` 以 `pikalot` 用户完成 | P1 | 进行中 |
 | S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | 进行中 |
 | S06 | 交互菜单 | 与无头模式共用实现；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 进行中 |
-| S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置与交互菜单，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；发布资产包含 `pikalot.ps1` 与 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
+| S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置与交互菜单，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；脚本由仓库 Raw 独立分发，二进制发布资产包含 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
 | S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 只含入口与注释，不含任何子命令（子命令由 S01 起实现）；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | 进行中 |

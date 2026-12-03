@@ -270,20 +270,19 @@ async fn install_command(
         ApiError::validation("请选择节点端系统", [("os".into(), "invalid".into())].into())
     })?;
     let version = env!("AGENT_VERSION");
-    let repo = include_str!("../../../../../script/pikalot.sh")
-        .lines()
-        .find_map(|line| line.strip_prefix("readonly REPO_URL=\"")?.strip_suffix('"'));
-    let Some(repo) = repo.filter(|_| !matches!(version, "" | "-")) else {
+    const SCRIPT_BASE: &str =
+        "https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script";
+    if matches!(version, "" | "-") {
         return Err(ApiError::new(
             ErrorCode::NodeReleaseUnavailable,
             "当前构建缺少配套节点发布信息",
         ));
-    };
+    }
     let settings =
         internal(settings::agent_install_settings(context.database(), auth.user().id).await)?
             .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated, "用户不存在"))?;
     Ok(ok_data(
-        json!({ "command": command(os, repo, version, &settings) }),
+        json!({ "command": command(os, SCRIPT_BASE, version, &settings) }),
     ))
 }
 
@@ -301,8 +300,7 @@ fn ps_quote(value: &str) -> String {
     )
 }
 
-fn command(os: Os, repo: &str, version: &str, settings: &AgentInstallSettings) -> String {
-    let tag = version.replace('+', "%2B");
+fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSettings) -> String {
     let tls = if settings.tls { " --tls" } else { "" };
     let channel = if version.contains('+') {
         " --channel dev"
@@ -311,23 +309,21 @@ fn command(os: Os, repo: &str, version: &str, settings: &AgentInstallSettings) -
     };
     match os {
         Os::Linux => {
-            let url = sh_quote(&format!("{repo}/releases/download/agent-v{tag}/pikalot.sh"));
+            let url = sh_quote(&format!("{script_base}/pikalot.sh"));
             let server = sh_quote(&settings.address);
             let secret = sh_quote(&settings.secret);
             let version = sh_quote(version);
             format!(
-                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates; fi && p=$(mktemp) && trap 'rm -f -- \"$p\"' EXIT && curl -fsSL -o \"$p\" -- {url} && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
+                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && install -d -o root -g root -m 0755 /opt/pikalot/manager && p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX) && trap 'rm -f -- \"$p\"' EXIT && curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- {url} && grep -Fxq '# Linux 管理脚本入口。' \"$p\" && bash -n \"$p\" && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
             )
         }
         Os::Windows => {
-            let url = ps_quote(&format!(
-                "{repo}/releases/download/agent-v{tag}/pikalot.ps1"
-            ));
+            let url = ps_quote(&format!("{script_base}/pikalot.ps1"));
             let server = ps_quote(&settings.address);
             let secret = ps_quote(&settings.secret);
             let version = ps_quote(version);
             format!(
-                "& {{ $p = Join-Path $env:TEMP ('pikalot-' + [guid]::NewGuid() + '.ps1'); $prev = $env:PIKALOT_AGENT_SECRET; try {{ Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri {url} -OutFile $p; $env:PIKALOT_AGENT_SECRET = {secret}; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p install agent --server {server}{tls} --version {version}{channel} --non-interactive }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev; if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p }} }} }}"
+                "& {{ $dir = Join-Path $env:ProgramFiles 'Pikalot Manager'; New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null; $p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1'); $prev = $env:PIKALOT_AGENT_SECRET; try {{ Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri {url} -OutFile $p; $env:PIKALOT_AGENT_SECRET = {secret}; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p install agent --server {server}{tls} --version {version}{channel} --non-interactive; if ($LASTEXITCODE -ne 0) {{ throw 'Pikalot installation failed' }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev; if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p }} }} }}"
             )
         }
     }
@@ -692,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn install_commands_quote_values_and_use_fixed_release_tags() {
+    fn install_commands_quote_values_and_use_independent_raw_scripts() {
         let repo = "https://example.com/project";
         let mut settings = AgentInstallSettings {
             address: "example.com:443".into(),
@@ -701,18 +697,20 @@ mod tests {
         };
         let linux = command(Os::Linux, repo, "1.2.3+abcdef0", &settings);
         assert!(linux.contains(
-            "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates; fi"
+            "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi"
         ));
-        assert!(linux.contains("curl -fsSL -o \"$p\" -- 'https://example.com/project/releases/download/agent-v1.2.3%2Babcdef0/pikalot.sh'"));
+        assert!(linux.contains("curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- 'https://example.com/project/pikalot.sh'"));
+        assert!(linux.contains("mktemp /opt/pikalot/manager/.bootstrap.XXXXXX"));
+        assert!(!linux.contains("/releases/download/"));
         assert!(linux.contains(r"PIKALOT_AGENT_SECRET='fake'\''$(example);$env:VAR'"));
         assert!(linux.contains("install agent --server 'example.com:443' --tls --version '1.2.3+abcdef0' --channel dev --non-interactive"));
         assert_eq!(linux.lines().count(), 1);
         settings.tls = false;
         settings.address = "example'quoted.com:8008".into();
         let windows = command(Os::Windows, repo, "1.2.3", &settings);
-        assert!(windows.contains(
-            "-Uri 'https://example.com/project/releases/download/agent-v1.2.3/pikalot.ps1'"
-        ));
+        assert!(windows.contains("-Uri 'https://example.com/project/pikalot.ps1'"));
+        assert!(windows.contains("Join-Path $env:ProgramFiles 'Pikalot Manager'"));
+        assert!(!windows.contains("/releases/download/"));
         assert!(windows.contains("$env:PIKALOT_AGENT_SECRET = 'fake''$(example);$env:VAR'"));
         assert!(windows.contains(
             "install agent --server 'example''quoted.com:8008' --version '1.2.3' --non-interactive"

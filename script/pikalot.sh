@@ -10,10 +10,14 @@ readonly EXIT_VERIFY=4
 
 readonly REPO_URL="https://github.com/CareyChi/Pikalot-Monitor"
 readonly REPO_API_URL="https://api.github.com/repos/CareyChi/Pikalot-Monitor"
+readonly MANAGER_RAW_URL="https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh"
 
 readonly OPT_BASE_DIR="/opt/pikalot"
 readonly ETC_BASE_DIR="/etc/pikalot"
 readonly VAR_BASE_DIR="/var/lib/pikalot"
+readonly MANAGER_DIR="${OPT_BASE_DIR}/manager"
+readonly MANAGER_SCRIPT="${MANAGER_DIR}/pikalot.sh"
+readonly PIKA_COMMAND="/usr/local/bin/pika"
 
 readonly MASTER_BIN_DIR="${OPT_BASE_DIR}/master"
 readonly MASTER_BIN="${MASTER_BIN_DIR}/pikalot-master"
@@ -118,6 +122,58 @@ check_linux_os() {
     os="$(uname -s)"
     if [[ "$os" != "Linux" ]]; then
         die "$EXIT_ENV" "不支持当前操作系统: ${os}（仅支持 Linux）"
+    fi
+}
+
+write_manager_launcher() {
+    local target="$1" candidate
+    candidate="$(mktemp "${target%/*}/.pika.XXXXXX")" || return 1
+    TMP_FILES+=("$candidate")
+    printf '#!/bin/bash\n# Pikalot manager launcher\nexec /bin/bash %q "$@"\n' "$MANAGER_SCRIPT" > "$candidate" || return 1
+    if [[ ! -f "$target" ]] || ! cmp -s -- "$candidate" "$target"; then
+        chmod 0755 -- "$candidate" && mv -fT -- "$candidate" "$target" || return 1
+    fi
+}
+
+refresh_manager() {
+    check_linux_os
+    check_root
+    if [[ -f /etc/alpine-release ]] && ! apk info -e coreutils >/dev/null 2>&1; then
+        apk add --no-cache coreutils || die "$EXIT_ENV" "安装管理脚本依赖失败"
+    fi
+    check_commands curl cmp mktemp install
+    install -d -o root -g root -m 0755 -- "$MANAGER_DIR" "${PIKA_COMMAND%/*}" ||
+        die "$EXIT_FAIL" "创建管理脚本目录失败"
+    if [[ -e "$PIKA_COMMAND" || -L "$PIKA_COMMAND" ]] &&
+        ! grep -Fxq '# Pikalot manager launcher' "$PIKA_COMMAND"; then
+        die "$EXIT_FAIL" "$PIKA_COMMAND 已被其他程序占用"
+    fi
+    local candidate changed=0
+    candidate="$(mktemp "$MANAGER_DIR/.pikalot.XXXXXX")" || die "$EXIT_FAIL" "创建管理脚本更新文件失败"
+    TMP_FILES+=("$candidate")
+    if ! curl -fsSL -o "$candidate" --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "$MANAGER_RAW_URL" ||
+        ! grep -Fxq '# Linux 管理脚本入口。' "$candidate" || ! /bin/bash -n "$candidate"; then
+        if (( $# == 0 )) && [[ "${BASH_SOURCE[0]}" -ef "$MANAGER_SCRIPT" ]]; then
+            err "无法检查管理脚本更新，使用本地脚本；安装和升级仍需在线检查。"
+            return
+        fi
+        die "$EXIT_VERIFY" "管理脚本下载或校验失败"
+    fi
+    if [[ ! -f "$MANAGER_SCRIPT" ]] || ! cmp -s -- "$candidate" "$MANAGER_SCRIPT"; then
+        if ! chmod 0755 -- "$candidate" || ! mv -fT -- "$candidate" "$MANAGER_SCRIPT"; then
+            die "$EXIT_FAIL" "替换管理脚本失败"
+        fi
+        changed=1
+        printf '管理脚本已更新。\n'
+    fi
+    write_manager_launcher "$PIKA_COMMAND" || die "$EXIT_FAIL" "安装 pika 命令失败"
+    if [[ -d "$MASTER_UPDATE_DIR" ]]; then
+        write_manager_launcher "$MASTER_UPDATE_DIR/manager.sh" || die "$EXIT_FAIL" "迁移主控更新入口失败"
+    fi
+    if (( changed )) || [[ ! "${BASH_SOURCE[0]}" -ef "$MANAGER_SCRIPT" ]]; then
+        cleanup
+        exec /bin/bash "$MANAGER_SCRIPT" "$@"
     fi
 }
 
@@ -1381,21 +1437,11 @@ download_and_verify_nexttrace() {
     printf '%s' "$out_path"
 }
 
-prepare_master_update_manager() {
-    local version="$1" work_dir="$2"
-    local manager="$work_dir/pikalot.sh" sums="$work_dir/SHA256SUMS"
-    [[ -f "$sums" ]] || curl -fsSL -o "$sums" "$(release_download_url master "$version" SHA256SUMS)" || return 1
-    curl -fsSL -o "$manager" "$(release_download_url master "$version" pikalot.sh)" || return 1
-    verify_sha256sums "$manager" "$sums" pikalot.sh
-}
-
 install_master_update_service() {
-    local manager="$1"
     set_owner_mode "root:${MASTER_USER}" 0640 "$MASTER_CONFIG" || return 1
     install -d -o root -g root -m 0755 -- "$MASTER_UPDATE_DIR" || return 1
     install -d -o "$MASTER_USER" -g "$MASTER_USER" -m 0700 -- "$MASTER_UPDATE_DIR/requests" || return 1
-    install -o root -g root -m 0755 -- "$manager" "$MASTER_UPDATE_DIR/manager.sh.new" || return 1
-    mv -fT -- "$MASTER_UPDATE_DIR/manager.sh.new" "$MASTER_UPDATE_DIR/manager.sh" || return 1
+    write_manager_launcher "$MASTER_UPDATE_DIR/manager.sh" || return 1
     if [[ "$INIT_SYSTEM" == openrc ]]; then
         cat > "$MASTER_UPDATE_DIR/timer.sh.new" <<'EOF' || return 1
 #!/bin/bash
@@ -2048,7 +2094,6 @@ cmd_install_master() {
     local master_bin_src nexttrace_bin_src
     master_bin_src="$(download_and_extract_component master "$target_version" "$arch" "$work_dir")"
     nexttrace_bin_src="$(download_and_verify_nexttrace "$arch" "$work_dir")"
-    prepare_master_update_manager "$target_version" "$work_dir" || die "$EXIT_VERIFY" "主控升级管理脚本校验失败"
 
     local backup_dir="${effective_data_dir}/backup"
     local created_master_user=0
@@ -2283,7 +2328,7 @@ cmd_install_master() {
           ! -e "$MASTER_UPDATE_UNIT.path" && ! -e "$MASTER_UPDATE_UNIT.timer" ]]; then
         created_master_update=1
     fi
-    install_master_update_service "$work_dir/pikalot.sh" ||
+    install_master_update_service ||
         fail_master_install "安装主控升级服务" "无法设置更新请求入口"
 
     printf '\n主控 v%s 安装完成并已启动。\n' "$target_version"
@@ -2747,15 +2792,7 @@ cmd_upgrade() {
             mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
         fi
         if [[ "$component" == master ]]; then
-            local manager="$MASTER_UPDATE_DIR/manager.sh" manager_work
-            if [[ ! -f "$manager" ]]; then
-                manager_work="$(mktemp -d)" || die "$EXIT_FAIL" "创建升级服务目录失败"
-                TMP_DIRS+=("$manager_work")
-                prepare_master_update_manager "$current_version" "$manager_work" ||
-                    die "$EXIT_VERIFY" "主控升级管理脚本校验失败"
-                manager="$manager_work/pikalot.sh"
-            fi
-            if ! install_master_update_service "$manager"; then
+            if ! install_master_update_service; then
                 die "$EXIT_FAIL" "安装主控升级服务失败"
             fi
         fi
@@ -2782,8 +2819,6 @@ cmd_upgrade() {
         nexttrace="$(download_and_verify_nexttrace "$arch" "$work_dir")" || exit "$?"
         install -o root -g root -m 0755 -- "$nexttrace" "$work_dir/new/nexttrace" ||
             die "$EXIT_FAIL" "准备 nexttrace 失败"
-        prepare_master_update_manager "$target_version" "$work_dir" ||
-            die "$EXIT_VERIFY" "主控升级管理脚本校验失败"
     fi
 
     service_stopping=1
@@ -2846,7 +2881,7 @@ cmd_upgrade() {
     fi
     service_stopping=0
     if [[ "$component" == master ]]; then
-        install_master_update_service "$work_dir/pikalot.sh" ||
+        install_master_update_service ||
             die "$EXIT_FAIL" "安装主控升级服务失败"
     fi
     printf '%s 已从 v%s 升级到 v%s。\n' "$component" "$current_version" "$target_version"
@@ -3419,8 +3454,8 @@ run_interactive_menu() {
         choice="$(trim_whitespace "$choice")"
 
         case "$choice" in
-            1)  run_menu_action install_master_interactive || true ;;
-            2)  run_menu_action parse_and_run_upgrade master || true ;;
+            1)  run_menu_action /bin/bash "$MANAGER_SCRIPT" --interactive-install master || true ;;
+            2)  run_menu_action /bin/bash "$MANAGER_SCRIPT" upgrade master || true ;;
             3)  run_menu_action uninstall_interactive master || true ;;
             4)  run_menu_action cmd_service_action start master || true ;;
             5)  run_menu_action cmd_service_action stop master || true ;;
@@ -3428,8 +3463,8 @@ run_interactive_menu() {
             7)  run_menu_action cmd_status master 0 || true ;;
             8)  run_menu_action logs_interactive master || true ;;
             9)  run_menu_action config_master_interactive || true ;;
-            10) run_menu_action install_agent_interactive || true ;;
-            11) run_menu_action parse_and_run_upgrade agent || true ;;
+            10) run_menu_action /bin/bash "$MANAGER_SCRIPT" --interactive-install agent || true ;;
+            11) run_menu_action /bin/bash "$MANAGER_SCRIPT" upgrade agent || true ;;
             12) run_menu_action uninstall_interactive agent || true ;;
             13) run_menu_action cmd_service_action start agent || true ;;
             14) run_menu_action cmd_service_action stop agent || true ;;
@@ -3448,11 +3483,26 @@ main() {
 
     if (( $# == 0 )); then
         if [[ -t 0 && -t 1 ]]; then
+            refresh_manager
             run_interactive_menu
             return "$?"
         else
             die "$EXIT_ARG" "非终端环境不支持交互菜单，请指定命令与组件"
         fi
+    fi
+
+    case "$1" in
+        install|upgrade|bootstrap|--interactive-install) refresh_manager "$@" ;;
+    esac
+    if [[ "$*" == bootstrap ]]; then
+        printf '管理脚本已就绪，输入 pika 打开菜单。\n'
+        return "$EXIT_OK"
+    fi
+    if [[ "$1" == --interactive-install && $# == 2 && -t 0 && -t 1 ]]; then
+        case "$2" in
+            master) install_master_interactive; return ;;
+            agent) install_agent_interactive; return ;;
+        esac
     fi
 
     local cmd="$1"

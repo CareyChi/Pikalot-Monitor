@@ -1696,13 +1696,13 @@ NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超
 
 | 组件 | 版本来源 | 标签 | 发布资产 |
 | --- | --- | --- | --- |
-| 主控 | `master/Cargo.toml` | `master-v<版本>` | `pikalot-master-linux-amd64.tar.gz`、`pikalot-master-linux-arm64.tar.gz`、`pikalot.sh`、`SHA256SUMS` |
-| 节点端 | `agent/Cargo.toml` | `agent-v<版本>` | `pikalot-agent-linux-amd64.tar.gz`、`pikalot-agent-linux-arm64.tar.gz`、`pikalot-agent-windows-amd64.zip`、`pikalot.sh`、`pikalot.ps1`、`agent-manifest.json`、`SHA256SUMS` |
+| 主控 | `master/Cargo.toml` | `master-v<版本>` | `pikalot-master-linux-amd64.tar.gz`、`pikalot-master-linux-arm64.tar.gz`、`SHA256SUMS` |
+| 节点端 | `agent/Cargo.toml` | `agent-v<版本>` | `pikalot-agent-linux-amd64.tar.gz`、`pikalot-agent-linux-arm64.tar.gz`、`pikalot-agent-windows-amd64.zip`、`agent-manifest.json`、`SHA256SUMS` |
 | 网页 | `web/package.json` | 无 | 无独立资产，构建后嵌入主控 |
 
 - 三个版本号各自递增，格式 `X.Y.Z`。
 - 协议版本的唯一来源为 `agent/protocol/VERSION`：只含一个正整数的单行文件。主控与节点端构建共用，流水线从它读取。
-- 组件文件齐备：主控的专属文件为 `master/Cargo.toml`、`web/package.json`，节点端的专属文件为 `agent/Cargo.toml`、`script/pikalot.ps1`。每个组件的所需文件为其专属文件加 `script/pikalot.sh` 与 `agent/protocol/VERSION`（两者为共用文件，不计入“已开始”）。正式版主控另需 `master/agent-release`（开发版不要求）。组件有任一专属文件但所需文件不全时流水线失败并列出缺失项；专属文件一个都没有时只提示并跳过。正式版选中的组件不齐备时在创建草稿前失败。
+- 组件文件齐备：主控的专属文件为 `master/Cargo.toml`、`web/package.json`，节点端的专属文件为 `agent/Cargo.toml`。每个组件的所需文件为其专属文件加 `agent/protocol/VERSION`。正式版主控另需 `master/agent-release`（开发版不要求）。组件有任一专属文件但所需文件不全时流水线失败并列出缺失项；专属文件一个都没有时只提示并跳过。正式版选中的组件不齐备时在创建草稿前失败。管理脚本独立保存在 `script/`，不属于二进制发布资产。
 - `agent-manifest.json` 内容为 `{"version": "<节点端版本>", "protocol_version": <整数>}`；开发版的 `version` 与标签去掉 `agent-v` 前缀后一致。
 - `master/agent-release` 是只含一行节点端版本号的文本文件。
 - 网页发版即发一版主控：正式版中 `web/package.json` 版本变化时，`master/Cargo.toml` 版本必须同时变化。
@@ -1728,7 +1728,7 @@ NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超
 - 解析既有标签与版本号时不限定提交号位数。
 
 - Pull Request：只做检查与构建验证，不创建发布。
-- 推送 `main`：为有改动的组件发开发版。`agent/` 改动发节点端；`master/` 或 `web/` 改动发主控；`agent/protocol/` 与 `script/` 改动两者都发，节点端在前。
+- 推送 `main`：为有改动的组件发开发版。`agent/` 改动发节点端；`master/` 或 `web/` 改动发主控；`agent/protocol/` 改动两者都发，节点端在前。仅 `script/` 改动不触发二进制发版，用户通过 Raw 更新脚本。
 - 改动基线：各组件取该组件最近一次发布（开发版或正式版，不含草稿）的标签所指提交，与当前提交比较；从未发布过的组件视为有改动。当前提交是基线的祖先时（较旧的运行晚执行）跳过该组件；两者互不为祖先时按历史被改写失败。改动判定忽略 `docs/` 与 `*.md`；重命名按删除加新增计算。
 - 并发：同一 PR 的新运行取消旧运行。推送与正式版使用不同的并发组，二者都不取消进行中的运行；排队中被替换的推送由下一次运行按基线补发。清理任务使用独立并发组且不取消进行中的运行。
 - 正式版：从 `main` 手动触发并选择组件。只在用户要求时发版。
@@ -1738,7 +1738,7 @@ NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超
 
 1. 检查：网页类型检查、lint、测试与构建；Rust 格式、clippy 与测试；crate 依赖方向；`shellcheck`；Windows 节点端检查与 PowerShell 语法检查；版本规则（§11.1）。 组件与版本检测完成后，网页、主控、Linux 节点端、Shell 脚本、Windows 检查使用独立 Runner 并行执行；网页任务负责类型检查、lint 与测试，主控任务独立构建网页（包括默认主题）后执行 Rust 检查，无需等待网页检查任务，也不通过 Actions 构建产物传输网页。
 2. 全部所需检查通过后，主控与节点端可并行创建各自的草稿发布。
-3. 构建并直接上传到草稿，不使用 Actions 构建产物。主控 Linux amd64、arm64，节点端 Linux amd64、arm64 与 Windows amd64 使用独立 Runner 并行构建。各主控任务先构建网页再交叉编译并嵌入，开发版使用前置阶段统一确定的配套节点端版本。Linux 使用 cargo-zigbuild 生成 musl 静态链接产物，缓存 Zig 与 cargo-zigbuild 工具；Windows 节点端用 MSVC，静态链接 C 运行时，`AWS_LC_SYS_PREBUILT_NASM=1`。每个组件的 Linux amd64 任务负责上传共用脚本及节点端清单，各架构只上传自己的二进制包。
+3. 构建并直接上传到草稿，不使用 Actions 构建产物。主控 Linux amd64、arm64，节点端 Linux amd64、arm64 与 Windows amd64 使用独立 Runner 并行构建。各主控任务先构建网页再交叉编译并嵌入，开发版使用前置阶段统一确定的配套节点端版本。Linux 使用 cargo-zigbuild 生成 musl 静态链接产物，缓存 Zig 与 cargo-zigbuild 工具；Windows 节点端用 MSVC，静态链接 C 运行时，`AWS_LC_SYS_PREBUILT_NASM=1`。节点端 Linux amd64 任务另上传节点端清单，各架构只上传自己的二进制包。
 4. 校验草稿资产的名称集合、上传状态、大小与 SHA-256，生成并上传 `SHA256SUMS` 后复核。
 5. 公开发布。两组件同时发版时，主控公开发布必须等待节点端公开发布成功；构建与草稿上传无需等待。说明包含“组件：主控 (dev)”格式的组件与渠道行、流水线运行链接。主控发布说明须有恰好一行“- 配套节点端版本：`<版本>`”，由流水线生成，不手工修改。
 6. 清理：在任一组件发布成功后执行（含正式版发布后），使用独立并发组且不取消进行中的运行。主控开发版只保留最新 1 个，连同标签删除更早的；节点端开发版保留最新 5 个，连同标签删除更早的，但被任一保留的主控发布引用的更早节点端开发版也保留，不计入这 5 个，因此总数可以超过 5。正式版永不删除。保留的主控发布为全部正式版与最新 1 个主控开发版。每个主控发布说明必须恰好有一行“- 配套节点端版本：`<版本>`”，缺失、重复或格式错误时清理失败。

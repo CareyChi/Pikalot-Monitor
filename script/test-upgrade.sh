@@ -37,7 +37,10 @@ fake_command() {
             esac
         done
         if [[ "$OSTYPE" == msys && "${args[0]}" == -d ]]; then
-            mkdir -p -- "${args[${#args[@]}-1]}"
+            local dir
+            for dir in "${args[@]:${#args[@]}-2}"; do
+                [[ "$dir" == -- ]] || mkdir -p -- "$dir"
+            done
         else
             "$real_install" "${args[@]}"
         fi
@@ -82,7 +85,13 @@ fake_command() {
                 fi
                 ;;
             */nexttrace_linux_amd64) cp -- "$fixture/nexttrace" "$3" ;;
-            */pikalot.sh) cp -- "$fixture/release-manager.sh" "$3" ;;
+            https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh)
+                case "$scenario" in
+                    script-download-failure) return 22 ;;
+                    script-invalid) printf '<html>invalid</html>\n' > "$3" ;;
+                    *) cp -- "$fixture/raw-manager.sh" "$3" ;;
+                esac
+                ;;
             http://127.0.0.1:9012/api/v1/health)
                 if [[ "$scenario" == health-failure ]]; then printf '503'; else printf '200'; fi
                 ;;
@@ -338,14 +347,14 @@ esac
 EOF
     local asset="pikalot-$component-linux-amd64.tar.gz"
     tar -czf "$fixture/$asset" -C "$fixture" "pikalot-$component"
-    cp -- "$script_dir/pikalot.sh" "$fixture/release-manager.sh"
-    (cd "$fixture" && sha256sum "$asset" && sha256sum release-manager.sh | sed 's/release-manager\.sh$/pikalot.sh/') > "$fixture/SHA256SUMS"
+    (cd "$fixture" && sha256sum "$asset") > "$fixture/SHA256SUMS"
 
     # 测试副本只替换固定安装路径和虚构 nexttrace 的预期摘要。
     local nexttrace_sha
     nexttrace_sha="$(sha256sum "$fixture/nexttrace")"
     sed -e "s|^readonly OPT_BASE_DIR=.*|readonly OPT_BASE_DIR=\"$fixture/opt\"|" \
         -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$fixture/etc\"|" \
+        -e "s|^readonly PIKA_COMMAND=.*|readonly PIKA_COMMAND=\"$fixture/bin/pika\"|" \
         -e "s|^readonly MASTER_UPDATE_UNIT=.*|readonly MASTER_UPDATE_UNIT=\"$fixture/etc/pikalot-master-update\"|" \
         -e "s|^cd /opt/pikalot/master-update$|cd \"$fixture/opt/master-update\"|" \
         -e "s|^unit=/etc/systemd/system/pikalot-master-update.timer$|unit=\"$fixture/etc/pikalot-master-update.timer\"|" \
@@ -354,6 +363,10 @@ EOF
         -e 's|^readonly NEXTTRACE_URL_BASE=.*|readonly NEXTTRACE_URL_BASE="https://example.com/nexttrace"|' \
         -e "s|^readonly NEXTTRACE_SHA256_AMD64=.*|readonly NEXTTRACE_SHA256_AMD64=\"${nexttrace_sha%% *}\"|" \
         "$(dirname "$0")/pikalot.sh" > "$fixture/pikalot.sh"
+    cp -- "$fixture/pikalot.sh" "$fixture/raw-manager.sh"
+    mkdir -p "$fixture/bin" "$fixture/opt/manager"
+    cp -- "$fixture/pikalot.sh" "$fixture/opt/manager/pikalot.sh"
+    printf '\n# 旧版管理脚本\n' >> "$fixture/opt/manager/pikalot.sh"
 
     local status=0
     local -a options=(--version "$requested_version" --channel dev)
@@ -367,6 +380,18 @@ EOF
         printf 'FAIL %s（预期退出码 %s，实际 %s）\n' "$scenario" "$expected" "$status" >&2
         exit 1
     fi
+    grep -Fxq 'curl https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh' "$events"
+    if grep -Eq '^curl .*/releases/download/.*pikalot\.sh$' "$events"; then return 1; fi
+    case "$scenario" in
+        script-download-failure|script-invalid)
+            grep -Fxq '# 旧版管理脚本' "$fixture/opt/manager/pikalot.sh"
+            if grep -Eq '^systemctl (stop|start)' "$events"; then return 1; fi
+            printf 'PASS %s（退出码 %s）\n' "$scenario" "$status"
+            return
+            ;;
+    esac
+    cmp "$fixture/raw-manager.sh" "$fixture/opt/manager/pikalot.sh"
+    [[ -x "$fixture/bin/pika" ]]
 
     case "$scenario" in
         success|no-migration|agent-success|agent-restarted-success|same-version)
@@ -471,6 +496,8 @@ EOF
 }
 
 run_case success master 0
+run_case script-download-failure master 4
+run_case script-invalid master 4
 run_case download-failure master 1
 run_case checksum-failure master 4
 run_case migration-failure master 1
