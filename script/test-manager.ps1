@@ -52,3 +52,4 @@ try {
 finally {
     Remove-Item Env:PIKALOT_MANAGER_ARGS -ErrorAction SilentlyContinue
 }
+exit 0

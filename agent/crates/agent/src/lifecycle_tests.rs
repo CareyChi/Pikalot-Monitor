@@ -289,7 +289,7 @@ async fn setup_ws(
     fs::write(
         &path,
         format!(
-            "server = '{}'\nsecret = 'fixture-secret'\nuuid = '{TEST_UUID}'\ndisable_force_update = {disable_force_update}\ndisable_remote_uninstall = {disable_remote_uninstall}\n",
+            "server = '{}'\nsecret = 'fixture-secret'\nuuid = '{TEST_UUID}'\ndisable_force_update = {disable_force_update}\ndisable_remote_uninstall = {disable_remote_uninstall}\ndisable_auto_update = true\n",
             listener.local_addr().unwrap()
         ),
     )
@@ -315,7 +315,11 @@ async fn recv_proto(
     loop {
         match peer.next().await.unwrap().unwrap() {
             Message::Binary(bytes) => {
-                return Envelope::decode(bytes.as_ref()).unwrap().payload.unwrap();
+                let payload = Envelope::decode(bytes.as_ref()).unwrap().payload.unwrap();
+                match payload {
+                    Payload::HostInfo(_) | Payload::Metrics(_) | Payload::PublicIp(_) => continue,
+                    _ => return payload,
+                }
             }
             Message::Ping(data) => {
                 peer.send(Message::Pong(data)).await.unwrap();

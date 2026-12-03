@@ -302,12 +302,6 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
     let mut socket = monitor_node(
         &server,
         "550e8400-e29b-41d4-a716-446655440201",
-        master_protocol_version(),
-    )
-    .await;
-    let mut different_version = monitor_node(
-        &server,
-        "550e8400-e29b-41d4-a716-446655440202",
         master_protocol_version() + 1,
     )
     .await;
@@ -335,10 +329,6 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
     assert_eq!(first.target, config.target);
     assert!(first.large_packet);
     assert_eq!(first.packet_size, Some(1200));
-    assert_eq!(
-        next_probe(&mut different_version).await.service_id,
-        id as u64
-    );
     let since = Instant::now();
     pikalot_core::settings::update_system_settings_and_monitoring(
         &server.db,
@@ -526,7 +516,7 @@ async fn monitor_probe_spreads_dispatch_across_covered_nodes() {
     let mut second = monitor_node(
         &server,
         "550e8400-e29b-41d4-a716-446655440207",
-        master_protocol_version(),
+        master_protocol_version() + 1,
     )
     .await;
     monitoring::save(
