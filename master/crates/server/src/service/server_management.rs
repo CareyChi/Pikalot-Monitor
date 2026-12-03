@@ -309,12 +309,19 @@ fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSett
     };
     match os {
         Os::Linux => {
-            let url = sh_quote(&format!("{script_base}/pikalot.sh"));
+            let loader = include_str!("../../../../../script/online.sh")
+                .replace(
+                    "https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh",
+                    &format!("{script_base}/pikalot.sh"),
+                )
+                .replace('\\', "\\\\")
+                .replace('\n', "\\n");
+            let loader = sh_quote(&loader);
             let server = sh_quote(&settings.address);
             let secret = sh_quote(&settings.secret);
             let version = sh_quote(version);
             format!(
-                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && install -d -o root -g root -m 0755 /opt/pikalot/manager && p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX) && trap 'rm -f -- \"$p\"' EXIT && url={url} && {{ if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then if printf '%s\\n' \"$trace\" | grep -Fxq 'loc=CN'; then url=\"https://gh-proxy.org/$url\"; fi; else printf '%s\\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2; fi; }} && curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- \"$url\" && grep -Fxq '# Linux 管理脚本入口。' \"$p\" && bash -n \"$p\" && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
+                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && PIKALOT_AGENT_SECRET={secret} bash -c \"$(printf '%b' {loader})\" pika install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
             )
         }
         Os::Windows => {
@@ -322,8 +329,14 @@ fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSett
             let server = ps_quote(&settings.address);
             let secret = ps_quote(&settings.secret);
             let version = ps_quote(version);
+            let tls = if settings.tls { ", '--tls'" } else { "" };
+            let channel = if channel.is_empty() {
+                ""
+            } else {
+                ", '--channel', 'dev'"
+            };
             format!(
-                "& {{ $dir = Join-Path $env:ProgramFiles 'Pikalot Manager'; New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null; $p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1'); $prev = $env:PIKALOT_AGENT_SECRET; try {{ $url = {url}; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; try {{ $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content; if ($trace -cmatch '(?m)^loc=CN\\r?$') {{ $url = 'https://gh-proxy.org/' + $url }} }} catch {{ Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }}; Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri $url -OutFile $p; $env:PIKALOT_AGENT_SECRET = {secret}; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p install agent --server {server}{tls} --version {version}{channel} --non-interactive; if ($LASTEXITCODE -ne 0) {{ throw 'Pikalot installation failed' }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev; if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p }} }} }}"
+                r#"& {{ $prev = $env:PIKALOT_AGENT_SECRET; try {{ $url = {url}; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $prefix = ''; try {{ $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content; if ($trace -cmatch '(?m)^loc=CN\r?$') {{ $prefix = 'https://gh-proxy.org/' }} }} catch {{ Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }}; $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop -Headers @{{ 'Cache-Control' = 'no-cache' }} -Uri ($prefix + $url); $code = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()).TrimStart([char]0xFEFF); if (-not $code.StartsWith('# Pikalot Windows 节点端管理脚本。')) {{ throw '管理脚本内容无效' }}; . ([ScriptBlock]::Create($code)); $script:GitHubProxyPrefix = $prefix; $script:GitHubProxyReady = $true; $env:PIKALOT_AGENT_SECRET = {secret}; $rc = Invoke-PikalotMain -CliArgs @('install', 'agent', '--server', {server}{tls}, '--version', {version}{channel}, '--non-interactive'); if ($rc -ne 0) {{ throw "Pikalot installation failed ($rc)" }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev }} }}"#
             )
         }
     }
@@ -699,11 +712,11 @@ mod tests {
         assert!(linux.contains(
             "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi"
         ));
-        assert!(linux.contains("url='https://example.com/project/pikalot.sh'"));
-        assert!(linux.contains("https://gh-proxy.org/$url"));
-        assert!(linux
-            .contains("curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- \"$url\""));
-        assert!(linux.contains("mktemp /opt/pikalot/manager/.bootstrap.XXXXXX"));
+        assert!(linux.contains("https://example.com/project/pikalot.sh"));
+        assert!(linux.contains("https://gh-proxy.org/"));
+        assert!(linux.contains("code=$(curl -fsSL"));
+        assert!(linux.contains("source <(printf"));
+        assert!(!linux.contains("mktemp") && !linux.contains("/opt/pikalot/manager"));
         assert!(!linux.contains("/releases/download/"));
         assert!(linux.contains(r"PIKALOT_AGENT_SECRET='fake'\''$(example);$env:VAR'"));
         assert!(linux.contains("install agent --server 'example.com:443' --tls --version '1.2.3+abcdef0' --channel dev --non-interactive"));
@@ -712,13 +725,13 @@ mod tests {
         settings.address = "example'quoted.com:8008".into();
         let windows = command(Os::Windows, repo, "1.2.3", &settings);
         assert!(windows.contains("$url = 'https://example.com/project/pikalot.ps1'"));
-        assert!(windows.contains("$url = 'https://gh-proxy.org/' + $url"));
-        assert!(windows.contains("-Uri $url -OutFile $p"));
-        assert!(windows.contains("Join-Path $env:ProgramFiles 'Pikalot Manager'"));
+        assert!(windows.contains("$prefix = 'https://gh-proxy.org/'"));
+        assert!(windows.contains("[ScriptBlock]::Create($code)"));
+        assert!(!windows.contains("-OutFile") && !windows.contains("Pikalot Manager"));
         assert!(!windows.contains("/releases/download/"));
         assert!(windows.contains("$env:PIKALOT_AGENT_SECRET = 'fake''$(example);$env:VAR'"));
         assert!(windows.contains(
-            "install agent --server 'example''quoted.com:8008' --version '1.2.3' --non-interactive"
+            "'install', 'agent', '--server', 'example''quoted.com:8008', '--version', '1.2.3', '--non-interactive'"
         ));
         assert!(!windows.contains("--tls") && !windows.contains("--channel"));
         assert_eq!(windows.lines().count(), 1);

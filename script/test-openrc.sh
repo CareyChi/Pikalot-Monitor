@@ -30,7 +30,8 @@ curl() {
     local url="${!#}"
     case "$url" in
         https://blog.cloudflare.com/cdn-cgi/trace) printf 'ip=192.0.2.1\nloc=JP\n' ;;
-        */pikalot-*-linux-amd64.tar.gz|*/SHA256SUMS|*/pikalot.sh|*/nexttrace_linux_amd64)
+        */pikalot.sh) cat -- "$fixture/pikalot.sh" ;;
+        */pikalot-*-linux-amd64.tar.gz|*/SHA256SUMS|*/nexttrace_linux_amd64)
             cp -- "$fixture/${url##*/}" "$3"
             ;;
         http://127.0.0.1:8008/*) command curl "$@" ;;
@@ -39,7 +40,7 @@ curl() {
 }
 export -f curl
 
-manager() { bash "$fixture/pikalot.sh" "$@"; }
+manager() { bash "$script_dir/online.sh" "$@"; }
 
 wait_file() {
     local file="$1" expected="$2" i
@@ -69,8 +70,8 @@ fi
 
 service="pikalot-$component"
 [[ -L "/etc/runlevels/default/$service" && -x "/etc/init.d/$service" ]]
-[[ -x /usr/local/bin/pika && -x /opt/pikalot/manager/pikalot.sh ]]
-cmp "$fixture/pikalot.sh" /opt/pikalot/manager/pikalot.sh
+[[ -x /usr/local/bin/pika && ! -e /opt/pikalot/manager/pikalot.sh ]]
+grep -Fq ' manage "$@"' /usr/local/bin/pika
 manager() { /usr/local/bin/pika "$@"; }
 manager status "$component" --json | grep -q '"service":"running"'
 manager logs "$component" --lines 5
@@ -85,4 +86,5 @@ manager status "$component" --json | grep -q '"service":"running"'
 manager uninstall "$component" --purge --yes
 [[ ! -e "/opt/pikalot/$component" && ! -e "/etc/pikalot/$component.toml" ]]
 [[ ! -e "/etc/init.d/$service" && ! -L "/etc/runlevels/default/$service" ]]
+[[ ! -e /usr/local/bin/pika && ! -e /opt/pikalot/manager/pikalot.sh ]]
 printf 'PASS: Alpine %s OpenRC %s\n' "$(cat /etc/alpine-release)" "$component"

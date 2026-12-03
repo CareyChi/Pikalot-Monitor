@@ -1,3 +1,5 @@
+#[path = "../../../../script/manager.rs"]
+mod manager;
 #[cfg(test)]
 mod oauth_config_tests;
 pub mod service;
@@ -255,6 +257,10 @@ fn password_from_file(contents: &str) -> &str {
         .unwrap_or(contents)
 }
 fn main() -> ExitCode {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "manage") {
+        return manager::run(&args[1..]);
+    }
     match run(&env::args().skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

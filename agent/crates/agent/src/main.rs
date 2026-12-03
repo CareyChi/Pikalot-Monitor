@@ -3,6 +3,9 @@ use std::{ffi::OsString, process::ExitCode};
 use pikalot_agent::{run, run_uninstall_apply, run_update_apply, version_line, Agent, Config};
 use tracing_subscriber::{filter::dynamic_filter_fn, prelude::*};
 
+#[path = "../../../../script/manager.rs"]
+mod manager;
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 
@@ -12,6 +15,7 @@ fn main() -> ExitCode {
     }
 
     match args.first().and_then(|arg| arg.to_str()) {
+        Some("manage") => return manager::run(&args[1..]),
         Some("update-apply") => {
             if let Err(error) = run_update_apply(args.into_iter().skip(1)) {
                 eprintln!("节点端更新应用失败：{error}");

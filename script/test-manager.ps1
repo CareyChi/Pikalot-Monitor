@@ -1,62 +1,54 @@
-﻿# Windows 管理脚本独立更新测试（不修改系统 PATH 或真实安装目录）。
+﻿# 在线脚本执行测试：只使用内存中的响应，不接触真实安装目录。
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$testState = @{ Region = 'JP'; Mode = 'ok'; Calls = 0; Prefix = ''; Result = '' }
+$env:PIKALOT_MANAGER_ARGS = '["upgrade","agent","--channel","dev"]'
 
-if (-not $env:ProgramFiles) { $env:ProgramFiles = $PSScriptRoot }
-if (-not $env:ProgramData) { $env:ProgramData = $PSScriptRoot }
-. (Join-Path $PSScriptRoot 'pikalot.ps1')
-$testDir = Join-Path ([IO.Path]::GetTempPath()) ('pikalot-manager-test-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $testDir | Out-Null
-try {
-    $script:ManagerDir = Join-Path $testDir 'manager'
-    $script:ManagerPath = Join-Path $script:ManagerDir 'pikalot.ps1'
-    $script:RawFixture = Join-Path $testDir 'raw.ps1'
-    $script:DownloadMode = 'ok'
-    $script:EntryCalls = 0
-    $script:DownloadCalls = 0
-    $script:TestRegion = 'JP'
-    $source = Join-Path $PSScriptRoot 'pikalot.ps1'
-    Copy-Item -LiteralPath $source -Destination $script:RawFixture
-
-    function Invoke-WebRequest {
-        param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $Headers, $ErrorAction)
-        if ($Uri -eq 'https://blog.cloudflare.com/cdn-cgi/trace') { return @{ Content = "ip=192.0.2.1`nloc=$script:TestRegion`n" } }
-        $prefix = if ($script:TestRegion -eq 'CN') { 'https://gh-proxy.org/' } else { '' }
-        if ($Uri -ne ($prefix + 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1')) { throw "Unexpected URL: $Uri" }
-        $script:DownloadCalls++
-        if ($script:DownloadMode -eq 'offline') { throw 'Simulated connection failure' }
-        if ($script:DownloadMode -eq 'invalid') {
-            [IO.File]::WriteAllText($OutFile, '<html>invalid</html>')
-            return
+function Invoke-WebRequest {
+    param($Uri, [switch]$UseBasicParsing, $TimeoutSec, $Headers)
+    if ($Uri -eq 'https://blog.cloudflare.com/cdn-cgi/trace') {
+        return @{ Content = "ip=192.0.2.1`nloc=$($testState.Region)`n" }
+    }
+    $expected = $testState.Prefix + 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
+    if ($Uri -ne $expected) { throw "Unexpected URL: $Uri" }
+    $testState.Calls++
+    if ($testState.Mode -eq 'offline') { throw 'Simulated connection failure' }
+    $code = switch ($testState.Mode) {
+        'invalid' { '<html>invalid</html>' }
+        'syntax' { "# Pikalot Windows 节点端管理脚本。`nfunction {" }
+        default {
+            @'
+# Pikalot Windows 节点端管理脚本。
+function Invoke-PikalotMain {
+    param([object[]]$CliArgs)
+    $testState.Result = ($CliArgs -join ' ') + '|' + $script:GitHubProxyPrefix + '|' + $script:GitHubProxyReady
+    return 0
+}
+'@
         }
-        Copy-Item -LiteralPath $script:RawFixture -Destination $OutFile
     }
-    function Install-PikalotManagerEntry { $script:EntryCalls++ }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($code)
+    return @{ RawContentStream = [IO.MemoryStream]::new($bytes) }
+}
 
-    if (-not (Update-PikalotManager -SourcePath $source)) { throw 'Bootstrap must relaunch installed manager' }
-    $script:TestRegion = 'CN'
-    if ((Get-FileHash $source).Hash -ne (Get-FileHash $script:ManagerPath).Hash) { throw 'Bootstrap content mismatch' }
-    if (Update-PikalotManager -SourcePath $script:ManagerPath) { throw 'Unchanged manager must not relaunch' }
-
-    $script:TestRegion = 'JP'
-    [IO.File]::AppendAllText($script:RawFixture, "`r`n# newer independent manager`r`n")
-    if (-not (Update-PikalotManager -SourcePath $script:ManagerPath)) { throw 'Changed manager must relaunch' }
-    $expected = (Get-FileHash $script:RawFixture).Hash
-    if ((Get-FileHash $script:ManagerPath).Hash -ne $expected) { throw 'Updated content mismatch' }
-
-    foreach ($mode in @('offline','invalid')) {
-        $script:DownloadMode = $mode
-        $failed = $false
-        try { [void](Update-PikalotManager -SourcePath $script:ManagerPath) }
-        catch { $failed = $true }
-        if (-not $failed) { throw "Upgrade must fail for $mode" }
-        if ((Get-FileHash $script:ManagerPath).Hash -ne $expected) { throw "Manager overwritten for $mode" }
-        if (Update-PikalotManager -SourcePath $script:ManagerPath -AllowOffline) { throw 'Offline menu must retain local manager' }
+try {
+    foreach ($region in @('JP','CN')) {
+        $testState.Region = $region
+        $testState.Prefix = if ($region -eq 'CN') { 'https://gh-proxy.org/' } else { '' }
+        & (Join-Path $PSScriptRoot 'online.ps1')
+        if ($LASTEXITCODE -ne 0 -or $testState.Result -ne ('upgrade agent --channel dev|' + $testState.Prefix + '|True')) {
+            throw "Online invocation failed for $region"
+        }
     }
-    if ($script:EntryCalls -ne 3 -or $script:DownloadCalls -ne 7) { throw 'Unexpected refresh counts' }
-    if (@(Get-ChildItem -LiteralPath $script:ManagerDir -Force).Count -ne 1) { throw 'Staged update files were not cleaned' }
-    Write-Output 'PASS Windows manager bootstrap, update, unchanged, failure and offline menu'
+    foreach ($mode in @('offline','invalid','syntax')) {
+        $testState.Mode = $mode
+        $testState.Result = ''
+        & (Join-Path $PSScriptRoot 'online.ps1')
+        if ($LASTEXITCODE -ne 4 -or $testState.Result) { throw "Expected no execution for $mode" }
+    }
+    if ($testState.Calls -ne 5) { throw 'Unexpected download count' }
+    Write-Output 'PASS Windows online manager execution, region selection, download failure and syntax validation'
 }
 finally {
-    Remove-Item -LiteralPath $testDir -Recurse -Force
+    Remove-Item Env:PIKALOT_MANAGER_ARGS -ErrorAction SilentlyContinue
 }

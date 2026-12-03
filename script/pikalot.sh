@@ -10,8 +10,8 @@ readonly EXIT_VERIFY=4
 
 readonly REPO_URL="https://github.com/CareyChi/Pikalot-Monitor"
 readonly REPO_API_URL="https://api.github.com/repos/CareyChi/Pikalot-Monitor"
-readonly MANAGER_RAW_URL="https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh"
 GITHUB_PROXY_PREFIX=""
+GITHUB_PROXY_READY=0
 
 readonly OPT_BASE_DIR="/opt/pikalot"
 readonly ETC_BASE_DIR="/etc/pikalot"
@@ -130,9 +130,59 @@ write_manager_launcher() {
     local target="$1" candidate
     candidate="$(mktemp "${target%/*}/.pika.XXXXXX")" || return 1
     TMP_FILES+=("$candidate")
-    printf '#!/bin/bash\n# Pikalot manager launcher\nexec /bin/bash %q "$@"\n' "$MANAGER_SCRIPT" > "$candidate" || return 1
+    if [[ "$target" == "$PIKA_COMMAND" ]]; then
+        {
+            printf '#!/bin/bash\n# Pikalot manager launcher\n'
+            printf 'if [[ -x %q ]]; then exec %q manage "$@"; fi\n' "$MASTER_BIN" "$MASTER_BIN"
+            printf 'if [[ -x %q ]]; then exec %q manage "$@"; fi\n' "$AGENT_BIN" "$AGENT_BIN"
+            printf 'printf "Pikalot 未安装。\\n" >&2\nexit 1\n'
+        } > "$candidate" || return 1
+    else
+        cat > "$candidate" <<'PIKALOT_ONLINE' || return 1
+#!/usr/bin/env bash
+# 在线获取管理命令，完整校验后在内存中执行，保留终端输入。
+set -euo pipefail
+url='https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh'
+prefix=''
+if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then
+    if grep -Fxq 'loc=CN' <<< "$trace"; then prefix='https://gh-proxy.org/'; fi
+else
+    printf '%s\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2
+fi
+if ! code=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "${prefix}${url}") ||
+    [[ "$code" != *$'\n# Linux 管理脚本入口。\n'* ]] || ! printf '%s\n' "$code" | /bin/bash -n; then
+    printf '%s\n' '管理脚本下载或校验失败' >&2
+    exit 4
+fi
+# shellcheck disable=SC1090
+source <(printf '%s\n' "$code")
+# shellcheck disable=SC2034
+GITHUB_PROXY_PREFIX="$prefix"
+# shellcheck disable=SC2034
+GITHUB_PROXY_READY=1
+main "$@"
+PIKALOT_ONLINE
+    fi
     if [[ ! -f "$target" ]] || ! cmp -s -- "$candidate" "$target"; then
         chmod 0755 -- "$candidate" && mv -fT -- "$candidate" "$target" || return 1
+    fi
+}
+
+sync_manager_entry() {
+    if [[ -x "$MASTER_BIN" || -x "$AGENT_BIN" ]]; then
+        install -d -o root -g root -m 0755 -- "${PIKA_COMMAND%/*}" || return 1
+        if [[ -e "$PIKA_COMMAND" || -L "$PIKA_COMMAND" ]] &&
+            ! grep -Fxq '# Pikalot manager launcher' "$PIKA_COMMAND"; then
+            err "$PIKA_COMMAND 已被其他程序占用"
+            return 1
+        fi
+        write_manager_launcher "$PIKA_COMMAND" || return 1
+    elif [[ -f "$PIKA_COMMAND" ]] && grep -Fxq '# Pikalot manager launcher' "$PIKA_COMMAND"; then
+        rm -f -- "$PIKA_COMMAND" || return 1
+    fi
+    rm -f -- "$MANAGER_SCRIPT" || return 1
+    if [[ -d "$MANAGER_DIR" ]]; then
+        rmdir -- "$MANAGER_DIR" 2>/dev/null || true
     fi
 }
 
@@ -145,49 +195,6 @@ configure_github_proxy() {
     fi
     if grep -Fxq 'loc=CN' <<< "$trace"; then
         GITHUB_PROXY_PREFIX="https://gh-proxy.org/"
-    fi
-}
-
-refresh_manager() {
-    check_linux_os
-    check_root
-    if [[ -f /etc/alpine-release ]] && ! apk info -e coreutils >/dev/null 2>&1; then
-        apk add --no-cache coreutils || die "$EXIT_ENV" "安装管理脚本依赖失败"
-    fi
-    check_commands curl cmp mktemp install
-    configure_github_proxy
-    install -d -o root -g root -m 0755 -- "$MANAGER_DIR" "${PIKA_COMMAND%/*}" ||
-        die "$EXIT_FAIL" "创建管理脚本目录失败"
-    if [[ -e "$PIKA_COMMAND" || -L "$PIKA_COMMAND" ]] &&
-        ! grep -Fxq '# Pikalot manager launcher' "$PIKA_COMMAND"; then
-        die "$EXIT_FAIL" "$PIKA_COMMAND 已被其他程序占用"
-    fi
-    local candidate changed=0
-    candidate="$(mktemp "$MANAGER_DIR/.pikalot.XXXXXX")" || die "$EXIT_FAIL" "创建管理脚本更新文件失败"
-    TMP_FILES+=("$candidate")
-    if ! curl -fsSL -o "$candidate" --proto '=https' --proto-redir '=https' \
-        --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "${GITHUB_PROXY_PREFIX}${MANAGER_RAW_URL}" ||
-        ! grep -Fxq '# Linux 管理脚本入口。' "$candidate" || ! /bin/bash -n "$candidate"; then
-        if (( $# == 0 )) && [[ "${BASH_SOURCE[0]}" -ef "$MANAGER_SCRIPT" ]]; then
-            err "无法检查管理脚本更新，使用本地脚本；安装和升级仍需在线检查。"
-            return
-        fi
-        die "$EXIT_VERIFY" "管理脚本下载或校验失败"
-    fi
-    if [[ ! -f "$MANAGER_SCRIPT" ]] || ! cmp -s -- "$candidate" "$MANAGER_SCRIPT"; then
-        if ! chmod 0755 -- "$candidate" || ! mv -fT -- "$candidate" "$MANAGER_SCRIPT"; then
-            die "$EXIT_FAIL" "替换管理脚本失败"
-        fi
-        changed=1
-        printf '管理脚本已更新。\n'
-    fi
-    write_manager_launcher "$PIKA_COMMAND" || die "$EXIT_FAIL" "安装 pika 命令失败"
-    if [[ -d "$MASTER_UPDATE_DIR" ]]; then
-        write_manager_launcher "$MASTER_UPDATE_DIR/manager.sh" || die "$EXIT_FAIL" "迁移主控更新入口失败"
-    fi
-    if (( changed )) || [[ ! "${BASH_SOURCE[0]}" -ef "$MANAGER_SCRIPT" ]]; then
-        cleanup
-        exec /bin/bash "$MANAGER_SCRIPT" "$@"
     fi
 }
 
@@ -2344,6 +2351,7 @@ cmd_install_master() {
     fi
     install_master_update_service ||
         fail_master_install "安装主控升级服务" "无法设置更新请求入口"
+    sync_manager_entry || fail_master_install "安装管理入口" "无法设置 pika 命令"
 
     printf '\n主控 v%s 安装完成并已启动。\n' "$target_version"
     if (( config_existed == 1 )); then
@@ -2546,6 +2554,8 @@ cmd_install_agent() {
     if ! service_enable "$AGENT_SERVICE"; then
         fail_agent_install "启动服务" "启动 ${AGENT_SERVICE} 失败"
     fi
+
+    sync_manager_entry || fail_agent_install "安装管理入口" "无法设置 pika 命令"
 
     if (( config_existed == 1 && tls_explicit == 0 )); then
         printf '节点端 v%s 安装完成并已启动（主控: %s，其余未指定配置项已沿用原值）。\n' \
@@ -2810,6 +2820,7 @@ cmd_upgrade() {
                 die "$EXIT_FAIL" "安装主控升级服务失败"
             fi
         fi
+        sync_manager_entry || die "$EXIT_FAIL" "安装管理入口失败"
         printf '%s 已是最新版本（当前 v%s）。\n' "$component" "$current_version"
         return "$EXIT_OK"
     fi
@@ -2898,6 +2909,7 @@ cmd_upgrade() {
         install_master_update_service ||
             die "$EXIT_FAIL" "安装主控升级服务失败"
     fi
+    sync_manager_entry || die "$EXIT_FAIL" "安装管理入口失败"
     printf '%s 已从 v%s 升级到 v%s。\n' "$component" "$current_version" "$target_version"
     exit "$EXIT_OK"
 }
@@ -2993,6 +3005,8 @@ cmd_uninstall() {
         fi
     fi
 
+    sync_manager_entry || die "$EXIT_FAIL" "清理管理入口失败"
+    rmdir -- "$OPT_BASE_DIR" 2>/dev/null || true
     if (( purge == 1 )); then
         printf '%s 已卸载并清除配置与数据。\n' "$component"
     else
@@ -3293,23 +3307,6 @@ prompt_yes_no_default_no() {
     done
 }
 
-uninstall_interactive() {
-    local component="$1"
-    local label="主控"
-    if [[ "$component" == "agent" ]]; then
-        label="节点端"
-    fi
-    if ! prompt_yes_no_default_no "确认卸载${label}？"; then
-        printf '已取消卸载。\n'
-        return "$EXIT_OK"
-    fi
-    local purge=0
-    if prompt_yes_no_default_no "是否同时删除配置与数据（--purge）？"; then
-        purge=1
-    fi
-    cmd_uninstall "$component" "$purge"
-}
-
 logs_interactive() {
     local component="$1"
     local lines=""
@@ -3423,99 +3420,23 @@ config_agent_interactive() {
     cmd_config_agent_set "${key}=${val}"
 }
 
-run_menu_action() {
-    local rc=0
-    (
-        TMP_FILES=()
-        TMP_DIRS=()
-        trap cleanup EXIT
-        "$@"
-    ) || rc=$?
-    return "$rc"
-}
-
-run_interactive_menu() {
-    local choice=""
-    while true; do
-        printf '\n=== Pikalot 管理菜单 ===\n'
-        printf '[主控 (master)]\n'
-        printf ' 1. 安装主控 (install)\n'
-        printf ' 2. 升级主控 (upgrade)\n'
-        printf ' 3. 卸载主控 (uninstall)\n'
-        printf ' 4. 启动主控 (start)\n'
-        printf ' 5. 停止主控 (stop)\n'
-        printf ' 6. 重启主控 (restart)\n'
-        printf ' 7. 查看主控状态 (status)\n'
-        printf ' 8. 查看主控日志 (logs)\n'
-        printf ' 9. 查看/修改主控配置 (config)\n'
-        printf '\n[节点端 (agent)]\n'
-        printf '10. 安装节点端 (install)\n'
-        printf '11. 升级节点端 (upgrade)\n'
-        printf '12. 卸载节点端 (uninstall)\n'
-        printf '13. 启动节点端 (start)\n'
-        printf '14. 停止节点端 (stop)\n'
-        printf '15. 重启节点端 (restart)\n'
-        printf '16. 查看节点端状态 (status)\n'
-        printf '17. 查看节点端日志 (logs)\n'
-        printf '18. 查看/修改节点端配置 (config)\n'
-        printf '\n 0. 退出\n'
-        printf '请选择操作 [0-18]: '
-
-        if ! IFS= read -r choice; then
-            printf '\n'
-            return "$EXIT_OK"
-        fi
-        choice="$(trim_whitespace "$choice")"
-
-        case "$choice" in
-            1)  run_menu_action /bin/bash "$MANAGER_SCRIPT" --interactive-install master || true ;;
-            2)  run_menu_action /bin/bash "$MANAGER_SCRIPT" upgrade master || true ;;
-            3)  run_menu_action uninstall_interactive master || true ;;
-            4)  run_menu_action cmd_service_action start master || true ;;
-            5)  run_menu_action cmd_service_action stop master || true ;;
-            6)  run_menu_action cmd_service_action restart master || true ;;
-            7)  run_menu_action cmd_status master 0 || true ;;
-            8)  run_menu_action logs_interactive master || true ;;
-            9)  run_menu_action config_master_interactive || true ;;
-            10) run_menu_action /bin/bash "$MANAGER_SCRIPT" --interactive-install agent || true ;;
-            11) run_menu_action /bin/bash "$MANAGER_SCRIPT" upgrade agent || true ;;
-            12) run_menu_action uninstall_interactive agent || true ;;
-            13) run_menu_action cmd_service_action start agent || true ;;
-            14) run_menu_action cmd_service_action stop agent || true ;;
-            15) run_menu_action cmd_service_action restart agent || true ;;
-            16) run_menu_action cmd_status agent 0 || true ;;
-            17) run_menu_action logs_interactive agent || true ;;
-            18) run_menu_action config_agent_interactive || true ;;
-            0)  return "$EXIT_OK" ;;
-            *)  err "无效选项: ${choice}" ;;
-        esac
-    done
-}
-
 main() {
     check_bash_version
 
     if (( $# == 0 )); then
-        if [[ -t 0 && -t 1 ]]; then
-            refresh_manager
-            run_interactive_menu
-            return "$?"
-        else
-            die "$EXIT_ARG" "非终端环境不支持交互菜单，请指定命令与组件"
-        fi
+        die "$EXIT_ARG" "请指定 install、upgrade 或 uninstall 及组件；已安装时输入 pika 打开菜单"
     fi
-
     case "$1" in
-        install|upgrade|bootstrap|--interactive-install) refresh_manager "$@" ;;
+        install|upgrade|--interactive-install)
+            if (( GITHUB_PROXY_READY == 0 )); then configure_github_proxy; fi ;;
     esac
-    if [[ "$*" == bootstrap ]]; then
-        printf '管理脚本已就绪，输入 pika 打开菜单。\n'
-        return "$EXIT_OK"
-    fi
-    if [[ "$1" == --interactive-install && $# == 2 && -t 0 && -t 1 ]]; then
-        case "$2" in
-            master) install_master_interactive; return ;;
-            agent) install_agent_interactive; return ;;
+    if [[ "$1" == --interactive-* && $# == 2 && -t 0 && -t 1 ]]; then
+        case "$1:$2" in
+            --interactive-install:master) install_master_interactive; return ;;
+            --interactive-install:agent) install_agent_interactive; return ;;
+            --interactive-logs:master|--interactive-logs:agent) logs_interactive "$2"; return ;;
+            --interactive-config:master) config_master_interactive; return ;;
+            --interactive-config:agent) config_agent_interactive; return ;;
         esac
     fi
 

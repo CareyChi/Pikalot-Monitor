@@ -10,49 +10,16 @@
 
 ## 2. 用法
 
-首次使用或从旧版管理脚本迁移时，在 root SSH 终端执行：
+首次安装、更新与卸载使用 [README.md](../README.md) 的在线命令。Linux 使用 root 终端，Windows 使用管理员 PowerShell。脚本从 GitHub Raw main 分支完整下载到内存，校验入口及语法后执行；不创建管理脚本文件，也不依赖本机旧版脚本。
 
-```bash
-if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi
-install -d -o root -g root -m 0755 /opt/pikalot/manager
-p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX)
-url='https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh'
-if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then
-    if printf '%s\n' "$trace" | grep -Fxq 'loc=CN'; then url="https://gh-proxy.org/$url"; fi
-else
-    printf '%s\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2
-fi
-curl -fsSL -o "$p" --proto '=https' --proto-redir '=https' "$url" && bash -n "$p" && bash "$p" bootstrap
-rm -f -- "$p"
-```
+安装或升级成功后，Linux 的 `/usr/local/bin/pika` 是仅负责转发参数的固定入口，优先调用已安装的主控，否则调用节点端的 `manage` 子命令。Windows 的 `pika.cmd` 调用节点端的 `manage` 子命令，并通过系统 PATH 提供入口。完整菜单随二进制发布；无参数的 `pika` 不需要联网。菜单选择操作后才在线执行脚本的相应命令；交互式安装、日志、配置的参数询问仍由对应命令处理。更新及卸载后重新执行 `pika` 进入当前版本菜单。Windows 更新与卸载由独立 PowerShell 进程等待菜单进程退出后执行，终端直接在线命令仍同步返回操作结果。
 
-Windows 在管理员 PowerShell 执行：
+从旧版本迁移时，成功安装或更新后替换旧 `pika` 入口并删除旧持久化管理脚本。卸载最后一个组件时移除入口。主控后台更新服务保留 root 权限的请求处理与调度，通过独立的在线执行入口获取脚本，不依赖主控二进制能否运行；不使用本地缓存。若已安装的历史二进制尚无 `manage` 子命令，或旧版节点通过二进制自动更新保留了旧入口，请使用 README 在线命令更新一次以迁移入口。
 
-```powershell
-$dir = Join-Path $env:ProgramFiles 'Pikalot Manager'
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-$p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1')
-try {
-    $url = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    try {
-        $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content
-        if ($trace -cmatch '(?m)^loc=CN\r?$') { $url = 'https://gh-proxy.org/' + $url }
-    } catch { Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }
-    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri $url -OutFile $p
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p bootstrap
-} finally {
-    Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
-}
-```
-
-Linux 安装至 `/opt/pikalot/manager/pikalot.sh`，命令入口为 `/usr/local/bin/pika`；Windows 安装至 `%ProgramFiles%\Pikalot Manager\pikalot.ps1`，同目录的 `pika.cmd` 通过系统 PATH 提供命令入口（重新打开管理员 CMD 后生效）。安装、升级及打开交互菜单前检查 GitHub Raw 的 main 分支管理脚本，下载至管理目录、语法检查并按内容比较后原子替换；有新脚本时转由新版执行原命令。离线时已安装的脚本仍可打开菜单、执行维护操作，但安装或升级要求在线检查成功。脚本与主控、节点端的版本及发布渠道无关；旧版主控的后台更新入口在首次迁移时切换到该管理脚本。卸载组件不会删除管理入口。
-
-首次下载管理脚本，以及管理脚本检查更新、查询 GitHub Release、下载组件、SHA256SUMS 与 nexttrace 时，按本机公网出口 IP 地区选择下载方式。通过 Cloudflare trace 的 `loc` 判断，仅 `CN` 使用 `https://gh-proxy.org/` 加在原始 GitHub URL 前；其余地区直连。每次管理脚本进程仅查询一次；查询失败时提示并保持直连。不改变下载后的校验流程。
+脚本及下载组件、SHA256SUMS 与 nexttrace 按本机公网出口 IP 地区选择下载方式；仅 Cloudflare trace 的 `loc=CN` 使用 `https://gh-proxy.org/` 加在原始 GitHub URL 前；其余地区直连。查询失败时提示并保持直连。不改变组件下载后的校验流程。
 
 ```
 pika                                        交互菜单（仅终端；Windows 仅节点端）
-pika bootstrap                              单独安装或更新管理脚本
 pika <命令> <master|agent> [参数]             无头调用（Windows 仅节点端）
 ```
 
@@ -66,7 +33,7 @@ pika <命令> <master|agent> [参数]             无头调用（Windows 仅节�
 | `logs` | ✓ | ✓ | `--lines N`、`--follow` |
 | `config` | ✓ | ✓ | 查看（密钥打码）与修改配置项 |
 
-交互菜单按“主控”“节点端”两组列出上述命令，最终调用与无头模式相同的函数。`pikalot.ps1` 只管理节点端，命令与上表 agent 列一致，交互菜单只显示节点端一组。
+程序内置交互菜单按主控、节点端分组，Windows 只显示节点端。脚本提供上述无头命令及单次操作的交互参数询问，不包含管理菜单。
 
 ## 3. 参数
 
@@ -134,11 +101,11 @@ Linux 主控安装按下列顺序执行。`init` 以 `pikalot` 用户运行，�
 - 安装目录为 `%ProgramFiles%\Pikalot Agent`，配置与密钥目录为 `%ProgramData%\Pikalot Agent`，服务名为 `PikalotAgent`。服务以 LocalSystem 运行，开机自动启动。
 - 需要管理员权限。配置与密钥文件仅 SYSTEM 与 Administrators 可访问（移除继承的 ACL，只授予这两组）。
 - 参数、退出码、密钥传入方式（环境变量或文件）与 Linux 节点端相同。下载后先校验 `SHA256SUMS`，通过后才解包与替换。
-- 不带命令调用时启动交互菜单，询问项与默认值与 Linux 节点端一致（“是否使用 TLS”默认“否”）。
+- `pika` 由节点端程序提供交互菜单，询问项与默认值与 Linux 节点端一致（“是否使用 TLS”默认“否”）。
 
 ## 4. 行为要求
 
-- 带命令调用即为无头模式。无头模式、无终端或指定 `--non-interactive` 时**不读取任何输入**；缺少必填参数时报出参数名并退出。参数有默认值时缺省取默认值。
+- 普通带命令调用为无头模式。无头模式、无终端或指定 `--non-interactive` 时不读取输入；缺少必填参数时报出参数名并退出。程序菜单仅在终端调用单次操作的交互参数入口。
 - 卸载与 `--purge` 在无头模式下必须带 `--yes`。
 - 退出码：0 成功；1 执行失败；2 参数错误；3 环境不满足；4 校验失败。
 - 重复 `install` 已安装组件时报告现状并退出 1，提示用 `upgrade`。组件的服务或程序目录存在即为已安装。
@@ -206,7 +173,7 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 
 ## 5. 后台安装命令
 
-后台生成的节点安装命令从 GitHub Raw 的 main 分支下载独立管理脚本至管理目录，通过节点端无头参数安装主控配套的节点端二进制版本（`--version`；开发版另带 `--channel dev`）。`--server` 与 `--tls` 取自系统设置中的节点对接地址与节点是否使用 TLS，连接密钥经环境变量传入。修改这两项设置后，已安装节点按连接设置迁移流程更新（[architecture.md](architecture.md) §4.4）；之后生成的命令使用最新设置。安装命令分 Linux 与 Windows 两项：Linux 命令调用 `pikalot.sh`，Windows 命令调用 `pikalot.ps1`，参数与环境变量相同。
+后台生成的节点安装命令从 GitHub Raw 的 main 分支获取独立管理脚本到内存并执行，通过节点端无头参数安装主控配套的节点端二进制版本（`--version`；开发版另带 `--channel dev`）。`--server` 与 `--tls` 取自系统设置中的节点对接地址与节点是否使用 TLS，连接密钥经环境变量传入。修改这两项设置后，已安装节点按连接设置迁移流程更新（[architecture.md](architecture.md) §4.4）；之后生成的命令使用最新设置。安装命令分 Linux 与 Windows 两项：Linux 在 Bash 中执行完整脚本内容，Windows 在 PowerShell 中执行 ScriptBlock，参数与环境变量相同。
 
 ## 6. 任务
 
@@ -216,6 +183,6 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 | S02 | 节点端安装与卸载 | §3 节点端参数：密钥经环境变量或文件传入；不带禁用项时远程能力可用，带禁用项时对应能力被拒绝。在干净 Debian 与 Ubuntu 上验证 | P1 | 进行中 |
 | S03 | 主控安装与卸载 | 在干净 Debian 与 Ubuntu 上验证，含首个管理员；端口、节点对接地址、TLS 的交互询问（TLS 默认“否”，直接回车即不使用 TLS）与无头参数；无头模式缺 `--agent-address` 时报出参数名并以 2 退出；nexttrace 按 §4 安装，主控服务用户能用它查到公网 IP 的地区；卸载主控后该文件一并删除；安装后目录、配置与数据库的属主与权限按 §3 中 Linux 主控安装的步骤，`init` 以 `pikalot` 用户完成 | P1 | 进行中 |
 | S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | 进行中 |
-| S06 | 交互菜单 | 与无头模式共用实现；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 进行中 |
-| S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置与交互菜单，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；脚本由仓库 Raw 独立分发，二进制发布资产包含 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
+| S06 | 交互菜单 | 菜单位于程序二进制；操作时从仓库获取完整脚本到内存并执行，打开菜单不联网；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 进行中 |
+| S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置；交互菜单位于节点端程序，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；脚本由仓库 Raw 在线分发，不落地保存，二进制发布资产包含 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
 | S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 只含入口与注释，不含任何子命令（子命令由 S01 起实现）；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | 进行中 |

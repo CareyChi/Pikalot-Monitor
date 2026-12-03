@@ -225,6 +225,7 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 | --- | --- |
 | `pikalot-agent [启动参数]` | 按配置文件运行；启动参数覆盖文件中的值，只在本次进程内生效。配置文件不存在时用启动参数生成 |
 | `pikalot-agent --version` | 输出一行 `pikalot-agent <版本>` 后以 0 退出 |
+| `pikalot-agent manage [命令及参数]` | 内置管理菜单；指定命令时在线获取仓库脚本并在内存执行 |
 | `pikalot-agent update-apply …` | §9.2 的独立更新进程，只由节点端启动 |
 | `pikalot-agent uninstall-apply …` | §9.4 的独立卸载进程，只由节点端启动 |
 | `pikalot-agent.exe service` | Windows 服务入口，只由服务管理器启动 |

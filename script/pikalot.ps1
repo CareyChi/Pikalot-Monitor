@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 
 $script:RepoUrl = 'https://github.com/CareyChi/Pikalot-Monitor'
 $script:RepoApiBase = 'https://api.github.com/repos/CareyChi/Pikalot-Monitor'
-$script:ManagerRawUrl = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
 $script:GitHubProxyPrefix = ''
+$script:GitHubProxyReady = $false
 $script:ManagerDir = Join-Path $env:ProgramFiles 'Pikalot Manager'
 $script:ManagerPath = Join-Path $script:ManagerDir 'pikalot.ps1'
 $script:AssetZipName = 'pikalot-agent-windows-amd64.zip'
@@ -118,11 +118,13 @@ function Write-PikalotInfo {
 }
 
 function Install-PikalotManagerEntry {
+    New-Item -ItemType Directory -Path $script:ManagerDir -Force | Out-Null
     $launcher = Join-Path $script:ManagerDir 'pika.cmd'
     $content = '@echo off' + "`r`n" +
-        '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0pikalot.ps1" %*' + "`r`n" +
+        '"%ProgramFiles%\Pikalot Agent\pikalot-agent.exe" manage %*' + "`r`n" +
         'exit /b %errorlevel%' + "`r`n"
     [IO.File]::WriteAllText($launcher, $content, [Text.Encoding]::ASCII)
+    if (Test-Path -LiteralPath $script:ManagerPath) { Remove-Item -LiteralPath $script:ManagerPath -Force }
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $entries = @($machinePath -split ';' | Where-Object { $_ })
     if ($entries -notcontains $script:ManagerDir) {
@@ -147,53 +149,19 @@ function Initialize-GitHubProxy {
     }
 }
 
-function Update-PikalotManager {
-    param([string]$SourcePath, [switch]$AllowOffline)
-
-    New-Item -ItemType Directory -Path $script:ManagerDir -Force | Out-Null
-    $candidate = Join-Path $script:ManagerDir ('.pikalot-' + [guid]::NewGuid().ToString('N') + '.ps1')
-    $sourceIsInstalled = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($SourcePath), $script:ManagerPath)
-    try {
-        try {
-            Initialize-GitHubProxy
-            Invoke-WebRequest -Uri ($script:GitHubProxyPrefix + $script:ManagerRawUrl) -OutFile $candidate -UseBasicParsing -TimeoutSec 30 -Headers @{ 'Cache-Control' = 'no-cache' }
-            if ((Get-Content -LiteralPath $candidate -TotalCount 1) -ne '# Pikalot Windows 节点端管理脚本。') {
-                throw '管理脚本内容无效'
-            }
-            $tokens = $null
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($candidate, [ref]$tokens, [ref]$errors)
-            if ($errors.Count -ne 0) { throw '管理脚本语法校验失败' }
-        }
-        catch {
-            if ($AllowOffline -and $sourceIsInstalled -and (Test-Path -LiteralPath $script:ManagerPath -PathType Leaf)) {
-                Write-PikalotError '无法检查管理脚本更新，使用本地脚本；安装和升级仍需在线检查。'
-                return $false
-            }
-            throw
-        }
-        $changed = -not (Test-Path -LiteralPath $script:ManagerPath -PathType Leaf)
-        if (-not $changed) {
-            $changed = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidate).Hash -ne
-                (Get-FileHash -Algorithm SHA256 -LiteralPath $script:ManagerPath).Hash
-        }
-        if ($changed) {
-            if (Test-Path -LiteralPath $script:ManagerPath -PathType Leaf) {
-                $backup = $candidate + '.bak'
-                [IO.File]::Replace($candidate, $script:ManagerPath, $backup)
-                Remove-Item -LiteralPath $backup -Force
-            }
-            else {
-                [IO.File]::Move($candidate, $script:ManagerPath)
-            }
-            Write-PikalotInfo '管理脚本已更新。'
-        }
-        Install-PikalotManagerEntry
-        return ($changed -or -not $sourceIsInstalled)
+function Remove-PikalotManagerEntry {
+    foreach ($path in @((Join-Path $script:ManagerDir 'pika.cmd'), $script:ManagerPath)) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
-    finally {
-        if (Test-Path -LiteralPath $candidate) { Remove-Item -LiteralPath $candidate -Force }
+    if (Test-Path -LiteralPath $script:ManagerDir) {
+        if (@(Get-ChildItem -LiteralPath $script:ManagerDir -Force).Count -eq 0) {
+            Remove-Item -LiteralPath $script:ManagerDir -Force
+        }
     }
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $entries = @($machinePath -split ';' | Where-Object { $_ -and $_ -ne $script:ManagerDir })
+    [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'Machine')
+    $env:Path = (@($env:Path -split ';' | Where-Object { $_ -and $_ -ne $script:ManagerDir }) -join ';')
 }
 
 function Test-IsInteractiveSession {
@@ -1845,6 +1813,7 @@ function Invoke-AgentInstall {
         $currentStep = '启动节点端服务'
         Start-AgentServiceWait -TimeoutSeconds 30
 
+        Install-PikalotManagerEntry
         Write-PikalotInfo "节点端 v$targetVersion 安装完成并已启动。"
         return $script:ExitOk
     }
@@ -1951,6 +1920,7 @@ function Invoke-AgentUpgrade {
             Write-PikalotError "写入升级渠道失败: $($_.Exception.Message)"
             return $script:ExitFailed
         }
+        Install-PikalotManagerEntry
         Write-PikalotInfo "节点端已是最新版本（当前 v$currentVersion）。"
         return $script:ExitOk
     }
@@ -2035,6 +2005,7 @@ function Invoke-AgentUpgrade {
             Save-AgentUpgradeChannel -Path $paths.ConfigFile -Config $existingConfig -Channel $channel
         }
 
+        Install-PikalotManagerEntry
         Write-PikalotInfo "节点端已成功升级到 v$targetVersion。"
         return $script:ExitOk
     }
@@ -2083,6 +2054,7 @@ function Invoke-AgentUninstall {
         Write-PikalotInfo "节点端已卸载，配置与日志目录已保留：$($paths.ConfigDir)"
     }
 
+    Remove-PikalotManagerEntry
     return $script:ExitOk
 }
 
@@ -2267,147 +2239,76 @@ function Invoke-InteractiveAgentInstall {
     return (Invoke-AgentInstall -Options $opts -SecretOverride $plainSecret)
 }
 
-function Invoke-InteractiveMenu {
-    while ($true) {
-        Write-PikalotInfo ''
-        Write-PikalotInfo '=== Pikalot 节点端管理 ==='
-        Write-PikalotInfo '1. 安装节点端 (install)'
-        Write-PikalotInfo '2. 升级节点端 (upgrade)'
-        Write-PikalotInfo '3. 卸载节点端 (uninstall)'
-        Write-PikalotInfo '4. 启动服务 (start)'
-        Write-PikalotInfo '5. 停止服务 (stop)'
-        Write-PikalotInfo '6. 重启服务 (restart)'
-        Write-PikalotInfo '7. 查看状态 (status)'
-        Write-PikalotInfo '8. 查看日志 (logs)'
-        Write-PikalotInfo '9. 查看/修改配置 (config)'
-        Write-PikalotInfo '0. 退出'
-
-        $choice = (Read-Host '请选择操作 [0-9]').Trim()
-        switch ($choice) {
-            '1' { & $script:ManagerPath --interactive-install agent }
-            '2' { & $script:ManagerPath upgrade agent }
-            '3' {
-                $confirm = (Read-Host '确认卸载节点端？[y/N]').Trim().ToLowerInvariant()
-                if ($confirm -ne 'y' -and $confirm -ne 'yes') {
-                    Write-PikalotInfo '已取消卸载。'
-                    continue
-                }
-                $purgeAnswer = (Read-Host '是否同时删除配置与日志目录（--purge）？[y/N]').Trim().ToLowerInvariant()
-                $opts = [ordered]@{
-                    Purge = ($purgeAnswer -eq 'y' -or $purgeAnswer -eq 'yes')
-                    Yes   = $true
-                }
-                [void](Invoke-AgentUninstall -Options $opts)
-            }
-            '4' { [void](Invoke-AgentServiceAction -Action 'start') }
-            '5' { [void](Invoke-AgentServiceAction -Action 'stop') }
-            '6' { [void](Invoke-AgentServiceAction -Action 'restart') }
-            '7' { [void](Invoke-AgentStatus -Options ([ordered]@{ Json = $false })) }
-            '8' {
-                $linesInput = (Read-Host "显示行数（默认 $($script:DefaultLogLines)）").Trim()
-                $lines = $script:DefaultLogLines
-                if (-not [string]::IsNullOrEmpty($linesInput)) {
-                    $parsedLines = 0
-                    if (-not [int]::TryParse($linesInput, [ref]$parsedLines) -or $parsedLines -lt 1) {
-                        Write-PikalotError "行数必须为正整数: $linesInput"
-                        continue
-                    }
-                    $lines = $parsedLines
-                }
-                $followAnswer = (Read-Host '是否持续跟踪（--follow）？[y/N]').Trim().ToLowerInvariant()
-                $opts = [ordered]@{
-                    Lines  = $lines
-                    Follow = ($followAnswer -eq 'y' -or $followAnswer -eq 'yes')
-                }
-                [void](Invoke-AgentLogs -Options $opts)
-            }
-            '9' {
-                $viewRc = Invoke-AgentConfig -Options ([ordered]@{ ConfigArgs = @() })
-                if ($viewRc -ne $script:ExitOk) {
-                    continue
-                }
-                $keyName = (Read-Host '输入要修改的配置项名（直接回车返回）').Trim()
-                if ([string]::IsNullOrEmpty($keyName)) {
-                    continue
-                }
-                if (-not $script:ConfigKeyTypes.ContainsKey($keyName)) {
-                    Write-PikalotError "未知配置项: $keyName"
-                    continue
-                }
-                $newVal = ''
-                if ($keyName -eq 'secret') {
-                    $secVal = Read-Host '新连接密钥' -AsSecureString
-                    $newVal = ConvertFrom-SecureStringToPlain -SecureValue $secVal
-                }
-                else {
-                    $newVal = Read-Host "请输入 $keyName 的新值"
-                }
-                [void](Invoke-AgentConfig -Options ([ordered]@{ ConfigArgs = @("$keyName=$newVal") }))
-            }
-            '0' { return $script:ExitOk }
-            default { Write-PikalotError "无效选项: $choice" }
-        }
-    }
-}
-
-# ==============================================================================
-# 主入口
-# ==============================================================================
-
-function Invoke-PikalotMain {
-    param([object[]]$CliArgs, [string]$SourcePath)
-
-    $refresh = $CliArgs.Count -eq 0 -or $CliArgs[0] -in @('install', 'upgrade', 'bootstrap', '--interactive-install')
-    if ($refresh) {
-        $envCheck = Test-PikalotEnvironment
-        if (-not $envCheck.Ok) {
-            Write-PikalotError $envCheck.Message
-            return $script:ExitEnvError
-        }
-        try {
-            $relaunch = Update-PikalotManager -SourcePath $SourcePath -AllowOffline:($CliArgs.Count -eq 0)
-        }
-        catch {
-            Write-PikalotError "管理脚本更新失败: $($_.Exception.Message)"
-            return $script:ExitVerifyError
-        }
-        if ($relaunch) {
-            & $script:ManagerPath @CliArgs
-            return $LASTEXITCODE
-        }
-        if ($CliArgs.Count -eq 1 -and $CliArgs[0] -eq 'bootstrap') {
-            Write-PikalotInfo '管理脚本已就绪，重新打开 CMD 后输入 pika 打开菜单。'
-            return $script:ExitOk
-        }
-        if ($CliArgs.Count -eq 2 -and $CliArgs[0] -eq '--interactive-install' -and $CliArgs[1] -eq 'agent') {
-            if (-not (Test-IsInteractiveSession)) { return $script:ExitArgError }
-            return (Invoke-InteractiveAgentInstall)
-        }
-    }
-
-    $parsed = Parse-PikalotArguments -RawArgs $CliArgs
-    if (-not $parsed.Ok) {
-        Write-PikalotError $parsed.Error
-        return $parsed.ExitCode
-    }
-
-    if ($parsed.Mode -eq 'interactive') {
-        if (-not (Test-IsInteractiveSession)) {
-            Write-PikalotError '当前非交互终端，无法打开菜单。请使用无头命令调用：pikalot.ps1 <命令> agent [参数]'
+function Invoke-InteractiveAgentLogs {
+    $linesInput = (Read-Host "显示行数（默认 $($script:DefaultLogLines)）").Trim()
+    $lines = $script:DefaultLogLines
+    if (-not [string]::IsNullOrEmpty($linesInput)) {
+        $parsedLines = 0
+        if (-not [int]::TryParse($linesInput, [ref]$parsedLines) -or $parsedLines -lt 1) {
+            Write-PikalotError "行数必须为正整数: $linesInput"
             return $script:ExitArgError
         }
-        $envCheck = Test-PikalotEnvironment
-        if (-not $envCheck.Ok) {
-            Write-PikalotError $envCheck.Message
-            return $script:ExitEnvError
-        }
-        return (Invoke-InteractiveMenu)
+        $lines = $parsedLines
     }
+    $followAnswer = (Read-Host '是否持续跟踪（--follow）？[y/N]').Trim().ToLowerInvariant()
+    $opts = [ordered]@{
+        Lines  = $lines
+        Follow = ($followAnswer -eq 'y' -or $followAnswer -eq 'yes')
+    }
+    return (Invoke-AgentLogs -Options $opts)
+}
 
+function Invoke-InteractiveAgentConfig {
+    $viewRc = Invoke-AgentConfig -Options ([ordered]@{ ConfigArgs = @() })
+    if ($viewRc -ne $script:ExitOk) {
+        return $viewRc
+    }
+    $keyName = (Read-Host '输入要修改的配置项名（直接回车返回）').Trim()
+    if ([string]::IsNullOrEmpty($keyName)) {
+        return $script:ExitOk
+    }
+    if (-not $script:ConfigKeyTypes.ContainsKey($keyName)) {
+        Write-PikalotError "未知配置项: $keyName"
+        return $script:ExitArgError
+    }
+    $newVal = ''
+    if ($keyName -eq 'secret') {
+        $secVal = Read-Host '新连接密钥' -AsSecureString
+        $newVal = ConvertFrom-SecureStringToPlain -SecureValue $secVal
+    }
+    else {
+        $newVal = Read-Host "请输入 $keyName 的新值"
+    }
+    return (Invoke-AgentConfig -Options ([ordered]@{ ConfigArgs = @("$keyName=$newVal") }))
+}
+
+function Invoke-PikalotMain {
+    param([object[]]$CliArgs)
+
+    if ($CliArgs.Count -eq 0) {
+        Write-PikalotError '请指定 install、upgrade 或 uninstall 及组件；已安装时输入 pika 打开菜单。'
+        return $script:ExitArgError
+    }
     $envCheck = Test-PikalotEnvironment
     if (-not $envCheck.Ok) {
         Write-PikalotError $envCheck.Message
         return $script:ExitEnvError
+    }
+    if ($CliArgs[0] -in @('install', 'upgrade', '--interactive-install') -and -not $script:GitHubProxyReady) {
+        Initialize-GitHubProxy
+    }
+    if ($CliArgs.Count -eq 2 -and $CliArgs[1] -eq 'agent' -and $CliArgs[0] -in @('--interactive-install','--interactive-logs','--interactive-config')) {
+        if (-not (Test-IsInteractiveSession)) { return $script:ExitArgError }
+        switch ($CliArgs[0]) {
+            '--interactive-install' { return (Invoke-InteractiveAgentInstall) }
+            '--interactive-logs' { return (Invoke-InteractiveAgentLogs) }
+            '--interactive-config' { return (Invoke-InteractiveAgentConfig) }
+        }
+    }
+    $parsed = Parse-PikalotArguments -RawArgs $CliArgs
+    if (-not $parsed.Ok) {
+        Write-PikalotError $parsed.Error
+        return $parsed.ExitCode
     }
 
     switch ($parsed.Command) {
@@ -2428,5 +2329,5 @@ function Invoke-PikalotMain {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    exit (Invoke-PikalotMain -CliArgs $args -SourcePath $PSCommandPath)
+    exit (Invoke-PikalotMain -CliArgs $args)
 }

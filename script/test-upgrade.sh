@@ -91,8 +91,8 @@ fake_command() {
             https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh|https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh)
                 case "$scenario" in
                     script-download-failure) return 22 ;;
-                    script-invalid) printf '<html>invalid</html>\n' > "$3" ;;
-                    *) cp -- "$fixture/raw-manager.sh" "$3" ;;
+                    script-invalid) printf '<html>invalid</html>\n' ;;
+                    *) cat -- "$fixture/raw-manager.sh" ;;
                 esac
                 ;;
             http://127.0.0.1:9012/api/v1/health)
@@ -268,6 +268,7 @@ function Get-AgentServiceObject { @{} }
 function Set-RestrictedAcl { param([string]$Path) }
 function Get-AgentBinaryVersion { '3.0.0' }
 function Invoke-DownloadAndVerifyAgent { throw 'Unexpected download in a no-update case' }
+function Install-PikalotManagerEntry { }
 $options = @{ Channel = 'dev'; ChannelExplicit = $true; Version = '' }
 if ((Invoke-AgentUpgrade -Options $options) -ne 0 -or (Get-Content -Raw $configPath) -notmatch 'channel = "dev"') {
     throw 'FAIL PowerShell switch-channel'
@@ -396,7 +397,7 @@ EOF
         latest) options=() ;;
         switch-channel|invalid-version) options=(--channel dev) ;;
     esac
-    bash "$fixture/pikalot.sh" upgrade "$component" "${options[@]+"${options[@]}"}" > "$fixture/output" 2>&1 || status=$?
+    bash "$script_dir/online.sh" upgrade "$component" "${options[@]+"${options[@]}"}" > "$fixture/output" 2>&1 || status=$?
     if [[ "$status" != "$expected" ]]; then
         cat "$fixture/output" >&2
         printf 'FAIL %s（预期退出码 %s，实际 %s）\n' "$scenario" "$expected" "$status" >&2
@@ -417,8 +418,15 @@ EOF
             return
             ;;
     esac
-    cmp "$fixture/raw-manager.sh" "$fixture/opt/manager/pikalot.sh"
-    [[ -x "$fixture/bin/pika" ]]
+    case "$scenario" in
+        success|no-migration|agent-success|agent-restarted-success|same-version|latest|switch-channel)
+            [[ ! -e "$fixture/opt/manager/pikalot.sh" && -x "$fixture/bin/pika" ]]
+            grep -Fq ' manage "$@"' "$fixture/bin/pika"
+            ;;
+        *)
+            grep -Fxq '# 旧版管理脚本' "$fixture/opt/manager/pikalot.sh"
+            ;;
+    esac
 
     case "$scenario" in
         success|no-migration|agent-success|agent-restarted-success|same-version)
