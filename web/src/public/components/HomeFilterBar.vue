@@ -370,11 +370,6 @@ defineExpose({
   border-radius: var(--pk-radius-pill);
   background-color: var(--pk-muted);
   overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.pk-region-tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .pk-region-tabs__indicator {

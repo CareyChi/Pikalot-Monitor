@@ -1,5 +1,6 @@
 import '../ui/tokens.css'
 import '../ui/base.css'
+import { installOverlayScrollbars } from '../ui/overlayScrollbars'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { i18n } from '../i18n'
@@ -39,3 +40,4 @@ void session.ensureInitialized().catch((error: unknown) => {
 })
 
 app.mount('#app')
+installOverlayScrollbars()

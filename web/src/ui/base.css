@@ -7,6 +7,58 @@
   box-sizing: border-box;
 }
 
+/* 滚动仍由浏览器负责，滑块由全局覆盖层绘制，不保留原生滚动条的布局空间。 */
+* {
+  scrollbar-width: none !important;
+  scrollbar-gutter: auto !important;
+}
+
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.pk-scrollbar-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+}
+
+.pk-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: default;
+}
+
+.pk-scrollbar-thumb::before {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  border-radius: var(--pk-radius-pill);
+  background: var(--pk-scrollbar-color, hsl(var(--pk-foreground-hsl) / 0.3));
+  transition: background-color var(--pk-transition-fast) ease;
+}
+
+.pk-scrollbar-thumb[data-axis='x']::before {
+  inset: 2px 0;
+}
+
+.pk-scrollbar-thumb:hover::before,
+.pk-scrollbar-thumb[data-dragging]::before {
+  background: var(--pk-scrollbar-active-color, hsl(var(--pk-foreground-hsl) / 0.55));
+}
+
+/* xterm 已自带覆盖式滚动条，保留其原生终端滚动逻辑。 */
+.xterm .xterm-scrollable-element > .scrollbar > .slider {
+  border-radius: var(--pk-radius-pill);
+}
+
 html,
 body {
   margin: 0;

@@ -70,11 +70,6 @@ function onUpdateModelValue(value: string | number) {
   background-color: var(--pk-muted);
   max-width: 100%;
   overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.pk-tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .pk-tabs--full {
