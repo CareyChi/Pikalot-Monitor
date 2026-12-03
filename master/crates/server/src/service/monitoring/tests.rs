@@ -204,6 +204,44 @@ async fn service_changes_evict_both_history_caches_after_commit() {
         json!([{"id": id, "name": "隐藏"}])
     );
 
+    let (status, _) = app
+        .request(
+            &app.admin,
+            "PUT",
+            &path,
+            json!({"name": "排除", "target": "https://example.com", "cover": "exclude", "server_ids": [1]}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_evicted();
+    assert_eq!(warm().await["services"], json!([]));
+    let private = app
+        .snapshot
+        .get_auth_net(1, HistoryRange::Day1, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(private.as_ref()).unwrap()["services"],
+        json!([])
+    );
+
+    let (status, _) = app
+        .request(
+            &app.admin,
+            "PUT",
+            &path,
+            json!({"name": "包含", "target": "https://example.com", "cover": "include", "server_ids": [1]}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_evicted();
+    assert_eq!(
+        warm().await["services"],
+        json!([{"id": id, "name": "包含"}])
+    );
+
     let delete = format!("{SERVICES}/batch-delete");
     let (status, _) = app
         .request(

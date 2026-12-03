@@ -57,6 +57,7 @@ export interface PublicSiteApiMeta {
   name: string
   language: string
   custom_code: string
+  hide_footer?: boolean
   resource_history: boolean
 }
 
@@ -70,6 +71,7 @@ export interface HostSiteMeta {
   readonly name: string
   readonly language: string
   readonly customCode: string
+  readonly hideFooter: boolean
   readonly resourceHistory: boolean
   readonly dashboardCustomCode: string | null
 }
@@ -411,6 +413,7 @@ export function mapHostMeta(
     typeof rawSite.name !== 'string' ||
     typeof rawSite.language !== 'string' ||
     typeof rawSite.custom_code !== 'string' ||
+    (rawSite.hide_footer !== undefined && typeof rawSite.hide_footer !== 'boolean') ||
     typeof rawSite.resource_history !== 'boolean'
   ) {
     throw new Error('meta.site 结构无效')
@@ -435,6 +438,7 @@ export function mapHostMeta(
       name: rawSite.name,
       language: rawSite.language,
       customCode: rawSite.custom_code,
+      hideFooter: rawSite.hide_footer ?? false,
       resourceHistory: rawSite.resource_history,
       dashboardCustomCode,
     },

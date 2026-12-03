@@ -58,7 +58,7 @@
   /* 版式与字体（docs/ui.md §2.2） */
   --pk-font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --pk-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --pk-container-public: 1024px;
+  --pk-container-public: 1120px;
   --pk-container-admin: 1000px;
   --pk-breakpoint-public: 1024px;
   --pk-breakpoint-admin: 890px;

@@ -126,6 +126,7 @@ mod tests {
                 (5, "waf_manual_only"),
                 (6, "monitor_service_classification"),
                 (7, "backfill_monitor_operators"),
+                (8, "hide_footer"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -160,6 +161,7 @@ mod tests {
                 (5, "waf_manual_only".to_owned()),
                 (6, "monitor_service_classification".to_owned()),
                 (7, "backfill_monitor_operators".to_owned()),
+                (8, "hide_footer".to_owned()),
             ]
         );
 
@@ -272,6 +274,48 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(operators, ["ct", "cu", "cm", "other", "ct", "other"]);
+    }
+
+    #[test]
+    fn hide_footer_migration_preserves_existing_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut connection = open_writable(&directory.path().join(MAIN_DB_FILENAME)).unwrap();
+        let current = core();
+        let previous = MigrationGroup::new(
+            CORE_HISTORY_TABLE,
+            Runner::new(&current.runner.get_migrations()[..7]),
+        );
+        apply(&mut connection, &[previous]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('site_name', '\"example\"')",
+                [],
+            )
+            .unwrap();
+        apply(&mut connection, &[current]).unwrap();
+        let hide: String = connection
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'hide_footer'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hide, "false");
+        connection
+            .execute(
+                "UPDATE settings SET value = 'true' WHERE key = 'hide_footer'",
+                [],
+            )
+            .unwrap();
+        apply(&mut connection, &[core()]).unwrap();
+        let hide: String = connection
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'hide_footer'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hide, "true");
     }
 
     #[test]

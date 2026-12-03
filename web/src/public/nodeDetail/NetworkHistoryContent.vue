@@ -306,7 +306,7 @@ defineExpose({
 .pk-net-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  background-color: var(--pk-border);
+  background-color: var(--pk-card);
   gap: 1px;
   min-width: 0;
 }
@@ -319,6 +319,7 @@ defineExpose({
   gap: 4px;
   padding: var(--pk-space-3) var(--pk-space-4);
   border: 0;
+  outline: 1px solid var(--pk-border);
   background-color: var(--pk-card);
   color: var(--pk-foreground);
   text-align: left;
@@ -334,7 +335,6 @@ defineExpose({
 }
 
 .pk-net-cell:focus-visible {
-  outline: none;
   box-shadow: inset var(--pk-focus-ring);
   z-index: 1;
 }
@@ -478,11 +478,12 @@ defineExpose({
 .pk-net-skeleton-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  background-color: var(--pk-border);
+  background-color: var(--pk-card);
   gap: 1px;
 }
 
 .pk-net-skeleton-cell {
+  outline: 1px solid var(--pk-border);
   display: flex;
   flex-direction: column;
   gap: var(--pk-space-2);

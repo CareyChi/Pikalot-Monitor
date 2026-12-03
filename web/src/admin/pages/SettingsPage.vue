@@ -302,6 +302,15 @@ onUnmounted(() => {
         </div>
 
         <div class="settings-form__field">
+          <PkCheckbox
+            id="settings-hide-footer"
+            v-model="form.hide_footer"
+            :label="t('settings.fields.hideFooter')"
+            :disabled="saving"
+          />
+        </div>
+
+        <div class="settings-form__field">
           <label
             class="settings-form__label"
             for="settings-custom-code"

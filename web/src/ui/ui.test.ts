@@ -113,7 +113,7 @@ describe('设计变量与基础样式', () => {
       '--pk-online: #00c950',
       '--pk-offline: #fb2c36',
       '--pk-radius-card: 16px',
-      '--pk-container-public: 1024px',
+      '--pk-container-public: 1120px',
       '--pk-container-admin: 1000px',
     ]
     for (const token of requiredTokens) {

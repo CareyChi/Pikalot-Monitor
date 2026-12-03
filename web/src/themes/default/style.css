@@ -78,7 +78,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 10px;
+  column-gap: 6px;
   width: 100%;
   min-height: 36px;
 }
@@ -92,15 +92,15 @@
 }
 
 .pk-theme .pk-default-card__row--cols-n {
-  grid-template-columns: minmax(0, 0.83fr) minmax(132px, 1.27fr);
+  grid-template-columns: minmax(0, 1fr) minmax(132px, 1.1fr);
 }
 
 .pk-theme .pk-default-card__row--cols-mn {
-  grid-template-columns: minmax(0, 0.83fr) auto minmax(132px, 1.27fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(132px, 1.1fr);
 }
 
 .pk-theme .pk-default-card__row--cols-nm {
-  grid-template-columns: minmax(0, 0.83fr) minmax(132px, 1.27fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(132px, 1.1fr) auto;
 }
 
 .pk-theme .pk-default-card__row--with-billing .pk-default-card__name-col {
@@ -149,7 +149,7 @@
 .pk-theme .pk-default-card__title {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-width: 100%;
   min-width: 0;
 }
@@ -158,6 +158,8 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+  font-size: 12px;
+  line-height: 1;
 }
 
 .pk-theme .pk-default-card__name {
@@ -171,9 +173,9 @@
 
 .pk-theme .pk-default-card__status-bar {
   display: block;
-  width: 90%;
-  height: 3px;
-  margin-top: 4px;
+  flex: 0 0 3px;
+  align-self: stretch;
+  min-height: 16.2px;
   border-radius: 9999px;
   background-color: var(--pk-offline);
 }

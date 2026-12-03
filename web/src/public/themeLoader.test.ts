@@ -167,6 +167,7 @@ function makePublicMeta(overrides: {
       language: 'zh-CN',
       custom_code: '',
       resource_history: false,
+      hide_footer: false,
     },
     poll_interval_secs: 3,
     columns: COLUMNS,

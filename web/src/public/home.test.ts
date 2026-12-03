@@ -81,6 +81,7 @@ interface MetaNodeFixture {
 function makePublicMeta(options: {
   siteName?: string
   language?: string
+  hideFooter?: boolean
   nodes?: MetaNodeFixture[]
 } = {}) {
   const nodes = options.nodes ?? [
@@ -95,6 +96,7 @@ function makePublicMeta(options: {
       language: options.language ?? 'zh-CN',
       custom_code: '',
       resource_history: false,
+      hide_footer: options.hideFooter ?? false,
     },
     poll_interval_secs: 3,
     columns: COLUMNS,
@@ -558,6 +560,26 @@ describe('前台首页：加载/错误/空状态、默认主题 Overview 与 Nod
     expect(htmlAll).toContain('Demo Node Beta Offline')
     expect(htmlAll).toContain('Demo-Node-With-An-Extra-Long-Name-For-Layout-Wrapping-Check-01')
 
+    host.dispose()
+  })
+
+  test.each([false, true])('隐藏页尾=%s：仍渲染原页尾并仅切换占位可见性', async (hideFooter) => {
+    vi.useFakeTimers()
+    const session = useSessionStore()
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/data/v1/live.json') return jsonResponse({ v: 1, seq: 1, at: 1, meta: 'footer', online: 0, nodes: [] })
+      if (url === '/data/v1/meta/footer.json') return jsonResponse(makePublicMeta({ nodes: [], hideFooter }))
+      return jsonResponse({}, 404)
+    })
+    const host = createPublicThemeHost({ session, fetcher, random: () => 0, visibilitySource: null })
+    host.start()
+    await flushMicrotasks()
+    const html = await renderWithHost(host, HomePage)
+    expect(html).toContain('pk-footer-mount')
+    expect(html).toContain('© Pikalot Monitor')
+    expect(html.includes('pk-home__footer--hidden')).toBe(hideFooter)
+    expect(html.includes(' inert')).toBe(hideFooter)
     host.dispose()
   })
 

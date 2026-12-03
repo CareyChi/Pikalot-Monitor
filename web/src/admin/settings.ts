@@ -38,6 +38,7 @@ export interface SystemSettingsResponse {
   site_name: string
   language: Locale
   custom_code: string
+  hide_footer: boolean
   dashboard_custom_code: string
   default_packet_size: number
   default_probe_mode: ProbeMode
@@ -108,6 +109,7 @@ export interface SettingsFormState {
   language: Locale
   theme_id: string
   custom_code: string
+  hide_footer: boolean
   dashboard_custom_code: string
   agent_address: string
   panel_port: string
@@ -308,6 +310,7 @@ function buildSystemSettingsPayload(
     site_name: form.site_name,
     language: normalizeLanguage(form.language),
     custom_code: form.custom_code,
+    hide_footer: form.hide_footer,
     dashboard_custom_code: form.dashboard_custom_code,
     default_packet_size: defaultPacketSize,
     default_probe_mode: normalizeProbeMode(form.default_probe_mode),
@@ -332,6 +335,7 @@ function isSystemSettingsChanged(
     saved.site_name !== next.site_name ||
     saved.language !== next.language ||
     saved.custom_code !== next.custom_code ||
+    saved.hide_footer !== next.hide_footer ||
     saved.dashboard_custom_code !== next.dashboard_custom_code ||
     saved.default_packet_size !== next.default_packet_size ||
     saved.default_probe_mode !== next.default_probe_mode ||
@@ -379,6 +383,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     language: 'zh-CN',
     theme_id: '',
     custom_code: '',
+    hide_footer: false,
     dashboard_custom_code: '',
     agent_address: '',
     panel_port: '',
@@ -459,6 +464,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
       site_name: settings.site_name,
       language: normalizeLanguage(settings.language),
       custom_code: settings.custom_code,
+      hide_footer: settings.hide_footer,
       dashboard_custom_code: settings.dashboard_custom_code,
       default_packet_size: settings.default_packet_size,
       default_probe_mode: normalizeProbeMode(settings.default_probe_mode),
@@ -482,6 +488,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     form.language = savedSettings.value.language
     form.theme_id = activeThemeId
     form.custom_code = savedSettings.value.custom_code
+    form.hide_footer = savedSettings.value.hide_footer
     form.dashboard_custom_code = savedSettings.value.dashboard_custom_code
     form.default_packet_size = String(savedSettings.value.default_packet_size)
     form.default_probe_mode = savedSettings.value.default_probe_mode
@@ -636,6 +643,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
       site_name: updated.site_name,
       language: normalizeLanguage(updated.language),
       custom_code: updated.custom_code,
+      hide_footer: updated.hide_footer,
       dashboard_custom_code: updated.dashboard_custom_code,
       default_packet_size: updated.default_packet_size,
       default_probe_mode: normalizeProbeMode(updated.default_probe_mode),

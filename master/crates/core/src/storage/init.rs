@@ -105,6 +105,7 @@ pub fn initialize(
     let settings = [
         ("site_name", json!(options.site_name)),
         ("language", json!("zh-CN")),
+        ("hide_footer", json!(false)),
         ("custom_code", json!("")),
         ("dashboard_custom_code", json!("")),
         ("oauth2_callback_host", json!("")),
@@ -242,7 +243,7 @@ mod tests {
                     "enabled": false, "cover": "exclude", "server_ids": [],
                     "notification_group_id": null, "show_full_ip": false
                 },
-                "mcp_enabled": false, "theme_fallback_enabled": false, "active_theme_id": "default",
+                "mcp_enabled": false, "hide_footer": false, "theme_fallback_enabled": false, "active_theme_id": "default",
                 "panel_port": 8080, "agent_address": "example.com:443", "agent_tls": true
             })
         );

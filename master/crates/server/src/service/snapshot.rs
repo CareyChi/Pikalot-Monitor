@@ -384,6 +384,7 @@ struct PublicSiteMeta {
     name: String,
     language: String,
     custom_code: String,
+    hide_footer: bool,
     resource_history: bool,
 }
 
@@ -467,6 +468,7 @@ struct AuthSiteMeta {
     name: String,
     language: String,
     custom_code: String,
+    hide_footer: bool,
     resource_history: bool,
     dashboard_custom_code: String,
 }
@@ -1087,6 +1089,7 @@ fn build_empty_public_snapshot(poll_interval_secs: u64, now_ms: i64) -> PublicSn
             site_name: String::new(),
             language: "zh-CN".into(),
             custom_code: String::new(),
+            hide_footer: false,
             theme_fallback_enabled: false,
         },
         nodes: Vec::new(),
@@ -1127,6 +1130,7 @@ fn build_public_meta(
             name: source.site.site_name.clone(),
             language: source.site.language.clone(),
             custom_code: source.site.custom_code.clone(),
+            hide_footer: source.site.hide_footer,
             resource_history,
         },
         poll_interval_secs,
@@ -1187,6 +1191,7 @@ fn build_auth_meta_payload(
             name: source.site.site_name.clone(),
             language: source.site.language.clone(),
             custom_code: source.site.custom_code.clone(),
+            hide_footer: source.site.hide_footer,
             resource_history,
             dashboard_custom_code: source.site.dashboard_custom_code.clone(),
         },

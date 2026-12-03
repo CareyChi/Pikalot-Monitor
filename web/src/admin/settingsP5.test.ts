@@ -34,6 +34,7 @@ function makeSystemSettings(
     site_name: 'Pikalot Demo',
     language: 'zh-CN',
     custom_code: '<style>.front{}</style>',
+    hide_footer: false,
     dashboard_custom_code: '<style>.dash{}</style>',
     default_packet_size: 1200,
     default_probe_mode: 'large',

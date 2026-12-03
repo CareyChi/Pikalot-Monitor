@@ -192,12 +192,14 @@ describe('格式化与阈值判定', () => {
 })
 
 describe('NodeCard 基础渲染', () => {
-  test('在线状态：渲染国旗、名称、绿色在线长条与指标区', async () => {
+  test('在线状态：渲染国旗、名称、绿色在线竖条与指标区', async () => {
     const html = await renderNodeCard(createNode())
 
     expect(html).toContain('fi-hk')
     expect(html).toContain('示例节点甲')
     expect(html).toContain('pk-default-card__status-bar--online')
+    expect(html.indexOf('pk-default-card__status-bar--online')).toBeLessThan(html.indexOf('pk-default-card__flag'))
+    expect(html.indexOf('pk-default-card__flag')).toBeLessThan(html.indexOf('pk-default-card__name\"'))
     expect(html).toContain('role="img"')
     expect(html).toContain('aria-label="在线"')
     expect(html).toContain('50%')
@@ -206,7 +208,7 @@ describe('NodeCard 基础渲染', () => {
     expect(html).toContain('2.5K')
   })
 
-  test('离线状态：渲染红色离线长条，不显示指标区与网络区', async () => {
+  test('离线状态：渲染红色离线竖条，不显示指标区与网络区', async () => {
     mockNetcard.value = { status: 'loading', data: null }
     const html = await renderNodeCard(createNode({ online: false }))
 

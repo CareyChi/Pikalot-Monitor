@@ -144,7 +144,7 @@
 | 任务来源 | D02、F03、F07、H03 |
 | 完成状态 | 未开始 |
 
-结构：`v`；`site`（`name`、`language`、`custom_code`、`resource_history`（资源历史是否启用））；`poll_interval_secs`；`columns`（`live.json` 列名数组）；节点的 `platform` 只含发行版名称，不含系统版本号；`nodes`（每项 `id`、`name`、`weight`、`region`（生效地区两位代码，未知为 `null`）、`platform`、`arch`、`cpu_model`、`cpu_cores`、`mem_total`、`swap_total`、`disk_total`、`virtualization`、`boot_time`、`public_note`）；`theme`（`id`、`name`、`version`、`sdk_version`、`assets_base`、`settings`、`fallback_enabled`；内置默认主题的 `assets_base` 为 `null`，其 `id`、`name`、`version`、`sdk_version` 取 `web/src/themes/default/theme.json`，主控编译时嵌入该文件）；`extensions`（当前对外开放的模块名数组）。
+结构：`v`；`site`（`name`、`language`、`custom_code`、`hide_footer`（是否隐藏首页页脚）、`resource_history`（资源历史是否启用））；`poll_interval_secs`；`columns`（`live.json` 列名数组）；节点的 `platform` 只含发行版名称，不含系统版本号；`nodes`（每项 `id`、`name`、`weight`、`region`（生效地区两位代码，未知为 `null`）、`platform`、`arch`、`cpu_model`、`cpu_cores`、`mem_total`、`swap_total`、`disk_total`、`virtualization`、`boot_time`、`public_note`）；`theme`（`id`、`name`、`version`、`sdk_version`、`assets_base`、`settings`、`fallback_enabled`；内置默认主题的 `assets_base` 为 `null`，其 `id`、`name`、`version`、`sdk_version` 取 `web/src/themes/default/theme.json`，主控编译时嵌入该文件）；`extensions`（当前对外开放的模块名数组）。
 
 ### API03 公开 1 天网络历史
 
@@ -153,7 +153,7 @@
 | 方法与路径 | `GET /data/v1/node/<id>/net-1d.json` |
 | 权限 | 游客；节点须游客可见 |
 | 请求 | 路径 `id` |
-| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，全失败以 0 表示且对应 `loss` 为 100%，成功的 0 毫秒为有效值；可选 `loss` 实际探测失败百分比数组，与时间数组等长，未知为 `null`）。不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点） |
+| 响应 | `v`、`node_id`、`services`（`id`、`name`）、`series`（每项 `service_id`、`t` 时间数组、`d` 延迟数组，毫秒，两位小数，全失败以 0 表示且对应 `loss` 为 100%，成功的 0 毫秒为有效值；可选 `loss` 实际探测失败百分比数组，与时间数组等长，未知为 `null`）。仅包含当前覆盖该节点且在所选时间范围内有历史记录的监测服务，不含对游客隐藏的监测服务；按 [architecture.md](architecture.md) §5 降采样（分段 30 秒，`t` 为段起点） |
 | 错误 | 404：节点不存在或对游客隐藏，两种情况响应完全相同 |
 | 幂等与副作用 | 幂等；按需生成并缓存 60 秒，同一节点的并发请求合并生成。`Cache-Control: public, max-age=60` |
 | 任务来源 | D02、D04、F10 |
@@ -1078,7 +1078,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 方法与路径 | `GET /api/v1/settings` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | `site_name`、`language`（`zh-CN`、`en`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `large`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
+| 响应 | `site_name`、`language`（`zh-CN`、`en`）、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `large`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | A05、M13、M22 |

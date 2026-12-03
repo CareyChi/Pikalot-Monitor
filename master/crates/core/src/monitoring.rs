@@ -598,7 +598,7 @@ pub struct ScheduledProbe {
 }
 
 // 节点按主键选取，服务按所属用户及覆盖范围筛选。查询和写入共用覆盖条件。
-const PROBE_COVERAGE: &str =
+pub(crate) const PROBE_COVERAGE: &str =
     "s.owner_id IN (SELECT id FROM users WHERE id = n.owner_id OR role = 'admin')
     AND (s.cover = 'include') = EXISTS (
         SELECT 1 FROM json_each(s.server_ids) WHERE value = n.id

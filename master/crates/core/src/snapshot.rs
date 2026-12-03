@@ -1,10 +1,11 @@
 use crate::{
+    monitoring::PROBE_COVERAGE,
     node::StoredHostInfo,
     storage::{Database, Result},
 };
 use rusqlite::{params, Row};
 use serde::Deserialize;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 /// 公开站点设置（仅含 API02 允许公开的字段）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +13,7 @@ pub struct PublicSiteSettings {
     pub site_name: String,
     pub language: String,
     pub custom_code: String,
+    pub hide_footer: bool,
     pub theme_fallback_enabled: bool,
 }
 
@@ -53,6 +55,7 @@ pub struct AuthSiteSettings {
     pub site_name: String,
     pub language: String,
     pub custom_code: String,
+    pub hide_footer: bool,
     pub dashboard_custom_code: String,
     pub theme_fallback_enabled: bool,
 }
@@ -213,6 +216,7 @@ pub async fn load_public_snapshot_source(database: &Database) -> Result<PublicSn
                 site_name: read_setting_string(connection, "site_name")?,
                 language: read_setting_string(connection, "language")?,
                 custom_code: read_setting_string(connection, "custom_code")?,
+                hide_footer: read_setting_bool(connection, "hide_footer")?,
                 theme_fallback_enabled: read_setting_bool(connection, "theme_fallback_enabled")?,
             };
             let mut stmt = connection.prepare(
@@ -251,6 +255,7 @@ pub async fn load_auth_snapshot_source(database: &Database) -> Result<AuthSnapsh
                 site_name: read_setting_string(connection, "site_name")?,
                 language: read_setting_string(connection, "language")?,
                 custom_code: read_setting_string(connection, "custom_code")?,
+                hide_footer: read_setting_bool(connection, "hide_footer")?,
                 dashboard_custom_code: read_setting_string(connection, "dashboard_custom_code")?,
                 theme_fallback_enabled: read_setting_bool(connection, "theme_fallback_enabled")?,
             };
@@ -319,12 +324,23 @@ pub async fn load_probe_history(
 ) -> Result<Vec<ProbeHistorySeries>> {
     database
         .read(move |connection| {
-            let mut statement = connection.prepare(PROBE_HISTORY)?;
+            let tx = connection.unchecked_transaction()?;
+            let mut coverage = tx.prepare(&format!(
+                "SELECT s.id FROM nodes n CROSS JOIN services s
+                 WHERE n.id = ?1 AND {PROBE_COVERAGE} AND (?2 OR s.hidden_for_guest = 0)"
+            ))?;
+            let covered: HashSet<i64> = coverage
+                .query_map(params![node_id, include_hidden_services], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut statement = tx.prepare(PROBE_HISTORY)?;
             let mut rows =
                 statement.query(params![node_id, start_ms, end_ms, include_hidden_services])?;
             let mut by_service = HashMap::new();
             while let Some(row) = rows.next()? {
                 let service_id = row.get(0)?;
+                if !covered.contains(&service_id) {
+                    continue;
+                }
                 let (_, series, count, successes) = match by_service.entry(service_id) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => entry.insert((
@@ -459,6 +475,63 @@ mod tests {
         assert_eq!(result[1].timestamps, [-30_000]);
         assert_eq!(result[1].delays, [7.0]);
         assert_eq!(records(&db).await, before);
+    }
+
+    #[tokio::test]
+    async fn probe_history_respects_current_coverage_without_deleting_samples() {
+        let (_dir, db) = setup_db().await;
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO services (id, owner_id, name, target, cover, server_ids, hidden_for_guest, created_at, updated_at)
+                 VALUES (1, 1, 'included', 'example.com', 'include', '[1]', 0, 0, 0),
+                        (2, 1, 'excluded', 'example.com', 'exclude', '[1]', 0, 0, 0),
+                        (3, 1, 'not included', 'example.com', 'include', '[2]', 0, 0, 0),
+                        (4, 1, 'all', 'example.com', 'exclude', '[]', 0, 0, 0),
+                        (5, 1, 'hidden', 'example.com', 'include', '[1]', 1, 0, 0),
+                        (6, 2, 'other owner', 'example.com', 'exclude', '[]', 0, 0, 0);
+                 INSERT INTO probe_records (node_id, ts, service_id, latency_ms)
+                 VALUES (1, 1, 1, 10), (1, 1, 2, 20), (1, 1, 3, 30),
+                        (1, 1, 4, 40), (1, 1, 5, 50), (1, 1, 6, 60);",
+            )?;
+            Ok(())
+        }).await.unwrap();
+        for bucket in [30_000, 1_800_000, 7_200_000] {
+            for (hidden, expected) in [(false, vec![1, 4]), (true, vec![1, 4, 5])] {
+                let history = load_probe_history(&db, 1, 0, 100, bucket, hidden)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    history.iter().map(|s| s.service_id).collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+        db.write(|tx| {
+            tx.execute("UPDATE services SET server_ids = '[2]' WHERE id = 1", [])?;
+            tx.execute("UPDATE services SET server_ids = '[]' WHERE id = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let history = load_probe_history(&db, 1, 0, 100, 30_000, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            history.iter().map(|s| s.service_id).collect::<Vec<_>>(),
+            [2, 4]
+        );
+        assert_eq!(history[0].delays, [20.0]);
+        let count: i64 = db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*) FROM probe_records WHERE node_id = 1",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 6);
     }
 
     #[tokio::test]

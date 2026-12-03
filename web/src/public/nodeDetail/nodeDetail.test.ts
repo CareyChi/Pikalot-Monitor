@@ -150,6 +150,7 @@ function createMockHost(initial: {
           customCode: '',
           dashboardCustomCode: null,
           resourceHistory: false,
+          hideFooter: false,
         },
   )
 

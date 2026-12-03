@@ -82,7 +82,12 @@ const emptyText = computed(() => {
         :text="emptyText"
       />
 
-      <component :is="host.slots.value.Footer" />
+      <div
+        :class="{ 'pk-home__footer--hidden': host.site.value?.hideFooter }"
+        :inert="host.site.value?.hideFooter"
+      >
+        <component :is="host.slots.value.Footer" />
+      </div>
     </template>
   </main>
 </template>
@@ -96,6 +101,10 @@ const emptyText = computed(() => {
   display: flex;
   flex-direction: column;
   gap: var(--pk-space-5);
+}
+
+.pk-home__footer--hidden {
+  visibility: hidden;
 }
 
 .pk-home__nodes {

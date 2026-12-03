@@ -337,6 +337,7 @@ export default defineLocaleMessages('settings', {
     saveSuccess: '保存成功',
     fields: {
       siteName: '站点名称',
+      hideFooter: '隐藏页尾',
       language: '语言',
       theme: '主题',
       customCode: '自定义代码（样式和脚本）',
@@ -745,6 +746,7 @@ export default defineLocaleMessages('settings', {
     saveSuccess: 'Saved successfully',
     fields: {
       siteName: 'Site Name',
+      hideFooter: 'Hide Footer',
       language: 'Language',
       theme: 'Theme',
       customCode: 'Custom Code (Styles and Scripts)',

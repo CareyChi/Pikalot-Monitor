@@ -72,7 +72,7 @@ async fn write_settings(
             "dispatch_timeout_secs" => matches!(value.as_u64(), Some(10..=3600)),
             "default_packet_size" => matches!(value.as_u64(), Some(40..=1400)),
             "default_probe_mode" => matches!(value.as_str(), Some("large" | "small")),
-            "web_use_direct_ip" | "agent_use_direct_ip" => value.is_boolean(),
+            "web_use_direct_ip" | "agent_use_direct_ip" | "hide_footer" => value.is_boolean(),
             "web_real_ip_header" | "agent_real_ip_header" => value
                 .as_str()
                 .is_some_and(|name| name.is_empty() || name.parse::<HeaderName>().is_ok()),
@@ -260,6 +260,7 @@ mod tests {
             "language": "zh-CN",
             "custom_code": "",
             "dashboard_custom_code": "",
+            "hide_footer": false,
             "oauth2_callback_host": "",
             "reserved_hosts": [],
             "default_packet_size": 1200,
@@ -299,6 +300,7 @@ mod tests {
         assert_eq!(response["error"]["code"], "CSRF_INVALID");
 
         for (field, value) in [
+            ("hide_footer", json!("true")),
             ("default_packet_size", json!(39)),
             ("default_packet_size", json!(1401)),
             ("default_packet_size", json!(40.5)),
@@ -330,7 +332,7 @@ mod tests {
         let (status, response) = request(
             &router,
             "PATCH",
-            json!({"site_name": "新站点", "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "small"}),
+            json!({"site_name": "新站点", "hide_footer": true, "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "small"}),
             Some(&admin),
             true,
         )
@@ -338,6 +340,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let mut expected = defaults;
         expected["site_name"] = json!("新站点");
+        expected["hide_footer"] = json!(true);
         expected["dispatch_timeout_secs"] = json!(120);
         expected["default_packet_size"] = json!(1400);
         expected["default_probe_mode"] = json!("small");

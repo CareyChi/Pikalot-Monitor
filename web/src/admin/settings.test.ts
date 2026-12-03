@@ -64,6 +64,7 @@ function makeSystemSettings(
     site_name: 'Pikalot Demo',
     language: 'zh-CN',
     custom_code: '<style>.front{}</style>',
+    hide_footer: false,
     dashboard_custom_code: '<style>.dash{}</style>',
     default_packet_size: 1200,
     default_probe_mode: 'large',
@@ -477,6 +478,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       site_name: 'New Panel',
       language: 'zh-CN',
       custom_code: '<style>.front{}</style>',
+      hide_footer: false,
       dashboard_custom_code: '<style>.dash{}</style>',
       default_packet_size: 1200,
       default_probe_mode: 'large',
@@ -493,6 +495,22 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
     })
     expect(http.put).not.toHaveBeenCalled()
     expect(onToast).toHaveBeenCalledWith('保存成功', 'success')
+    ctrl.dispose()
+  })
+
+  it('仅切换隐藏页尾时保存并重新加载配置', async () => {
+    const http = createMockHttp()
+    http.get.mockResolvedValueOnce(makeSystemSettings()).mockResolvedValueOnce(makeConnectionSettings()).mockResolvedValueOnce(makeThemes())
+    http.patch.mockResolvedValueOnce(makeSystemSettings({ hide_footer: true }))
+    const ctrl = createSettingsController({ http, t: (key) => i18n.global.t(key) })
+    await ctrl.load()
+    expect(ctrl.form.hide_footer).toBe(false)
+    ctrl.form.hide_footer = true
+    expect(await ctrl.submitForm()).toBe(true)
+    expect(http.patch).toHaveBeenCalledWith('/api/v1/settings', expect.objectContaining({ hide_footer: true }))
+    http.get.mockResolvedValueOnce(makeSystemSettings({ hide_footer: true })).mockResolvedValueOnce(makeConnectionSettings()).mockResolvedValueOnce(makeThemes())
+    await ctrl.load()
+    expect(ctrl.form.hide_footer).toBe(true)
     ctrl.dispose()
   })
 

@@ -45,7 +45,7 @@ pub fn set_connection(
 fn load_system_settings_in_conn(connection: &Connection) -> Result<Map<String, Value>> {
     let mut query = connection.prepare(
         "SELECT key, value FROM settings WHERE key IN (
-            'site_name', 'language', 'custom_code', 'dashboard_custom_code',
+            'site_name', 'language', 'hide_footer', 'custom_code', 'dashboard_custom_code',
             'dispatch_timeout_secs', 'web_real_ip_header', 'web_use_direct_ip',
             'agent_real_ip_header', 'agent_use_direct_ip', 'oauth2_callback_host',
             'reserved_hosts', 'default_packet_size', 'default_probe_mode',

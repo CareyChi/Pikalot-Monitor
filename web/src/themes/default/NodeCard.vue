@@ -203,6 +203,16 @@ const planTags = computed(() => buildPlanTags(props.node.plan))
         <div class="pk-default-card__identity">
           <div class="pk-default-card__title">
             <span
+              class="pk-default-card__status-bar"
+              :class="
+                node.online
+                  ? 'pk-default-card__status-bar--online'
+                  : 'pk-default-card__status-bar--offline'
+              "
+              role="img"
+              :aria-label="statusLabel"
+            />
+            <span
               v-if="node.region"
               class="pk-default-card__flag"
             >
@@ -210,16 +220,6 @@ const planTags = computed(() => buildPlanTags(props.node.plan))
             </span>
             <span class="pk-default-card__name">{{ node.name }}</span>
           </div>
-          <span
-            class="pk-default-card__status-bar"
-            :class="
-              node.online
-                ? 'pk-default-card__status-bar--online'
-                : 'pk-default-card__status-bar--offline'
-            "
-            role="img"
-            :aria-label="statusLabel"
-          />
         </div>
       </div>
 
