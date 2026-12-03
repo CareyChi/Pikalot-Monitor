@@ -16,7 +16,13 @@
 if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi
 install -d -o root -g root -m 0755 /opt/pikalot/manager
 p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX)
-curl -fsSL -o "$p" --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh && bash -n "$p" && bash "$p" bootstrap
+url='https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh'
+if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then
+    if printf '%s\n' "$trace" | grep -Fxq 'loc=CN'; then url="https://gh-proxy.org/$url"; fi
+else
+    printf '%s\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2
+fi
+curl -fsSL -o "$p" --proto '=https' --proto-redir '=https' "$url" && bash -n "$p" && bash "$p" bootstrap
 rm -f -- "$p"
 ```
 
@@ -27,7 +33,13 @@ $dir = Join-Path $env:ProgramFiles 'Pikalot Manager'
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 $p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1')
 try {
-    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1' -OutFile $p
+    $url = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try {
+        $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content
+        if ($trace -cmatch '(?m)^loc=CN\r?$') { $url = 'https://gh-proxy.org/' + $url }
+    } catch { Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }
+    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri $url -OutFile $p
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p bootstrap
 } finally {
     Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
@@ -35,6 +47,8 @@ try {
 ```
 
 Linux 安装至 `/opt/pikalot/manager/pikalot.sh`，命令入口为 `/usr/local/bin/pika`；Windows 安装至 `%ProgramFiles%\Pikalot Manager\pikalot.ps1`，同目录的 `pika.cmd` 通过系统 PATH 提供命令入口（重新打开管理员 CMD 后生效）。安装、升级及打开交互菜单前检查 GitHub Raw 的 main 分支管理脚本，下载至管理目录、语法检查并按内容比较后原子替换；有新脚本时转由新版执行原命令。离线时已安装的脚本仍可打开菜单、执行维护操作，但安装或升级要求在线检查成功。脚本与主控、节点端的版本及发布渠道无关；旧版主控的后台更新入口在首次迁移时切换到该管理脚本。卸载组件不会删除管理入口。
+
+首次下载管理脚本，以及管理脚本检查更新、查询 GitHub Release、下载组件、SHA256SUMS 与 nexttrace 时，按本机公网出口 IP 地区选择下载方式。通过 Cloudflare trace 的 `loc` 判断，仅 `CN` 使用 `https://gh-proxy.org/` 加在原始 GitHub URL 前；其余地区直连。每次管理脚本进程仅查询一次；查询失败时提示并保持直连。不改变下载后的校验流程。
 
 ```
 pika                                        交互菜单（仅终端；Windows 仅节点端）

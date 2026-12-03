@@ -314,7 +314,7 @@ fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSett
             let secret = sh_quote(&settings.secret);
             let version = sh_quote(version);
             format!(
-                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && install -d -o root -g root -m 0755 /opt/pikalot/manager && p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX) && trap 'rm -f -- \"$p\"' EXIT && curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- {url} && grep -Fxq '# Linux 管理脚本入口。' \"$p\" && bash -n \"$p\" && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
+                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && install -d -o root -g root -m 0755 /opt/pikalot/manager && p=$(mktemp /opt/pikalot/manager/.bootstrap.XXXXXX) && trap 'rm -f -- \"$p\"' EXIT && url={url} && {{ if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then if printf '%s\\n' \"$trace\" | grep -Fxq 'loc=CN'; then url=\"https://gh-proxy.org/$url\"; fi; else printf '%s\\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2; fi; }} && curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- \"$url\" && grep -Fxq '# Linux 管理脚本入口。' \"$p\" && bash -n \"$p\" && PIKALOT_AGENT_SECRET={secret} bash \"$p\" install agent --server {server}{tls} --version {version}{channel} --non-interactive)"
             )
         }
         Os::Windows => {
@@ -323,7 +323,7 @@ fn command(os: Os, script_base: &str, version: &str, settings: &AgentInstallSett
             let secret = ps_quote(&settings.secret);
             let version = ps_quote(version);
             format!(
-                "& {{ $dir = Join-Path $env:ProgramFiles 'Pikalot Manager'; New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null; $p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1'); $prev = $env:PIKALOT_AGENT_SECRET; try {{ Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri {url} -OutFile $p; $env:PIKALOT_AGENT_SECRET = {secret}; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p install agent --server {server}{tls} --version {version}{channel} --non-interactive; if ($LASTEXITCODE -ne 0) {{ throw 'Pikalot installation failed' }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev; if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p }} }} }}"
+                "& {{ $dir = Join-Path $env:ProgramFiles 'Pikalot Manager'; New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null; $p = Join-Path $dir ('.bootstrap-' + [guid]::NewGuid() + '.ps1'); $prev = $env:PIKALOT_AGENT_SECRET; try {{ $url = {url}; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; try {{ $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content; if ($trace -cmatch '(?m)^loc=CN\\r?$') {{ $url = 'https://gh-proxy.org/' + $url }} }} catch {{ Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }}; Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri $url -OutFile $p; $env:PIKALOT_AGENT_SECRET = {secret}; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p install agent --server {server}{tls} --version {version}{channel} --non-interactive; if ($LASTEXITCODE -ne 0) {{ throw 'Pikalot installation failed' }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev; if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p }} }} }}"
             )
         }
     }
@@ -699,7 +699,10 @@ mod tests {
         assert!(linux.contains(
             "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi"
         ));
-        assert!(linux.contains("curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- 'https://example.com/project/pikalot.sh'"));
+        assert!(linux.contains("url='https://example.com/project/pikalot.sh'"));
+        assert!(linux.contains("https://gh-proxy.org/$url"));
+        assert!(linux
+            .contains("curl -fsSL -o \"$p\" --proto '=https' --proto-redir '=https' -- \"$url\""));
         assert!(linux.contains("mktemp /opt/pikalot/manager/.bootstrap.XXXXXX"));
         assert!(!linux.contains("/releases/download/"));
         assert!(linux.contains(r"PIKALOT_AGENT_SECRET='fake'\''$(example);$env:VAR'"));
@@ -708,7 +711,9 @@ mod tests {
         settings.tls = false;
         settings.address = "example'quoted.com:8008".into();
         let windows = command(Os::Windows, repo, "1.2.3", &settings);
-        assert!(windows.contains("-Uri 'https://example.com/project/pikalot.ps1'"));
+        assert!(windows.contains("$url = 'https://example.com/project/pikalot.ps1'"));
+        assert!(windows.contains("$url = 'https://gh-proxy.org/' + $url"));
+        assert!(windows.contains("-Uri $url -OutFile $p"));
         assert!(windows.contains("Join-Path $env:ProgramFiles 'Pikalot Manager'"));
         assert!(!windows.contains("/releases/download/"));
         assert!(windows.contains("$env:PIKALOT_AGENT_SECRET = 'fake''$(example);$env:VAR'"));

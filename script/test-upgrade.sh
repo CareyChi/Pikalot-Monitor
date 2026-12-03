@@ -62,6 +62,9 @@ fake_command() {
         url="${!#}"
         printf 'curl %s\n' "$url" >> "$events"
         case "$url" in
+            https://blog.cloudflare.com/cdn-cgi/trace)
+                printf 'ip=192.0.2.1\nloc=%s\n' "${test_region:-JP}"
+                ;;
             */releases\?*)
                 if [[ "$scenario" == switch-channel ]]; then
                     printf '%s\n' '[{"tag_name":"agent-v1.0.0+abcdef12","draft":false,"prerelease":true,"published_at":"2026-11-30T00:00:00Z"}]'
@@ -85,7 +88,7 @@ fake_command() {
                 fi
                 ;;
             */nexttrace_linux_amd64) cp -- "$fixture/nexttrace" "$3" ;;
-            https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh)
+            https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh|https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh)
                 case "$scenario" in
                     script-download-failure) return 22 ;;
                     script-invalid) printf '<html>invalid</html>\n' > "$3" ;;
@@ -219,6 +222,22 @@ test_channel_versions() (
 )
 test_channel_versions
 
+test_github_proxy() (
+    # shellcheck disable=SC1091
+    source "$script_dir/pikalot.sh"
+    # shellcheck disable=SC2329
+    curl() { printf 'ip=192.0.2.1\nloc=%s\n' "$region"; }
+    for region in CN JP HK MO TW; do
+        configure_github_proxy
+        if [[ "$region" == CN ]]; then
+            [[ "$GITHUB_PROXY_PREFIX" == https://gh-proxy.org/ ]]
+        else
+            [[ -z "$GITHUB_PROXY_PREFIX" ]]
+        fi
+    done
+)
+test_github_proxy
+
 if command -v pwsh >/dev/null; then
     cat > "$test_dir/test-channel.ps1" <<'EOF'
 param([string]$ScriptDir)
@@ -267,6 +286,9 @@ fi
 run_case() {
     export scenario="$1" component="$2"
     local expected="$3" requested_version="${4:-2.0.0}"
+    export test_region="${5:-JP}"
+    local prefix=""
+    if [[ "$test_region" == CN ]]; then prefix="https://gh-proxy.org/"; fi
     export fixture="$test_dir/$scenario" events="$test_dir/$scenario/events"
     local data_dir="$fixture/data dir" db="$fixture/data dir/pikalot.db" history="$fixture/history/pikalot.db"
     local binary="$fixture/opt/$component/pikalot-$component"
@@ -380,7 +402,12 @@ EOF
         printf 'FAIL %s（预期退出码 %s，实际 %s）\n' "$scenario" "$expected" "$status" >&2
         exit 1
     fi
-    grep -Fxq 'curl https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh' "$events"
+    grep -Fxq "curl ${prefix}https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh" "$events"
+    if [[ "$scenario" == success ]]; then
+        grep -Fxq "curl ${prefix}https://example.com/releases/download/master-v2.0.0/pikalot-master-linux-amd64.tar.gz" "$events"
+        grep -Fxq "curl ${prefix}https://example.com/releases/download/master-v2.0.0/SHA256SUMS" "$events"
+        grep -Fxq "curl ${prefix}https://example.com/nexttrace/nexttrace_linux_amd64" "$events"
+    fi
     if grep -Eq '^curl .*/releases/download/.*pikalot\.sh$' "$events"; then return 1; fi
     case "$scenario" in
         script-download-failure|script-invalid)
@@ -475,7 +502,8 @@ EOF
         grep -q '数据库备份空间不足' "$fixture/output"
     fi
     if [[ "$scenario" == latest ]]; then
-        grep -Fxq 'curl https://example.com/api/releases?per_page=100&page=2' "$events"
+        grep -Fxq "curl ${prefix}https://example.com/api/releases?per_page=100" "$events"
+        grep -Fxq "curl ${prefix}https://example.com/api/releases?per_page=100&page=2" "$events"
     fi
     if [[ "$scenario" == health-failure ]]; then
         grep -q '主控健康检查失败' "$fixture/output"
@@ -495,7 +523,7 @@ EOF
     printf 'PASS %s（退出码 %s）\n' "$scenario" "$status"
 }
 
-run_case success master 0
+run_case success master 0 2.0.0 CN
 run_case script-download-failure master 4
 run_case script-invalid master 4
 run_case download-failure master 1
@@ -507,7 +535,7 @@ run_case disk-full master 1
 run_case no-migration master 0
 run_case interrupted master 1
 run_case same-version agent 0 1.0.0
-run_case latest agent 0
+run_case latest agent 0 2.0.0 CN
 run_case switch-channel agent 0
 run_case invalid-version agent 1
 run_case locked master 1

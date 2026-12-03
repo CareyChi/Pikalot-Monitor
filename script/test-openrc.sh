@@ -29,6 +29,7 @@ fi
 curl() {
     local url="${!#}"
     case "$url" in
+        https://blog.cloudflare.com/cdn-cgi/trace) printf 'ip=192.0.2.1\nloc=JP\n' ;;
         */pikalot-*-linux-amd64.tar.gz|*/SHA256SUMS|*/pikalot.sh|*/nexttrace_linux_amd64)
             cp -- "$fixture/${url##*/}" "$3"
             ;;

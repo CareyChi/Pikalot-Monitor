@@ -11,6 +11,7 @@ readonly EXIT_VERIFY=4
 readonly REPO_URL="https://github.com/CareyChi/Pikalot-Monitor"
 readonly REPO_API_URL="https://api.github.com/repos/CareyChi/Pikalot-Monitor"
 readonly MANAGER_RAW_URL="https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh"
+GITHUB_PROXY_PREFIX=""
 
 readonly OPT_BASE_DIR="/opt/pikalot"
 readonly ETC_BASE_DIR="/etc/pikalot"
@@ -135,6 +136,18 @@ write_manager_launcher() {
     fi
 }
 
+configure_github_proxy() {
+    local trace
+    GITHUB_PROXY_PREFIX=""
+    if ! trace="$(curl -fsSL --connect-timeout 3 --max-time 5 -- https://blog.cloudflare.com/cdn-cgi/trace)"; then
+        err "无法判断公网 IP 地区，直接访问 GitHub。"
+        return
+    fi
+    if grep -Fxq 'loc=CN' <<< "$trace"; then
+        GITHUB_PROXY_PREFIX="https://gh-proxy.org/"
+    fi
+}
+
 refresh_manager() {
     check_linux_os
     check_root
@@ -142,6 +155,7 @@ refresh_manager() {
         apk add --no-cache coreutils || die "$EXIT_ENV" "安装管理脚本依赖失败"
     fi
     check_commands curl cmp mktemp install
+    configure_github_proxy
     install -d -o root -g root -m 0755 -- "$MANAGER_DIR" "${PIKA_COMMAND%/*}" ||
         die "$EXIT_FAIL" "创建管理脚本目录失败"
     if [[ -e "$PIKA_COMMAND" || -L "$PIKA_COMMAND" ]] &&
@@ -152,7 +166,7 @@ refresh_manager() {
     candidate="$(mktemp "$MANAGER_DIR/.pikalot.XXXXXX")" || die "$EXIT_FAIL" "创建管理脚本更新文件失败"
     TMP_FILES+=("$candidate")
     if ! curl -fsSL -o "$candidate" --proto '=https' --proto-redir '=https' \
-        --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "$MANAGER_RAW_URL" ||
+        --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "${GITHUB_PROXY_PREFIX}${MANAGER_RAW_URL}" ||
         ! grep -Fxq '# Linux 管理脚本入口。' "$candidate" || ! /bin/bash -n "$candidate"; then
         if (( $# == 0 )) && [[ "${BASH_SOURCE[0]}" -ef "$MANAGER_SCRIPT" ]]; then
             err "无法检查管理脚本更新，使用本地脚本；安装和升级仍需在线检查。"
@@ -1305,7 +1319,7 @@ resolve_target_version() {
         return 0
     fi
     local json url="${REPO_API_URL}/releases?per_page=100"
-    if ! json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "$url")"; then
+    if ! json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${GITHUB_PROXY_PREFIX}${url}")"; then
         die "$EXIT_FAIL" "获取 ${component} 发布列表失败"
     fi
     local page_json="$json" page=1 count
@@ -1314,7 +1328,7 @@ resolve_target_version() {
             die "$EXIT_FAIL" "解析 ${component} 发布列表失败"
         (( count >= 100 )) || break
         page=$((page + 1))
-        if ! page_json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "$url&page=$page")"; then
+        if ! page_json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${GITHUB_PROXY_PREFIX}${url}&page=$page")"; then
             die "$EXIT_FAIL" "获取 ${component} 发布列表第 ${page} 页失败"
         fi
         json+=$'\n'"$page_json"
@@ -1396,10 +1410,10 @@ download_and_extract_component() {
     local sums_path="${work_dir}/SHA256SUMS"
     local extract_dir="${work_dir}/extract-${component}"
 
-    if ! curl -fsSL -o "$archive_path" "$asset_url"; then
+    if ! curl -fsSL -o "$archive_path" "${GITHUB_PROXY_PREFIX}${asset_url}"; then
         die "$EXIT_FAIL" "下载 ${asset_url} 失败"
     fi
-    if ! curl -fsSL -o "$sums_path" "$sums_url"; then
+    if ! curl -fsSL -o "$sums_path" "${GITHUB_PROXY_PREFIX}${sums_url}"; then
         die "$EXIT_FAIL" "下载 ${sums_url} 失败"
     fi
     if ! verify_sha256sums "$archive_path" "$sums_path" "$asset"; then
@@ -1428,7 +1442,7 @@ download_and_verify_nexttrace() {
     expected_sha="$(nexttrace_sha256_for_arch "$arch")"
     local out_path="${work_dir}/${asset}"
 
-    if ! curl -fsSL -o "$out_path" "$url"; then
+    if ! curl -fsSL -o "$out_path" "${GITHUB_PROXY_PREFIX}${url}"; then
         die "$EXIT_FAIL" "下载 nexttrace (${url}) 失败"
     fi
     if ! verify_sha256_literal "$out_path" "$expected_sha"; then

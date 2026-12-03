@@ -14,12 +14,15 @@ try {
     $script:DownloadMode = 'ok'
     $script:EntryCalls = 0
     $script:DownloadCalls = 0
+    $script:TestRegion = 'JP'
     $source = Join-Path $PSScriptRoot 'pikalot.ps1'
     Copy-Item -LiteralPath $source -Destination $script:RawFixture
 
     function Invoke-WebRequest {
-        param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $Headers)
-        if ($Uri -ne 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1') { throw "Unexpected URL: $Uri" }
+        param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $Headers, $ErrorAction)
+        if ($Uri -eq 'https://blog.cloudflare.com/cdn-cgi/trace') { return @{ Content = "ip=192.0.2.1`nloc=$script:TestRegion`n" } }
+        $prefix = if ($script:TestRegion -eq 'CN') { 'https://gh-proxy.org/' } else { '' }
+        if ($Uri -ne ($prefix + 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1')) { throw "Unexpected URL: $Uri" }
         $script:DownloadCalls++
         if ($script:DownloadMode -eq 'offline') { throw 'Simulated connection failure' }
         if ($script:DownloadMode -eq 'invalid') {
@@ -31,9 +34,11 @@ try {
     function Install-PikalotManagerEntry { $script:EntryCalls++ }
 
     if (-not (Update-PikalotManager -SourcePath $source)) { throw 'Bootstrap must relaunch installed manager' }
+    $script:TestRegion = 'CN'
     if ((Get-FileHash $source).Hash -ne (Get-FileHash $script:ManagerPath).Hash) { throw 'Bootstrap content mismatch' }
     if (Update-PikalotManager -SourcePath $script:ManagerPath) { throw 'Unchanged manager must not relaunch' }
 
+    $script:TestRegion = 'JP'
     [IO.File]::AppendAllText($script:RawFixture, "`r`n# newer independent manager`r`n")
     if (-not (Update-PikalotManager -SourcePath $script:ManagerPath)) { throw 'Changed manager must relaunch' }
     $expected = (Get-FileHash $script:RawFixture).Hash

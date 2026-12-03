@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 $script:RepoUrl = 'https://github.com/CareyChi/Pikalot-Monitor'
 $script:RepoApiBase = 'https://api.github.com/repos/CareyChi/Pikalot-Monitor'
 $script:ManagerRawUrl = 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1'
+$script:GitHubProxyPrefix = ''
 $script:ManagerDir = Join-Path $env:ProgramFiles 'Pikalot Manager'
 $script:ManagerPath = Join-Path $script:ManagerDir 'pikalot.ps1'
 $script:AssetZipName = 'pikalot-agent-windows-amd64.zip'
@@ -132,6 +133,20 @@ function Install-PikalotManagerEntry {
     }
 }
 
+function Initialize-GitHubProxy {
+    $script:GitHubProxyPrefix = ''
+    Enable-Tls12
+    try {
+        $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content
+        if ($trace -cmatch '(?m)^loc=CN\r?$') {
+            $script:GitHubProxyPrefix = 'https://gh-proxy.org/'
+        }
+    }
+    catch {
+        Write-PikalotError '无法判断公网 IP 地区，直接访问 GitHub。'
+    }
+}
+
 function Update-PikalotManager {
     param([string]$SourcePath, [switch]$AllowOffline)
 
@@ -140,7 +155,8 @@ function Update-PikalotManager {
     $sourceIsInstalled = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($SourcePath), $script:ManagerPath)
     try {
         try {
-            Invoke-WebRequest -Uri $script:ManagerRawUrl -OutFile $candidate -UseBasicParsing -TimeoutSec 30 -Headers @{ 'Cache-Control' = 'no-cache' }
+            Initialize-GitHubProxy
+            Invoke-WebRequest -Uri ($script:GitHubProxyPrefix + $script:ManagerRawUrl) -OutFile $candidate -UseBasicParsing -TimeoutSec 30 -Headers @{ 'Cache-Control' = 'no-cache' }
             if ((Get-Content -LiteralPath $candidate -TotalCount 1) -ne '# Pikalot Windows 节点端管理脚本。') {
                 throw '管理脚本内容无效'
             }
@@ -1012,7 +1028,7 @@ function Resolve-TargetAgentVersion {
     $page = 1
     do {
         $pageUrl = if ($page -eq 1) { $url } else { "$url&page=$page" }
-        $response = Invoke-RestMethod -Uri $pageUrl -Headers $headers -Method Get
+        $response = Invoke-RestMethod -Uri ($script:GitHubProxyPrefix + $pageUrl) -Headers $headers -Method Get
         $entries = @($response)
         foreach ($entry in $entries) {
             $releases.Add($entry)
@@ -1101,7 +1117,7 @@ function Invoke-DownloadAndVerifyAgent {
     $headers = @{ 'User-Agent' = 'Pikalot-Agent-Script' }
 
     try {
-        Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -Headers $headers -UseBasicParsing
+        Invoke-WebRequest -Uri ($script:GitHubProxyPrefix + $zipUrl) -OutFile $zipPath -Headers $headers -UseBasicParsing
     }
     catch {
         return @{
@@ -1112,7 +1128,7 @@ function Invoke-DownloadAndVerifyAgent {
     }
 
     try {
-        Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -Headers $headers -UseBasicParsing
+        Invoke-WebRequest -Uri ($script:GitHubProxyPrefix + $sumsUrl) -OutFile $sumsPath -Headers $headers -UseBasicParsing
     }
     catch {
         return @{
