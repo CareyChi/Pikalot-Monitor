@@ -622,7 +622,7 @@
 .pk-theme .pk-default-overview__card {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   min-width: 0;
   padding: 16px 20px;
   border: 0;
@@ -679,6 +679,7 @@
 
 .pk-theme .pk-default-overview__metric {
   display: flex;
+  flex-grow: 1;
   align-items: center;
   gap: var(--pk-space-2, 8px);
   min-width: 0;
@@ -731,8 +732,10 @@
 
 .pk-theme .pk-default-overview__net-speeds {
   display: flex;
+  flex-grow: 1;
   flex-wrap: wrap;
   align-items: center;
+  align-content: center;
   gap: var(--pk-space-2, 8px);
   font-size: var(--pk-text-sm, 12px);
   font-weight: 700;
@@ -765,7 +768,9 @@
 
   .pk-theme .pk-default-overview__net-speeds {
     flex-direction: column;
+    justify-content: center;
     align-items: flex-start;
+    align-content: flex-start;
     gap: var(--pk-space-1, 4px);
   }
 }
