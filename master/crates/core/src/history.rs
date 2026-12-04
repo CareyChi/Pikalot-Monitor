@@ -115,6 +115,11 @@ pub const HISTORY_QUERY: &str = "SELECT (ts / ?4) * ?4,
     AVG(net_up_speed), AVG(net_down_speed), AVG(tcp_count), AVG(udp_count)
     FROM node_metrics WHERE node_id = ?1 AND ts >= ?2 AND ts < ?3
     GROUP BY (ts / ?4) * ?4 ORDER BY (ts / ?4) * ?4";
+const PUBLIC_DAY_QUERY: &str = "SELECT ts, cpu, mem_used, swap_used, disk_used, process_count,
+    net_up_speed, net_down_speed, tcp_count, udp_count FROM node_metrics
+    WHERE node_id = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts";
+const PUBLIC_BUCKET_MS: i64 = 5 * 60_000;
+const NETWORK_THRESHOLD: f64 = 5_120.0;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Range {
@@ -161,6 +166,38 @@ pub struct History {
 
 pub struct Store {
     database: Database,
+}
+
+fn median(values: &mut [f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    if values.len() % 2 == 0 {
+        Some((values[middle - 1] + values[middle]) / 2.0)
+    } else {
+        Some(values[middle])
+    }
+}
+
+fn append_public_bucket(
+    series: &mut BTreeMap<&'static str, Series>,
+    time: i64,
+    values: &mut [Vec<f64>; 9],
+) {
+    for (index, name) in SERIES_NAMES.iter().enumerate() {
+        let bucket = &mut values[index];
+        let mut value = median(bucket);
+        if (index == 5 || index == 6) && value.is_some_and(|v| v > NETWORK_THRESHOLD) {
+            bucket.retain(|v| *v > NETWORK_THRESHOLD);
+            value = median(bucket);
+        }
+        let item = series.get_mut(name).unwrap();
+        item.t.push(time);
+        item.d.push(value);
+        bucket.clear();
+    }
 }
 
 impl Store {
@@ -224,6 +261,49 @@ impl Store {
                         item.t.push(time);
                         item.d.push(row.get(index + 1)?);
                     }
+                }
+                Ok(History { series })
+            })
+            .await
+    }
+
+    pub async fn query_public_day(&self, node_id: i64, now_ms: i64) -> Result<History> {
+        self.database
+            .read(move |connection| {
+                let mut series: BTreeMap<_, _> = SERIES_NAMES
+                    .into_iter()
+                    .map(|name| {
+                        (
+                            name,
+                            Series {
+                                t: Vec::new(),
+                                d: Vec::new(),
+                            },
+                        )
+                    })
+                    .collect();
+                let mut query = connection.prepare(PUBLIC_DAY_QUERY)?;
+                let mut rows =
+                    query.query(params![node_id, now_ms - Range::Day1.duration_ms(), now_ms])?;
+                let mut time = None;
+                let mut values: [Vec<f64>; 9] = std::array::from_fn(|_| Vec::new());
+                while let Some(row) = rows.next()? {
+                    let ts: i64 = row.get(0)?;
+                    let bucket = ts / PUBLIC_BUCKET_MS * PUBLIC_BUCKET_MS;
+                    if let Some(previous) = time {
+                        if previous != bucket {
+                            append_public_bucket(&mut series, previous, &mut values);
+                        }
+                    }
+                    time = Some(bucket);
+                    for (index, column) in values.iter_mut().enumerate() {
+                        if let Some(value) = row.get::<_, Option<f64>>(index + 1)? {
+                            column.push(value);
+                        }
+                    }
+                }
+                if let Some(time) = time {
+                    append_public_bucket(&mut series, time, &mut values);
                 }
                 Ok(History { series })
             })

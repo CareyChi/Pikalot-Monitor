@@ -238,9 +238,13 @@ describe('节点详情页字段格式化与缺值处理', () => {
   })
 
   test('容量、速率、百分比、Load、系统、CPU 与本地时间按规范格式化并处理缺值', () => {
+    expect(formatBinaryBytes(0)).toBe('0 B')
     expect(formatBinaryBytes(512)).toBe('512 B')
     expect(formatBinaryBytes(2 * 1024 * 1024 * 1024)).toBe('2.00 GB')
     expect(formatBinaryBytes(null)).toBe(MISSING_VALUE)
+    expect(formatBinaryRate(0)).toBe('0 KB/s')
+    expect(formatBinaryRate(512)).toBe('0.50 KB/s')
+    expect(formatBinaryRate(1024)).toBe('1.00 KB/s')
     expect(formatBinaryRate(1024 * 1024)).toBe('1.00 MB/s')
     expect(formatBinaryRate(null)).toBe(MISSING_VALUE)
     expect(formatUsagePair(1024 * 1024, 2 * 1024 * 1024)).toBe('1.00 MB / 2.00 MB')
@@ -280,11 +284,12 @@ describe('节点详情页字段格式化与缺值处理', () => {
 
 describe('实时图纵轴刻度', () => {
   test.each([
-    [0, '0 B/s'],
-    [-1, '0 B/s'],
-    [Number.NaN, '0 B/s'],
-    [Number.POSITIVE_INFINITY, '0 B/s'],
-    [1023.75, '1024 B/s'],
+    [0, '0 KB/s'],
+    [-1, '0 KB/s'],
+    [Number.NaN, '0 KB/s'],
+    [Number.POSITIVE_INFINITY, '0 KB/s'],
+    [512, '0.5 KB/s'],
+    [1023.75, '1 KB/s'],
     [1.25 * 1024, '1.3 KB/s'],
     [9 * 1024 ** 2, '9 MB/s'],
     [18 * 1024 ** 2, '18 MB/s'],

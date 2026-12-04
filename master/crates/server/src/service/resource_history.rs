@@ -220,13 +220,13 @@ async fn read_public_day(
     }
     let payload = inner
         .store
-        .query(id, history::Range::Day1, context.now_ms())
+        .query_public_day(id, context.now_ms())
         .await
         .map_err(internal)?;
     let mut response = ok_data(payload);
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
+        axum::http::HeaderValue::from_static("public, max-age=0, s-maxage=300"),
     );
     Ok(response)
 }

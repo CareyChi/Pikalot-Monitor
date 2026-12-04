@@ -19,10 +19,21 @@ export function formatBinaryBytes(bytes: number | null | undefined): string {
   return `${text} ${BYTE_UNITS[unitIndex]}`
 }
 
-/** 按 1024 进制格式化速率（非 B 单位固定两位小数，带 /s），缺值返回“—” */
+/** 按 1024 进制格式化速率（最小单位 KB/s，固定两位小数，0 显示为 0 KB/s，带 /s），缺值返回“—” */
 export function formatBinaryRate(bytesPerSec: number | null | undefined): string {
-  const formatted = formatBinaryBytes(bytesPerSec)
-  return formatted === MISSING_VALUE ? MISSING_VALUE : `${formatted}/s`
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec) || bytesPerSec < 0) {
+    return MISSING_VALUE
+  }
+  if (bytesPerSec === 0) {
+    return '0 KB/s'
+  }
+  let value = bytesPerSec / 1024
+  let unitIndex = 1
+  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return `${value.toFixed(2)} ${BYTE_UNITS[unitIndex]}/s`
 }
 
 /** 纵轴紧凑容量刻度（1024 进制） */
@@ -40,9 +51,18 @@ export function formatAxisBytes(bytes: number): string {
   return `${text} ${BYTE_UNITS[unitIndex]}`
 }
 
-/** 纵轴紧凑速率刻度（1024 进制） */
+/** 纵轴紧凑速率刻度（1024 进制，最小单位 KB/s） */
 export function formatAxisRate(bytesPerSec: number): string {
-  return `${formatAxisBytes(bytesPerSec)}/s`
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+    return '0 KB/s'
+  }
+  let value = bytesPerSec / 1024
+  let unitIndex = 1
+  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return `${Number(value.toFixed(1)).toString()} ${BYTE_UNITS[unitIndex]}/s`
 }
 
 /** 用画布实际绘制的字体测量右对齐标签，换回 CSS 像素后加上轴线间距。 */

@@ -181,6 +181,98 @@ async fn history_buckets_preserve_nulls_and_use_primary_key() {
 }
 
 #[tokio::test]
+async fn public_day_uses_medians_and_filters_network_only_above_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let store = Store::open(path.clone()).unwrap();
+    let end = 2 * RETENTION_MS;
+    let base = end - 900_000;
+    let mut records = Vec::new();
+    for (index, (cpu, up, down)) in [
+        (1.0, 0.0, 0.0),
+        (4.0, 5_120.0, 100.0),
+        (2.0, 6_000.0, 5_120.0),
+        (100.0, 8_000.0, 6_000.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        records.push(Record {
+            node_id: 1,
+            ts: base + index as i64 * 30_000,
+            cpu: Some(cpu),
+            net_up_speed: Some(up),
+            net_down_speed: Some(down),
+            tcp_count: (index == 0).then_some(7),
+            ..Record::default()
+        });
+    }
+    for (index, value) in [0.0, 5_120.0, 8_000.0].into_iter().enumerate() {
+        records.push(Record {
+            node_id: 1,
+            ts: base + 600_000 + index as i64 * 30_000,
+            net_up_speed: Some(value),
+            ..Record::default()
+        });
+    }
+    records.extend([
+        Record {
+            node_id: 1,
+            ts: end,
+            cpu: Some(999.0),
+            ..Record::default()
+        },
+        Record {
+            node_id: 1,
+            ts: end - Range::Day1.duration_ms() - 1,
+            cpu: Some(999.0),
+            ..Record::default()
+        },
+        Record {
+            node_id: 2,
+            ts: base,
+            cpu: Some(999.0),
+            ..Record::default()
+        },
+    ]);
+    store.write(records).await.unwrap();
+    let result = store.query_public_day(1, end).await.unwrap();
+    assert_eq!(result.series["cpu"].t, [base, base + 600_000]);
+    assert_eq!(result.series["cpu"].d, [Some(3.0), None]);
+    assert_eq!(
+        result.series["net_up_speed"].d,
+        [Some(7_000.0), Some(5_120.0)]
+    );
+    assert_eq!(result.series["net_down_speed"].d, [Some(2_610.0), None]);
+    assert_eq!(result.series["tcp_count"].d, [Some(7.0), None]);
+    assert_eq!(result.series["udp_count"].d, [None, None]);
+    for series in result.series.values() {
+        assert_eq!(series.t, [base, base + 600_000]);
+    }
+    assert!(store.query_public_day(99, end).await.unwrap().series["cpu"]
+        .t
+        .is_empty());
+    let connection = Connection::open(&path).unwrap();
+    let plan: Vec<String> = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {PUBLIC_DAY_QUERY}"))
+        .unwrap()
+        .query_map(params![1, end - Range::Day1.duration_ms(), end], |row| {
+            row.get(3)
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("SEARCH node_metrics USING PRIMARY KEY")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|step| step.contains("SCAN")), "{plan:?}");
+    drop(connection);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn history_cleanup_batches_retains_boundary_and_removes_deleted_nodes() {
     let dir = tempfile::tempdir().unwrap();
     let main = main_database(&dir.path().join("main.db"));

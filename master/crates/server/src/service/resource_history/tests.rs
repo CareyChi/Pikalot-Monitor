@@ -199,6 +199,83 @@ async fn public_realtime_is_limited_to_visible_nodes() {
 }
 
 #[tokio::test]
+async fn resource_history_cache_headers_distinguish_public_success_and_errors() {
+    let env = Fixture::new(true).await;
+    env.db
+        .write(|tx| {
+            tx.execute("UPDATE nodes SET hidden_for_guest = 1 WHERE id = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (path, session, expected_status, expected_cache) in [
+        (
+            "/data/v1/node/1/metrics-1d.json",
+            false,
+            StatusCode::OK,
+            "public, max-age=0, s-maxage=300",
+        ),
+        (
+            "/data/v1/node/2/metrics-1d.json",
+            false,
+            StatusCode::NOT_FOUND,
+            "no-store",
+        ),
+        (
+            "/data/v1/node/999/metrics-1d.json",
+            false,
+            StatusCode::NOT_FOUND,
+            "no-store",
+        ),
+        (
+            "/api/v1/nodes/1/metrics",
+            true,
+            StatusCode::OK,
+            "private, no-store",
+        ),
+    ] {
+        let mut request = Request::builder()
+            .uri(path)
+            .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()));
+        if session {
+            request = request.header("cookie", "pikalot_session=fixture-session");
+        }
+        let response = env
+            .router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(
+            response.headers()[axum::http::header::CACHE_CONTROL],
+            expected_cache
+        );
+    }
+    env.close().await;
+
+    let disabled = Fixture::new(false).await;
+    let response = disabled
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/data/v1/node/1/metrics-1d.json")
+                .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.headers()[axum::http::header::CACHE_CONTROL],
+        "no-store"
+    );
+    disabled.close().await;
+}
+
+#[tokio::test]
 async fn api22_enforces_scope_nodes_ranges_and_returns_nine_nullable_series() {
     let env = Fixture::new(true).await;
     env.history
@@ -278,6 +355,10 @@ async fn api22_enforces_scope_nodes_ranges_and_returns_nine_nullable_series() {
     }
     let default = env.request("/api/v1/nodes/1/metrics", Some(&right)).await.1;
     assert_eq!(default["data"]["series"]["cpu"]["d"], json!([10.0, 30.0]));
+    let (status, public) = env.request("/data/v1/node/1/metrics-1d.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(public["data"]["series"]["cpu"]["t"], json!([NOW - 300_000]));
+    assert_eq!(public["data"]["series"]["cpu"]["d"], json!([20.0]));
     env.close().await;
 }
 
