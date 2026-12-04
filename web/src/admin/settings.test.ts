@@ -343,7 +343,7 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
     expect(loadedHtml).toContain('面板服务端口')
     expect(loadedHtml).toContain('节点使用 TLS')
     expect(loadedHtml).toContain('默认大包尺寸（字节）')
-    expect(loadedHtml).toContain('新增监测点的默认探测方式')
+    expect(loadedHtml).toContain('默认探测方式')
     expect(loadedHtml).toContain('下发无响应超时（秒）')
     expect(loadedHtml).toContain('前端真实 IP 请求头')
     expect(loadedHtml).toContain('节点真实 IP 请求头')

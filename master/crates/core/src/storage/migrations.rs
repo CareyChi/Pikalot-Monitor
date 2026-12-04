@@ -128,6 +128,7 @@ mod tests {
                 (7, "backfill_monitor_operators"),
                 (8, "hide_footer"),
                 (9, "remove_language"),
+                (10, "default_probe_mode"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -164,6 +165,7 @@ mod tests {
                 (7, "backfill_monitor_operators".to_owned()),
                 (8, "hide_footer".to_owned()),
                 (9, "remove_language".to_owned()),
+                (10, "default_probe_mode".to_owned()),
             ]
         );
 
@@ -318,6 +320,102 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hide, "true");
+    }
+
+    #[test]
+    fn default_probe_mode_migration_preserves_existing_services_certificates_and_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut connection = open_writable(&directory.path().join(MAIN_DB_FILENAME)).unwrap();
+        let current = core();
+        let previous = MigrationGroup::new(
+            CORE_HISTORY_TABLE,
+            Runner::new(&current.runner.get_migrations()[..9]),
+        );
+        apply(&mut connection, &[previous]).unwrap();
+        connection.execute_batch(
+            "INSERT INTO users (id, username, password_hash, role, agent_secret)
+             VALUES (1, 'admin', 'fixture', 'admin', 'fixture');
+             INSERT INTO settings (key, value) VALUES ('default_probe_mode', '\"large\"');
+             INSERT INTO services (id, owner_id, name, type, target, probe_mode, created_at, updated_at, operator, ip_family)
+             VALUES (1, 1, 'large', 'tcp', 'example.com:443', 'large', 0, 0, 'ct', 'ipv6'),
+                    (2, 1, 'small', 'tcp', 'example.com:443', 'small', 0, 0, 'cu', 'ipv4'),
+                    (3, 1, 'https', 'http', 'https://example.com', NULL, 0, 0, 'other', 'ipv4'),
+                    (9, 1, 'deleted', 'http', 'https://example.com', NULL, 0, 0, 'other', 'ipv4');
+             DELETE FROM services WHERE id = 9;
+             INSERT INTO service_certificates VALUES (3, 123, 'issuer', 'fingerprint', 0);
+             INSERT INTO probe_records VALUES (1, 123, 1, 25, 0);",
+        ).unwrap();
+        apply(&mut connection, &[current]).unwrap();
+        let services = connection
+            .prepare("SELECT probe_mode FROM services ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, Option<String>>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(services, [Some("large".into()), Some("small".into()), None]);
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT operator || ':' || ip_family FROM services WHERE id=1",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "ct:ipv6"
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT sha256 FROM service_certificates WHERE service_id=3",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "fingerprint"
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT latency_ms FROM probe_records WHERE service_id=1",
+                    [],
+                    |row| row.get::<_, f64>(0)
+                )
+                .unwrap(),
+            25.0
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT value FROM settings WHERE key='default_probe_mode'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "\"large\""
+        );
+        connection.execute("INSERT INTO services(owner_id,name,type,target,probe_mode,created_at,updated_at) VALUES(1,'inherit','tcp','example.com:443','default',0,0)", []).unwrap();
+        assert_eq!(connection.last_insert_rowid(), 10);
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+        connection
+            .execute("DELETE FROM services WHERE id=3", [])
+            .unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM service_certificates", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

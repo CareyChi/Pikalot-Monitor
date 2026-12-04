@@ -695,7 +695,7 @@
 
 分类字段：`operator`（`ct` 电信、`cu` 联通、`cm` 移动、`other` 其他，默认 `other`）；`ip_family`（`ipv4` 默认、`ipv6`）。用于卡片自动分组，旧服务迁移时采用默认值。
 
-对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（整数 ≥ 1，默认 30）；`probe_mode`（`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖管理员可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
+对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（整数 ≥ 1，默认 30）；`probe_mode`（`default` 跟随系统默认、`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖管理员可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
 
 ### API40 监测服务列表
 
@@ -719,7 +719,7 @@
 | 请求 | §6.1 可写字段；`name`、`target` 必填 |
 | 响应 | 201，对象 |
 | 错误 | 422：运营商或 IP 地址类型不合法、目标格式与类型不符、尺寸超范围、引用无权操作的节点、通知组或任务 |
-| 幂等与副作用 | 更新监测调度。`probe_mode` 省略时取系统默认探测方式 |
+| 幂等与副作用 | 更新监测调度。`probe_mode` 省略时取系统默认探测方式并保存具体值；传 `default` 则持续跟随系统设置 |
 | 任务来源 | M07、M11 |
 | 完成状态 | 进行中 |
 
@@ -1078,7 +1078,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 方法与路径 | `GET /api/v1/settings` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `large`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
+| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `small`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | A05、M13、M22 |
@@ -1594,7 +1594,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 2 | `service_id` | uint64 | 否 | — | 监测服务 ID |
 | 3 | `type` | `ProbeType` | 否 | — | 监测类型，取值见下 |
 | 4 | `target` | string | 否 | — | HTTP 为网址；ICMP 为主机名；TCP 为 `主机:端口`；非空 |
-| 5 | `large_packet` | bool | 否 | — | TCPing 选择大包（`probe_mode` 为 `large`）时为真；其他类型为假 |
+| 5 | `large_packet` | bool | 否 | — | TCPing 的生效探测方式为大包时为真；其他类型为假 |
 | 6 | `packet_size` | uint32 | 是 | 字节 | 生效尺寸，IP 包总长，取值 40–1400；`large_packet` 为真时存在，由主控解析系统默认值后下发 |
 
 `ProbeType`（编号 0 为 `PROBE_TYPE_UNSPECIFIED`）：

@@ -67,7 +67,7 @@ fn p5_cli_check_lists_each_pending_database_without_creating_it() {
             .query_row("SELECT max(version) FROM schema_migrations_core", [], |r| r
                 .get::<_, i64>(0))
             .unwrap(),
-        9
+        10
     );
     assert_eq!(
         connection

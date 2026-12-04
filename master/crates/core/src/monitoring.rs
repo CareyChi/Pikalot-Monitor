@@ -68,6 +68,7 @@ impl MonitoringEvents {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProbeMode {
+    Default,
     Large,
     Small,
 }
@@ -75,6 +76,7 @@ pub enum ProbeMode {
 impl ProbeMode {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::Large => "large",
             Self::Small => "small",
         }
@@ -609,7 +611,7 @@ pub async fn probes_for_node(database: &Database, node_id: i64) -> Result<Vec<Sc
     database
         .read(move |connection| {
             let tx = connection.unchecked_transaction()?;
-            let (size, _) = load_monitor_defaults(&tx)?;
+            let (size, default_mode) = load_monitor_defaults(&tx)?;
             let mut query = tx.prepare(&format!(
                 "SELECT s.id, s.type, s.target, s.interval_secs, s.probe_mode, s.packet_size
                  FROM nodes n CROSS JOIN services s
@@ -619,7 +621,11 @@ pub async fn probes_for_node(database: &Database, node_id: i64) -> Result<Vec<Sc
             let probes = query
                 .query_map([node_id], |row| {
                     let mode: Option<String> = row.get(4)?;
-                    let large_packet = mode.as_deref() == Some("large");
+                    let large_packet = match mode.as_deref() {
+                        Some("default") => default_mode == ProbeMode::Large,
+                        Some("large") => true,
+                        _ => false,
+                    };
                     let size_override: Option<i64> = row.get(5)?;
                     Ok(ScheduledProbe {
                         service_id: row.get(0)?,

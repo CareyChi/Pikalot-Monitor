@@ -110,7 +110,7 @@ pub fn initialize(
         ("oauth2_callback_host", json!("")),
         ("reserved_hosts", json!([])),
         ("default_packet_size", json!(1200)),
-        ("default_probe_mode", json!("large")),
+        ("default_probe_mode", json!("small")),
         ("dispatch_timeout_secs", json!(60)),
         ("ddns_dns_servers", json!([])),
         ("web_real_ip_header", json!("")),
@@ -235,7 +235,7 @@ mod tests {
             json!({
                 "site_name": "示例站点", "custom_code": "", "dashboard_custom_code": "",
                 "oauth2_callback_host": "", "reserved_hosts": [], "default_packet_size": 1200,
-                "default_probe_mode": "large", "dispatch_timeout_secs": 60, "ddns_dns_servers": [],
+                "default_probe_mode": "small", "dispatch_timeout_secs": 60, "ddns_dns_servers": [],
                 "web_real_ip_header": "", "web_use_direct_ip": true,
                 "agent_real_ip_header": "", "agent_use_direct_ip": true,
                 "ip_change_notify": {

@@ -120,25 +120,27 @@ where
                 p5::normalize_updates(tx, &mut updates, &nodes)?;
                 let mut update =
                     tx.prepare("UPDATE settings SET value = ?1 WHERE key = ?2 AND value <> ?1")?;
-                let mut size_changed = false;
+                let mut monitor_defaults_changed = false;
                 for (key, value) in updates {
                     let changed = update.execute(params![value.to_string(), key])?;
-                    size_changed |= key == "default_packet_size" && changed != 0;
+                    monitor_defaults_changed |=
+                        matches!(key.as_str(), "default_packet_size" | "default_probe_mode")
+                            && changed != 0;
                 }
                 let settings = load_system_settings_in_conn(tx)?;
                 let publish = prepare(&settings)?;
-                Ok((settings, publish, size_changed))
+                Ok((settings, publish, monitor_defaults_changed))
             })();
             let (result, publish) = match prepared {
-                Ok((settings, publish, size_changed)) => {
-                    (Ok(settings), Some((publish, size_changed)))
+                Ok((settings, publish, monitor_defaults_changed)) => {
+                    (Ok(settings), Some((publish, monitor_defaults_changed)))
                 }
                 Err(error) => (Err(error), None),
             };
             (result, move |committed| {
-                if let (true, Some((publish, size_changed))) = (committed, publish) {
+                if let (true, Some((publish, monitor_defaults_changed))) = (committed, publish) {
                     publish();
-                    if let (true, Some(events)) = (size_changed, events) {
+                    if let (true, Some(events)) = (monitor_defaults_changed, events) {
                         events.publish(MonitoringEvent::Changed);
                     }
                 }

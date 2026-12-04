@@ -238,7 +238,7 @@ export function hasActiveMigration(migration: ConnectionMigration | null): boole
 }
 
 function normalizeProbeMode(value: string): ProbeMode {
-  return value === 'small' ? 'small' : 'large'
+  return value === 'large' ? 'large' : 'small'
 }
 
 export function normalizeSettingHostname(value: string): string | null {
@@ -379,7 +379,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     panel_port: '',
     agent_tls: false,
     default_packet_size: String(DEFAULT_PACKET_SIZE),
-    default_probe_mode: 'large',
+    default_probe_mode: 'small',
     dispatch_timeout_secs: '60',
     web_real_ip_header: '',
     web_use_direct_ip: true,

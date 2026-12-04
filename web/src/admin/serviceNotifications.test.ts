@@ -112,12 +112,12 @@ beforeEach(() => {
 })
 
 describe('P5 服务通知和触发字段', () => {
-  test('新建字段默认关闭、阈值为 0，原探测默认值保持', () => {
+  test('新建字段默认关闭、阈值为 0，探测方式默认继承系统设置', () => {
     const form = createDefaultServiceForm(defaults)
     expect(form).toMatchObject({
       notification_group_id: null, notify_failure: false, max_latency_ms: '0', min_latency_ms: '0',
       notify_latency: false, enable_trigger_tasks: false, failure_task_ids: '', recover_task_ids: '',
-      probe_mode: 'large', packet_size: '', interval_secs: '30', cover: 'exclude',
+      probe_mode: 'default', packet_size: '', interval_secs: '30', cover: 'exclude',
     })
   })
 

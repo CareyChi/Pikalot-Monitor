@@ -171,13 +171,20 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     tcpDefaultSize.type = 'tcp'
     tcpDefaultSize.target = '198.51.100.20:443'
     tcpDefaultSize.packet_size = ''
+    expect(tcpDefaultSize.probe_mode).toBe('default')
     expect(buildServiceWritePayload(tcpDefaultSize)).toMatchObject({
       type: 'tcp',
-      probe_mode: 'large',
+      probe_mode: 'default',
       packet_size: null,
     })
 
     tcpDefaultSize.packet_size = '900'
+    expect(buildServiceWritePayload(tcpDefaultSize)).toMatchObject({
+      type: 'tcp',
+      probe_mode: 'default',
+      packet_size: 900,
+    })
+    tcpDefaultSize.probe_mode = 'large'
     expect(buildServiceWritePayload(tcpDefaultSize)).toMatchObject({
       type: 'tcp',
       probe_mode: 'large',
@@ -209,6 +216,7 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     const badTcp = createDefaultServiceForm(ADMIN_DEFAULTS)
     badTcp.name = 'Bad TCP'
     badTcp.type = 'tcp'
+    badTcp.probe_mode = 'large'
     badTcp.target = 'example.com'
     badTcp.packet_size = '39'
     badTcp.interval_secs = '0'
@@ -221,6 +229,9 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     badTcp.packet_size = '1401'
     badTcp.interval_secs = '30'
     expect(validateServiceForm(badTcp, t).packet_size).toContain('40–1400')
+    badTcp.probe_mode = 'default'
+    expect(validateServiceForm(badTcp, t, { defaultProbeMode: 'large' }).packet_size).toContain('40–1400')
+    expect(validateServiceForm(badTcp, t, { defaultProbeMode: 'small' }).packet_size).toBeUndefined()
 
     badTcp.packet_size = ''
     expect(validateServiceForm(badTcp, t)).toEqual({})
@@ -360,6 +371,25 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
     const ok = await dialogVm!.handleSubmit()
     expect(ok).toBe(false)
     expect(dialogVm!.fieldErrors.target).toBe('invalid target format')
+  })
+
+  it.each(['small', 'large'] as const)('系统默认探测方式为 %s 时保留继承选项及对应表单', async (mode) => {
+    const service = makeService({ type: 'tcp', target: 'example.com:443', probe_mode: 'default', packet_size: null, server_ids: [] })
+    const defaults = { ...ADMIN_DEFAULTS, default_probe_mode: mode }
+    const form = createEditServiceForm(service, defaults)
+    expect(form.probe_mode).toBe('default')
+    form.packet_size = '900'
+    expect(buildServiceWritePayload(form)).toMatchObject({ probe_mode: 'default', packet_size: 900 })
+    const app = createSSRApp({
+      render: () => h(ServiceFormDialog, {
+        open: true, service, servers: makeServers(), groups: [], defaults, onSubmitService: vi.fn(),
+      }),
+    })
+    const ctx: SSRContext = {}
+    const html = collectRenderedHtml(await renderToString(app, ctx), ctx)
+    expect(html).toContain(mode === 'large' ? '系统默认（大包）' : '系统默认（小包）')
+    expect(html.includes('id="service-packet-size"')).toBe(mode === 'large')
+    expect(html.includes('该节点不支持大包，实际使用小包')).toBe(mode === 'large')
   })
 
   it('编辑 HTTPS 服务时显示中文标注，不展示证书信息', async () => {
@@ -512,7 +542,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
       default_probe_mode: 'small',
     })
     const form = createDefaultServiceForm(ctrl.defaults.value)
-    expect(form.probe_mode).toBe('small')
+    expect(form.probe_mode).toBe('default')
   })
 
   it('加载默认值失败时 load 返回 false 并给出错误，不替换列表也不用出厂默认值冒充成功', async () => {

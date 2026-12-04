@@ -15,6 +15,7 @@ export type ServiceType = 'http' | 'icmp' | 'tcp'
 export type ServiceCover = 'exclude' | 'include'
 export type ServiceOperator = 'ct' | 'cu' | 'cm' | 'other'
 export type ServiceIpFamily = 'ipv4' | 'ipv6'
+export type ServiceProbeMode = ProbeMode | 'default'
 
 /** 证书信息（UTC 毫秒）；页面本批不展示，类型保留以对应接口返回 */
 export interface ServiceCertificate {
@@ -37,7 +38,7 @@ export interface AdminService {
   ip_family: ServiceIpFamily
   interval_secs: number
   /** http / icmp 类型后端返回 null */
-  probe_mode?: ProbeMode | null
+  probe_mode?: ServiceProbeMode | null
   packet_size?: number | null
   cover: ServiceCover
   server_ids: number[]
@@ -64,7 +65,7 @@ export interface ServiceWritePayload {
   operator: ServiceOperator
   ip_family: ServiceIpFamily
   interval_secs: number
-  probe_mode?: ProbeMode
+  probe_mode?: ServiceProbeMode
   packet_size?: number | null
   cover: ServiceCover
   server_ids: number[]
@@ -87,7 +88,7 @@ export interface ServiceFormState {
   operator: ServiceOperator
   ip_family: ServiceIpFamily
   interval_secs: string
-  probe_mode: ProbeMode | ''
+  probe_mode: ServiceProbeMode | ''
   packet_size: string
   cover: ServiceCover
   server_ids: number[]
@@ -122,7 +123,7 @@ export function createDefaultServiceForm(defaults: ServiceDefaults): ServiceForm
     operator: 'other',
     ip_family: 'ipv4',
     interval_secs: '30',
-    probe_mode: defaults.default_probe_mode ?? '',
+    probe_mode: defaults.default_probe_mode === null ? '' : 'default',
     packet_size: '',
     cover: 'exclude',
     server_ids: [],
@@ -151,9 +152,7 @@ export function createEditServiceForm(
     ip_family: service.ip_family,
     interval_secs: String(service.interval_secs),
     probe_mode:
-      service.probe_mode === 'small' || service.probe_mode === 'large'
-        ? service.probe_mode
-        : (defaults.default_probe_mode ?? ''),
+      service.probe_mode ?? (defaults.default_probe_mode === null ? '' : 'default'),
     packet_size: service.packet_size != null ? String(service.packet_size) : '',
     cover: service.cover,
     server_ids: [...service.server_ids],
@@ -197,11 +196,18 @@ function isValidIcmpTarget(raw: string): boolean {
   return true
 }
 
+export function resolveEffectiveProbeMode(
+  mode: ServiceFormState['probe_mode'],
+  defaultMode: ProbeMode | null,
+): ProbeMode | null {
+  return mode === 'default' ? defaultMode : mode || null
+}
+
 /** 校验服务表单，返回字段错误映射 */
 export function validateServiceForm(
   form: ServiceFormState,
   t: (key: string) => string,
-  options?: { isEdit?: boolean },
+  options?: { isEdit?: boolean; defaultProbeMode?: ProbeMode | null },
 ): Record<string, string> {
   const errors: Record<string, string> = {}
 
@@ -232,12 +238,16 @@ export function validateServiceForm(
     options?.isEdit &&
     form.type === 'tcp' &&
     form.probe_mode !== 'large' &&
-    form.probe_mode !== 'small'
+    form.probe_mode !== 'small' &&
+    form.probe_mode !== 'default'
   ) {
     errors.probe_mode = t('services.validation.probeModeRequired')
   }
 
-  if (form.type === 'tcp' && form.probe_mode === 'large') {
+  if (
+    form.type === 'tcp' &&
+    resolveEffectiveProbeMode(form.probe_mode, options?.defaultProbeMode ?? null) === 'large'
+  ) {
     const trimmedSize = form.packet_size.trim()
     if (trimmedSize !== '' && parsePacketSize(trimmedSize) === null) {
       errors.packet_size = t('services.validation.packetSizeRange')
@@ -279,9 +289,9 @@ export function buildServiceWritePayload(form: ServiceFormState): ServiceWritePa
   }
 
   if (form.type === 'tcp') {
-    if (form.probe_mode === 'large' || form.probe_mode === 'small') {
+    if (form.probe_mode) {
       payload.probe_mode = form.probe_mode
-      if (form.probe_mode === 'large') {
+      if (form.probe_mode !== 'small') {
         const trimmed = form.packet_size.trim()
         payload.packet_size = trimmed === '' ? null : parsePacketSize(trimmed)
       } else {

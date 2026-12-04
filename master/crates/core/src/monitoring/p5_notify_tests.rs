@@ -287,3 +287,69 @@ async fn p5_monitor_rejected_result_cannot_notify_after_target_coverage_or_resou
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[tokio::test]
+async fn inherited_probe_mode_tracks_system_settings_without_overriding_fixed_modes() {
+    let (_dir, db, events) = fixture().await;
+    let mut changes = events.subscribe();
+    for mode in [ProbeMode::Default, ProbeMode::Large, ProbeMode::Small] {
+        let saved = save(
+            &db,
+            &events,
+            ServiceWrite::Create { owner_id: 1 },
+            ServiceConfig {
+                name: mode.as_str().into(),
+                kind: "tcp".into(),
+                target: "example.com:443".into(),
+                probe_mode: Some(mode),
+                packet_size: Some(900),
+                ..ServiceConfig::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.config.probe_mode, Some(mode));
+        assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
+    }
+    let probes = probes_for_node(&db, 1).await.unwrap();
+    assert_eq!(
+        probes.iter().map(|p| p.packet_size).collect::<Vec<_>>(),
+        [Some(900), Some(900), None]
+    );
+    for (mode, expected) in [
+        ("small", [None, Some(900), None]),
+        ("large", [Some(900), Some(900), None]),
+    ] {
+        crate::settings::update_system_settings_and_monitoring(
+            &db,
+            serde_json::json!({"default_probe_mode": mode})
+                .as_object()
+                .unwrap()
+                .clone(),
+            events.clone(),
+            |_| Ok(|| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
+        let probes = probes_for_node(&db, 1).await.unwrap();
+        assert_eq!(
+            probes.iter().map(|p| p.packet_size).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            list(&db, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|s| s.config.probe_mode)
+                .collect::<Vec<_>>(),
+            [
+                Some(ProbeMode::Default),
+                Some(ProbeMode::Large),
+                Some(ProbeMode::Small)
+            ]
+        );
+    }
+}

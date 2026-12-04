@@ -458,76 +458,100 @@ async fn monitoring_crud_owner_validation_and_certificate() {
 #[tokio::test]
 async fn monitoring_probe_defaults_and_node_dispatch_list() {
     let mut app = App::new().await;
-    let tcp = json!({"name":"大包", "type":"tcp", "target":"[2001:db8::1]:443"});
+    let tcp = json!({"name":"系统默认", "type":"tcp", "target":"[2001:db8::1]:443", "probe_mode":"default"});
     let first = app.create(&app.admin, tcp.clone()).await;
-    assert_eq!(first["probe_mode"], "large");
+    assert_eq!(first["probe_mode"], "default");
     assert_eq!(first["effective_packet_size"], 1200);
     let mut fixed = tcp.clone();
+    fixed["probe_mode"] = json!("large");
     fixed["packet_size"] = json!(40);
     fixed["server_ids"] = json!([2]);
     let fixed = app.create(&app.admin, fixed).await;
+    assert_eq!(fixed["probe_mode"], "large");
     assert_eq!(fixed["effective_packet_size"], 40);
     assert_eq!(fixed["unsupported_server_ids"], json!([1]));
-    for _ in 0..2 {
+    let mut small = tcp.clone();
+    small["probe_mode"] = json!("small");
+    small["cover"] = json!("include");
+    small["server_ids"] = json!([3]);
+    let small = app.create(&app.admin, small).await;
+    for _ in 0..3 {
         assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
     }
+    let node2 = monitoring::probes_for_node(&app.db, 2).await.unwrap();
+    assert_eq!(node2.len(), 1);
+    assert!(!node2[0].large_packet);
+    assert_eq!(node2[0].packet_size, None);
 
     let (status, result) = app
         .request(
             &app.admin,
             "PATCH",
             "/api/v1/settings",
-            json!({"default_packet_size":1400, "default_probe_mode":"small"}),
+            json!({"default_probe_mode":"large"}),
             true,
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
-    let mut included = tcp.clone();
-    included["cover"] = json!("include");
-    included["server_ids"] = json!([3]);
-    assert_eq!(
-        app.create(&app.admin, included).await["probe_mode"],
-        "small"
-    );
+    let node2 = monitoring::probes_for_node(&app.db, 2).await.unwrap();
+    assert_eq!(node2.len(), 1);
+    assert!(node2[0].large_packet);
+    assert_eq!(node2[0].packet_size, Some(1200));
+
+    let (status, result) = app
+        .request(
+            &app.admin,
+            "PATCH",
+            "/api/v1/settings",
+            json!({"default_packet_size":1400}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
     let services = app.list(&app.admin).await;
-    assert_eq!(services[0]["probe_mode"], "large");
+    assert_eq!(services[0]["probe_mode"], "default");
     assert_eq!(services[0]["effective_packet_size"], 1400);
     assert_eq!(services[1]["effective_packet_size"], 40);
-    assert_eq!(
-        monitoring::probes_for_node(&app.db, 1).await.unwrap().len(),
-        2
-    );
+    assert_eq!(services[2]["probe_mode"], "small");
+
+    let node3 = monitoring::probes_for_node(&app.db, 3).await.unwrap();
+    assert_eq!(node3.len(), 3);
+    assert_eq!(node3[0].packet_size, Some(1400));
+    assert_eq!(node3[1].packet_size, Some(40));
+    assert!(!node3[2].large_packet);
+    assert_eq!(node3[2].packet_size, None);
     assert!(monitoring::probes_for_node(&app.db, 99)
         .await
         .unwrap()
         .is_empty());
 
-    let node2 = monitoring::probes_for_node(&app.db, 2).await.unwrap();
-    assert_eq!(
-        node2,
-        vec![monitoring::ScheduledProbe {
-            service_id: first["id"].as_i64().unwrap(),
-            kind: "tcp".into(),
-            target: "[2001:db8::1]:443".into(),
-            interval_secs: 30,
-            large_packet: true,
-            packet_size: Some(1400),
-        }]
-    );
-    let node3 = monitoring::probes_for_node(&app.db, 3).await.unwrap();
-    assert_eq!(node3.len(), 3);
-    assert_eq!(node3[1].packet_size, Some(40));
-    assert!(!node3[2].large_packet);
-    assert_eq!(node3[2].packet_size, None);
-
     let path = format!("{SERVICES}/{}", fixed["id"]);
-    let (status, response) = app.request(&app.admin, "PUT", &path, tcp, true).await;
+    let (status, response) = app
+        .request(&app.admin, "PUT", &path, tcp.clone(), true)
+        .await;
     assert_eq!(status, StatusCode::OK, "{response}");
     assert_eq!(response["data"]["packet_size"], Value::Null);
-    assert_eq!(response["data"]["effective_packet_size"], 1400);
-    assert_eq!(response["data"]["probe_mode"], "large");
+    assert_eq!(response["data"]["probe_mode"], "default");
+    assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
+
+    let (status, result) = app
+        .request(
+            &app.admin,
+            "PATCH",
+            "/api/v1/settings",
+            json!({"default_probe_mode":"small"}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
+    let node3 = monitoring::probes_for_node(&app.db, 3).await.unwrap();
+    assert!(node3
+        .iter()
+        .all(|p| !p.large_packet && p.packet_size.is_none()));
+    assert_eq!(app.list(&app.admin).await[2]["id"], small["id"]);
 }
 
 #[tokio::test]

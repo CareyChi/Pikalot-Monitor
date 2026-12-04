@@ -487,6 +487,8 @@ const copy: TextTree = {
       include: '仅特定服务器',
     },
     probeModes: {
+      default: '系统默认（{mode}）',
+      defaultPlain: '系统默认',
       large: '大包（{size} 字节）',
       largePlain: '大包',
       small: '小包',
@@ -894,7 +896,7 @@ const copy: TextTree = {
       panelPortHint: '修改面板服务端口后，请同步更新反向代理与 CDN 回源配置。',
       agentTls: '节点使用 TLS',
       defaultPacketSize: '默认大包尺寸（字节）',
-      defaultProbeMode: '新增监测点的默认探测方式',
+      defaultProbeMode: '默认探测方式',
       dispatchTimeoutSecs: '下发无响应超时（秒）',
       webRealIpHeader: '前端真实 IP 请求头',
       agentRealIpHeader: '节点真实 IP 请求头',

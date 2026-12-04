@@ -263,7 +263,7 @@ mod tests {
             "oauth2_callback_host": "",
             "reserved_hosts": [],
             "default_packet_size": 1200,
-            "default_probe_mode": "large",
+            "default_probe_mode": "small",
             "dispatch_timeout_secs": 60,
             "ddns_dns_servers": [],
             "web_real_ip_header": "",
@@ -304,6 +304,7 @@ mod tests {
             ("default_packet_size", json!(1401)),
             ("default_packet_size", json!(40.5)),
             ("default_probe_mode", json!("other")),
+            ("default_probe_mode", json!("default")),
             ("panel_port", json!(9000)),
             ("agent_address", json!("example.com:9000")),
             ("agent_tls", json!(true)),
@@ -331,7 +332,7 @@ mod tests {
         let (status, response) = request(
             &router,
             "PATCH",
-            json!({"site_name": "新站点", "hide_footer": true, "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "small"}),
+            json!({"site_name": "新站点", "hide_footer": true, "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "large"}),
             Some(&admin),
             true,
         )
@@ -342,7 +343,7 @@ mod tests {
         expected["hide_footer"] = json!(true);
         expected["dispatch_timeout_secs"] = json!(120);
         expected["default_packet_size"] = json!(1400);
-        expected["default_probe_mode"] = json!("small");
+        expected["default_probe_mode"] = json!("large");
         assert_eq!(
             changes.try_recv().unwrap(),
             pikalot_core::monitoring::MonitoringEvent::Changed

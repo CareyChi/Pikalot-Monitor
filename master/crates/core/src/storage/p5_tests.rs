@@ -125,7 +125,7 @@ fn p5_upgrade_preserves_v3_data_and_changes_migration_check() {
                 |row| { row.get::<_, i64>(0) }
             )
             .unwrap(),
-        9
+        10
     );
     assert!(texts(
         &connection,

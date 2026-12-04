@@ -16,6 +16,7 @@ import {
   createEditServiceForm,
   getUnsupportedServersInScope,
   resolveEffectivePacketSize,
+  resolveEffectiveProbeMode,
   validateServiceForm,
   type AdminService,
   type ServiceCover,
@@ -77,7 +78,18 @@ const coverOptions = computed<SelectOption[]>(() => [
 ])
 
 const isTcp = computed(() => form.type === 'tcp')
-const isTcpLarge = computed(() => form.type === 'tcp' && form.probe_mode === 'large')
+const isTcpLarge = computed(() =>
+  isTcp.value && resolveEffectiveProbeMode(form.probe_mode, props.defaults.default_probe_mode) === 'large',
+)
+const defaultProbeModeLabel = computed(() =>
+  props.defaults.default_probe_mode === null
+    ? t('services.probeModes.defaultPlain')
+    : t('services.probeModes.default', {
+      mode: props.defaults.default_probe_mode === 'large'
+        ? t('services.probeModes.largePlain')
+        : t('services.probeModes.small'),
+    }),
+)
 
 const fallbackDefaultPacketSize = computed(() => {
   if (props.service && props.service.packet_size == null && props.service.effective_packet_size) {
@@ -148,7 +160,10 @@ async function handleSubmit(): Promise<boolean> {
   formError.value = ''
   fieldErrors.value = {}
 
-  const errors = validateServiceForm(form, (key) => t(key), { isEdit: isEdit.value })
+  const errors = validateServiceForm(form, (key) => t(key), {
+    isEdit: isEdit.value,
+    defaultProbeMode: props.defaults.default_probe_mode,
+  })
   if (Object.keys(errors).length > 0) {
     fieldErrors.value = errors
     return false
@@ -292,6 +307,16 @@ defineExpose({
           {{ t('services.fields.probeMode') }}
         </legend>
         <div class="pk-service-form__radios">
+          <label class="pk-service-form__radio">
+            <input
+              v-model="form.probe_mode"
+              type="radio"
+              name="service-probe-mode"
+              value="default"
+              :disabled="defaults.default_probe_mode === null"
+            >
+            <span>{{ defaultProbeModeLabel }}</span>
+          </label>
           <label class="pk-service-form__radio">
             <input
               v-model="form.probe_mode"
