@@ -87,6 +87,9 @@ jobs:
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
+      - name: 校验预发布保留规则
+        run: node --test .github/scripts/ci-prune.test.cjs
+
       - name: 判定发布与构建的组件
         id: release
         env:
@@ -694,6 +697,9 @@ jobs:
     name: 发布主控
     needs: [prepare-master, check-web, check-master, draft-master, build-master-linux-amd64, build-master-linux-arm64]
     if: ${{ !cancelled() && needs.prepare-master.result == 'success' && needs.check-web.result == 'success' && needs.check-master.result == 'success' && needs.draft-master.result == 'success' && needs.build-master-linux-amd64.result == 'success' && needs.build-master-linux-arm64.result == 'success' && needs.prepare-master.outputs.release_master == 'true' }}
+    concurrency:
+      group: ci-prune-master-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -811,7 +817,6 @@ jobs:
     name: 清理主控旧开发版
     needs: [publish-master]
     if: ${{ !cancelled() && needs.publish-master.result == 'success' }}
-    # 清理使用独立并发组且不取消进行中的运行，避免两次运行同时删除同一发布
     concurrency:
       group: ci-prune-master-${{ github.repository }}
       cancel-in-progress: false
@@ -819,36 +824,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: 安装 Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: 保留最新开发版并删除更早的预发布
+      - name: 保留回退版本和最近开发版
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api --paginate --jq '.[] | {id, tag_name, prerelease, draft, published_at} | tojson | @base64' "repos/$GH_REPO/releases" > "$RUNNER_TEMP/releases.b64"
-          victims="$RUNNER_TEMP/prune.tsv"
-          RELEASES_FILE="$RUNNER_TEMP/releases.b64" VICTIMS_FILE="$victims" node - <<'JS'
-          const fs = require('node:fs');
-          const releases = fs.readFileSync(process.env.RELEASES_FILE, 'utf8').split('\n').filter(Boolean)
-            .map((line) => JSON.parse(Buffer.from(line, 'base64').toString('utf8')));
-          const victims = [];
-          for (const component of ['master']) {
-            const dev = new RegExp('^' + component + '-v\\d+\\.\\d+\\.\\d+\\+[0-9a-f]+$', 'i');
-            const published = releases.filter((r) => !r.draft && r.prerelease && r.published_at && dev.test(r.tag_name))
-              .sort((a, b) => b.published_at.localeCompare(a.published_at) || b.id - a.id);
-            for (const r of published.slice(1)) victims.push(`${component}\t${r.id}\t${r.tag_name}`);
-          }
-          fs.writeFileSync(process.env.VICTIMS_FILE, victims.map((l) => `${l}\n`).join(''));
-          JS
-          while IFS=$'\t' read -r component id tag; do
-            echo "::notice::删除旧开发版预发布 $tag（$component，id $id）"
-            gh api -X DELETE "repos/$GH_REPO/releases/$id"
-            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/${tag//+/%2B}"
-          done < "$victims"
+          COMPONENT: master
+        run: node .github/scripts/ci-prune.cjs
 
   cleanup-master:
     name: 清理主控草稿
@@ -1422,6 +1413,9 @@ jobs:
     name: 发布节点端
     needs: [prepare-agent, check-agent, check-agent-windows, draft-agent, build-agent-linux-amd64, build-agent-linux-arm64, build-agent-windows-amd64]
     if: ${{ !cancelled() && needs.prepare-agent.result == 'success' && needs.check-agent.result == 'success' && needs.check-agent-windows.result == 'success' && needs.draft-agent.result == 'success' && needs.build-agent-linux-amd64.result == 'success' && needs.build-agent-linux-arm64.result == 'success' && needs.build-agent-windows-amd64.result == 'success' && needs.prepare-agent.outputs.release_agent == 'true' }}
+    concurrency:
+      group: ci-prune-agent-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1540,7 +1534,6 @@ jobs:
     name: 清理节点端旧开发版
     needs: [publish-agent]
     if: ${{ !cancelled() && needs.publish-agent.result == 'success' }}
-    # 清理使用独立并发组且不取消进行中的运行，避免两次运行同时删除同一发布
     concurrency:
       group: ci-prune-agent-${{ github.repository }}
       cancel-in-progress: false
@@ -1548,36 +1541,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 检出
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: 安装 Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: 保留最新开发版并删除更早的预发布
+      - name: 保留回退版本和最近开发版
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api --paginate --jq '.[] | {id, tag_name, prerelease, draft, published_at} | tojson | @base64' "repos/$GH_REPO/releases" > "$RUNNER_TEMP/releases.b64"
-          victims="$RUNNER_TEMP/prune.tsv"
-          RELEASES_FILE="$RUNNER_TEMP/releases.b64" VICTIMS_FILE="$victims" node - <<'JS'
-          const fs = require('node:fs');
-          const releases = fs.readFileSync(process.env.RELEASES_FILE, 'utf8').split('\n').filter(Boolean)
-            .map((line) => JSON.parse(Buffer.from(line, 'base64').toString('utf8')));
-          const victims = [];
-          for (const component of ['agent']) {
-            const dev = new RegExp('^' + component + '-v\\d+\\.\\d+\\.\\d+\\+[0-9a-f]+$', 'i');
-            const published = releases.filter((r) => !r.draft && r.prerelease && r.published_at && dev.test(r.tag_name))
-              .sort((a, b) => b.published_at.localeCompare(a.published_at) || b.id - a.id);
-            for (const r of published.slice(1)) victims.push(`${component}\t${r.id}\t${r.tag_name}`);
-          }
-          fs.writeFileSync(process.env.VICTIMS_FILE, victims.map((l) => `${l}\n`).join(''));
-          JS
-          while IFS=$'\t' read -r component id tag; do
-            echo "::notice::删除旧开发版预发布 $tag（$component，id $id）"
-            gh api -X DELETE "repos/$GH_REPO/releases/$id"
-            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/${tag//+/%2B}"
-          done < "$victims"
+          COMPONENT: agent
+        run: node .github/scripts/ci-prune.cjs
 
   cleanup-agent:
     name: 清理节点端草稿

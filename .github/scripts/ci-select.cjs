@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { touchesComponent } = require('./ci-components.cjs');
 const mode = process.env.MODE;
 const head = process.env.GITHUB_SHA;
 const label = { master: '主控', agent: '节点端' };
@@ -10,16 +11,13 @@ const COMPONENTS = {
     tagRe: /^master-v\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i,
     own: ['master/Cargo.toml', 'web/package.json'],
     required: ['master/Cargo.toml', 'web/package.json', 'agent/protocol/VERSION'],
-    // 改动路径映射（api.md §11.2）：master/、web/ 发主控；agent/protocol/ 两者都发
-    touches: (p) => p.startsWith('master/') || p.startsWith('web/')
-      || p.startsWith('agent/protocol/') || ['script/manager.rs', 'script/online.sh'].includes(p),
+    touches: (p) => touchesComponent('master', p),
   },
   agent: {
     tagRe: /^agent-v\d+\.\d+\.\d+(\+[0-9a-f]+)?$/i,
     own: ['agent/Cargo.toml'],
     required: ['agent/Cargo.toml', 'agent/protocol/VERSION'],
-    // agent/ 发节点端；agent/protocol/ 两者都发
-    touches: (p) => p.startsWith('agent/') || ['script/manager.rs', 'script/online.sh', 'script/online.ps1'].includes(p),
+    touches: (p) => touchesComponent('agent', p),
   },
 };
 const fail = (msg) => {
