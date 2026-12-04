@@ -541,9 +541,9 @@ describe('ThemeSettingsForm 渲染与 serverErrors 定位', () => {
     expect(validateThemeSettings(defaultSchema, disabledSettings, true)).toEqual([])
   })
 
-  it('默认主题削峰开关默认显示且可独立配置', async () => {
+  it('默认主题削峰开关默认隐藏且可独立配置', async () => {
     const defaults = buildDefaultThemeSettings()
-    expect(defaults.showPeakShavingSwitch).toBe(true)
+    expect(defaults.showPeakShavingSwitch).toBe(false)
     for (const showPeakShavingSwitch of [true, false]) {
       const settings = { ...defaults, showPeakShavingSwitch }
       const html = await renderForm({ schema: defaultSchema, modelValue: settings, isBuiltinDefault: true })

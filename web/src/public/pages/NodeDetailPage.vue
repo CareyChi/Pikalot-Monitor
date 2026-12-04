@@ -125,7 +125,7 @@ const showResourceHistoryStatus = computed(() =>
 const showPeakShavingControl = computed(() =>
   activeTab.value === 'network' &&
   (host.themeContext.hostTheme.value?.id !== 'default' ||
-    host.themeContext.settings.value.showPeakShavingSwitch !== false),
+    host.themeContext.settings.value.showPeakShavingSwitch === true),
 )
 const showHistoryToolbar = computed(() =>
   isAuthenticated.value || showPeakShavingControl.value || showResourceHistoryStatus.value,
@@ -630,6 +630,7 @@ function goHome(): void {
 }
 
 .pk-detail-header {
+  margin-bottom: var(--pk-space-1);
   display: flex;
   align-items: center;
   gap: var(--pk-space-3);
