@@ -253,74 +253,69 @@ function goHome(): void {
         class="pk-detail-meta"
         :aria-label="t('nodeDetail.nodeInfo')"
       >
-        <div class="pk-detail-meta-row">
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.status') }}</span>
-            <span
-              class="pk-status-pill"
-              :class="currentNode.online ? 'pk-status-pill--online' : 'pk-status-pill--offline'"
-            >
-              {{ currentNode.online ? t('nodeDetail.statusOnline') : t('nodeDetail.statusOffline') }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.lastReport') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatLocalDateTime(currentNode.lastActive) }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.arch') }}</span>
-            <span class="pk-meta-value">
-              {{ formatText(currentNode.host.arch) }}
-            </span>
-          </div>
-
+        <div class="pk-meta-item">
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.status') }}</span>
+          <span
+            class="pk-status-pill"
+            :class="currentNode.online ? 'pk-status-pill--online' : 'pk-status-pill--offline'"
+          >
+            {{ currentNode.online ? t('nodeDetail.statusOnline') : t('nodeDetail.statusOffline') }}
+          </span>
         </div>
 
-        <div class="pk-detail-meta-row">
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.system') }}</span>
-            <span class="pk-meta-value">
-              {{ formatSystem(currentNode, isAuthenticated) }}
-            </span>
-          </div>
+        <div class="pk-meta-item">
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.lastReport') }}</span>
+          <span class="pk-meta-value pk-tabular-nums">
+            {{ formatLocalDateTime(currentNode.lastActive) }}
+          </span>
+        </div>
 
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.cpu') }}</span>
-            <span class="pk-meta-value">
-              {{ formatCpuInfo(currentNode.host.cpuModel, currentNode.host.cpuCores) }}
-            </span>
-          </div>
+        <div class="pk-meta-item">
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.arch') }}</span>
+          <span class="pk-meta-value">
+            {{ formatText(currentNode.host.arch) }}
+          </span>
+        </div>
 
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.load') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatLoad(currentNode.live.load1, currentNode.live.load5, currentNode.live.load15) }}
-            </span>
-          </div>
+        <div class="pk-meta-item">
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.system') }}</span>
+          <span class="pk-meta-value">
+            {{ formatSystem(currentNode, isAuthenticated) }}
+          </span>
+        </div>
 
-          <div
-            v-if="isAuthenticated"
-            class="pk-meta-item"
-          >
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.upload') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatBinaryBytes(currentNode.live.netUpTotal) }}
-            </span>
-          </div>
+        <div class="pk-meta-item">
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.cpu') }}</span>
+          <span class="pk-meta-value">
+            {{ formatCpuInfo(currentNode.host.cpuModel, currentNode.host.cpuCores) }}
+          </span>
+        </div>
 
-          <div
-            v-if="isAuthenticated"
-            class="pk-meta-item"
-          >
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.download') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatBinaryBytes(currentNode.live.netDownTotal) }}
-            </span>
-          </div>
+        <div class="pk-meta-item">
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.load') }}</span>
+          <span class="pk-meta-value pk-tabular-nums">
+            {{ formatLoad(currentNode.live.load1, currentNode.live.load5, currentNode.live.load15) }}
+          </span>
+        </div>
+
+        <div
+          v-if="isAuthenticated"
+          class="pk-meta-item"
+        >
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.upload') }}</span>
+          <span class="pk-meta-value pk-tabular-nums">
+            {{ formatBinaryBytes(currentNode.live.netUpTotal) }}
+          </span>
+        </div>
+
+        <div
+          v-if="isAuthenticated"
+          class="pk-meta-item"
+        >
+          <span class="pk-meta-label">{{ t('nodeDetail.fields.download') }}</span>
+          <span class="pk-meta-value pk-tabular-nums">
+            {{ formatBinaryBytes(currentNode.live.netDownTotal) }}
+          </span>
         </div>
       </section>
 
@@ -685,12 +680,6 @@ function goHome(): void {
 
 .pk-detail-meta {
   display: flex;
-  flex-direction: column;
-  gap: var(--pk-space-3);
-}
-
-.pk-detail-meta-row {
-  display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   column-gap: var(--pk-space-6);
@@ -918,7 +907,7 @@ function goHome(): void {
     font-size: var(--pk-text-lg);
   }
 
-  .pk-detail-meta-row {
+  .pk-detail-meta {
     column-gap: var(--pk-space-4);
   }
 

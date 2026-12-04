@@ -480,13 +480,10 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     for (const label of ['区域', '启动时间', '运行时间', '内存', '磁盘', '版本', '0.1.0']) {
       expect(meta).not.toContain(label)
     }
-    const rows = meta.split('class="pk-detail-meta-row"').slice(1)
-    expect(rows).toHaveLength(2)
-    for (const [index, labels] of [['状态', '最后上报时间', '架构'], ['系统', 'CPU', 'Load', '上传', '下载']].entries()) {
-      const positions = labels.map((label) => rows[index]!.indexOf(label))
-      expect(positions.every((position) => position >= 0)).toBe(true)
-      expect(positions).toEqual([...positions].sort((a, b) => a - b))
-    }
+    expect(meta).not.toContain('pk-detail-meta-row')
+    const labels = (markup: string) => [...markup.matchAll(/class="pk-meta-label"[^>]*>([^<]*)<\/span>/g)].map((match) => match[1])
+    expect(labels(meta)).toEqual(['状态', '最后上报时间', '架构', '系统', 'CPU', 'Load', '上传', '下载'])
+    expect(labels(guestHeader)).toEqual(['状态', '最后上报时间', '架构', '系统', 'CPU', 'Load'])
     expect(authHtml.match(/pk-tabs--sliding/g)).toHaveLength(2)
   })
 
