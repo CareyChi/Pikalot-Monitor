@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { Check, ChevronDown, X } from '@lucide/vue'
 import type { ServiceServerOption } from '../services'
 
@@ -25,7 +25,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: number[]]
 }>()
 
-const { t } = useI18n()
 const rootRef = ref<HTMLElement | null>(null)
 const open = ref(false)
 const searchQuery = ref('')

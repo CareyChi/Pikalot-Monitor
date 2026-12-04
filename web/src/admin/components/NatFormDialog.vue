@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog, PkInput } from '../../ui'
 import { formatApiError } from '../errors'
 import { buildNatPayload, createNatForm, validateNatForm, type AdminNat, type NatWritePayload } from '../nat'
@@ -16,7 +16,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   saved: []
 }>()
-const { t } = useI18n()
 const form = reactive(createNatForm(null))
 const submitting = ref(false)
 const formError = ref('')

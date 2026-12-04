@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton } from '../../ui'
 import type { ConnectionMigration } from '../settings'
 
@@ -18,7 +18,6 @@ const emit = defineEmits<{
   closeAllPorts: []
 }>()
 
-const { t } = useI18n()
 </script>
 
 <template>

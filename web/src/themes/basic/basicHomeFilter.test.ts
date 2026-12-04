@@ -5,7 +5,6 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { i18n, setLocale } from '../../i18n'
 import HomePage from '../../public/pages/HomePage.vue'
 import {
   createPublicThemeHost,
@@ -140,7 +139,6 @@ function makePublicMeta(nodes: FixtureNode[]) {
     v: 1,
     site: {
       name: 'Example Basic Status',
-      language: 'zh-CN',
       custom_code: '',
       resource_history: false,
       hide_footer: false,
@@ -296,7 +294,7 @@ async function renderHome(host: PublicThemeHost): Promise<{ html: string; handle
     },
   })
   app.use(router)
-  app.use(i18n)
+
   app.mixin({
     beforeCreate() {
       if (this.$options.name === 'HomeFilterBar') {
@@ -389,7 +387,6 @@ beforeEach(() => {
   sessionStore = createMemoryStorage()
   vi.stubGlobal('localStorage', localStore)
   vi.stubGlobal('sessionStorage', sessionStore)
-  setLocale('zh-CN')
 })
 
 afterEach(() => {
@@ -434,19 +431,6 @@ describe('基础主题下的地区标签（F07）', () => {
     expect(activeTabLabel(allView.html)).toBe('全部')
   })
 
-  test('英文界面下标签与“全部”随界面语言切换，United States 与 United Kingdom 正确显示', async () => {
-    const host = await startBasicHost()
-    setLocale('en')
-
-    const { html } = await renderHome(host)
-    expect(parseTabs(html).map((tab) => tab.label)).toEqual([
-      'All',
-      'Hong Kong',
-      'Japan',
-      'United States',
-      'United Kingdom',
-    ])
-  })
 })
 
 describe('基础主题下的节点搜索（F08）', () => {

@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from '../../theme-sdk'
+import { text as t } from '../../theme-sdk'
 import { RouterLink } from '../../theme-sdk'
-import { Languages, Moon, Sun } from '@lucide/vue'
-import { locale, setLocale, type Locale } from '../../theme-sdk'
-import { PkButton, PkDropdownMenu, type DropdownMenuItem } from '../../theme-sdk'
+import { Moon, Sun } from '@lucide/vue'
+import { PkButton } from '../../theme-sdk'
 import { usePublicTheme } from '../../theme-sdk'
 import { usePublicPage } from '../../theme-sdk'
 
@@ -12,7 +11,6 @@ defineOptions({
   name: 'PublicHeader',
 })
 
-const { t } = useI18n()
 const host = usePublicPage()
 const { resolved: resolvedTheme, setMode: setThemeMode } = usePublicTheme()
 
@@ -30,25 +28,6 @@ const authEntry = computed(() =>
     : { to: '/login', label: t('public.header.login') },
 )
 
-const languageItems = computed<DropdownMenuItem[]>(() => [
-  {
-    key: 'zh-CN',
-    label: t('language.zh-CN'),
-    checked: locale.value === 'zh-CN',
-  },
-  {
-    key: 'en',
-    label: t('language.en'),
-    checked: locale.value === 'en',
-  },
-])
-
-function onSelectLocale(key: string): void {
-  if (key === 'zh-CN' || key === 'en') {
-    setLocale(key as Locale)
-  }
-}
-
 function toggleTheme(): void {
   setThemeMode(resolvedTheme.value === 'dark' ? 'light' : 'dark')
 }
@@ -58,7 +37,6 @@ function onBrandClick(): void {
 }
 
 defineExpose({
-  onSelectLocale,
   toggleTheme,
   onBrandClick,
 })
@@ -109,27 +87,6 @@ defineExpose({
       </RouterLink>
 
       <div class="pk-public-header__actions">
-        <PkDropdownMenu
-          :items="languageItems"
-          align="end"
-          @select="onSelectLocale"
-        >
-          <template #trigger>
-            <PkButton
-              variant="outline"
-              size="sm"
-              icon-only
-              circle
-              :aria-label="t('public.header.language')"
-            >
-              <Languages
-                :size="16"
-                aria-hidden="true"
-              />
-            </PkButton>
-          </template>
-        </PkDropdownMenu>
-
         <PkButton
           variant="outline"
           size="sm"
@@ -245,7 +202,7 @@ defineExpose({
   border: 1px solid var(--pk-border);
   border-radius: var(--pk-radius-pill);
   background-color: var(--pk-card);
-  font-size: var(--pk-text-sm);
+  font-size: calc(var(--pk-text-sm) + 1px);
   line-height: 1;
   white-space: nowrap;
 }

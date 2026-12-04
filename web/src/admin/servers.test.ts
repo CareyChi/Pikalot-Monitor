@@ -2,7 +2,7 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { i18n } from '../i18n'
+import { text as getText, hasText as hasCopyText } from '../copy'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
 import ServersPage from './pages/ServersPage.vue'
 import { buildRegionSelectOptions, getRegionDisplayName, getRegionFlagClass } from './regions'
@@ -70,15 +70,15 @@ afterEach(() => {
 
 describe('地区数据与格式化工具', () => {
   test('按 architecture.md §4 返回 CLDR 中英文地区常用短名、US/GB 特例与 flag-icons 类名，且下拉默认留空不含空值项', () => {
-    expect(getRegionDisplayName('US', 'en')).toBe('United States')
-    expect(getRegionDisplayName('GB', 'en')).toBe('United Kingdom')
-    expect(getRegionDisplayName('HK', 'en')).toBe('Hong Kong')
-    expect(getRegionDisplayName('HK', 'zh-CN')).toBe('香港')
-    expect(getRegionDisplayName('MO', 'zh-CN')).toBe('澳门')
-    expect(getRegionDisplayName('MO', 'en')).toBe('Macao')
+
+
+
+    expect(getRegionDisplayName('HK')).toBe('香港')
+    expect(getRegionDisplayName('MO')).toBe('澳门')
+
     expect(getRegionFlagClass('HK')).toEqual(['fi', 'fi-hk'])
 
-    const options = buildRegionSelectOptions('zh-CN')
+    const options = buildRegionSelectOptions()
     expect(options.some((opt) => opt.value === '')).toBe(false)
     expect(options.some((opt) => opt.value === 'JP' && opt.label === '日本')).toBe(true)
     expect(options.length).toBeGreaterThan(200)
@@ -404,7 +404,7 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
         patch: patch as unknown as HttpClient['patch'],
         post: vi.fn() as unknown as HttpClient['post'],
       },
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
       onSaved: savedCallback,
     })
 
@@ -469,7 +469,7 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
         patch: vi.fn() as unknown as HttpClient['patch'],
         post: post as unknown as HttpClient['post'],
       },
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
       onGeoRefreshed,
     })
 
@@ -505,7 +505,7 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
         patch: vi.fn() as unknown as HttpClient['patch'],
         post: post as unknown as HttpClient['post'],
       },
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
 
     edit.initFromServer(makeServer({ id: 1 }))
@@ -530,8 +530,8 @@ describe('删除与批量删除（两种方式与各结果状态）', () => {
     const onCompleted = vi.fn()
     const del = useServerDelete({
       http: { post: post as unknown as HttpClient['post'] },
-      t: (key) => i18n.global.t(key),
-      te: (key) => i18n.global.te(key),
+      t: (key) => getText(key),
+      te: (key) => hasCopyText(key),
       onCompleted,
     })
 
@@ -593,8 +593,8 @@ describe('删除与批量删除（两种方式与各结果状态）', () => {
 
     const del = useServerDelete({
       http: { post: post as unknown as HttpClient['post'] },
-      t: (key) => i18n.global.t(key),
-      te: (key) => i18n.global.te(key),
+      t: (key) => getText(key),
+      te: (key) => hasCopyText(key),
     })
 
     del.openFor([
@@ -748,8 +748,6 @@ describe('ServersPage 渲染检查', () => {
       render: () => h(ServersPage),
     })
     app.use(pinia)
-    app.use(i18n)
-
     const html = await renderToString(app)
     expect(html).toContain('服务器')
     expect(html).toContain('批量删除')
@@ -829,7 +827,7 @@ describe('节点配置字段解析校验', () => {
 })
 
 describe('useServerConfig 节点配置弹窗', () => {
-  const t = (key: string) => i18n.global.t(key)
+  const t = (key: string) => getText(key)
 
   test('正常读取并保存（API27 + API28）', async () => {
     const get = vi.fn().mockResolvedValue(makeNodeConfig({ report_interval_secs: 3, debug: true }))
@@ -948,8 +946,8 @@ describe('useServerConfig 节点配置弹窗', () => {
 })
 
 describe('useServerBatchConfig 批量配置弹窗', () => {
-  const t = (key: string) => i18n.global.t(key)
-  const te = (key: string) => i18n.global.te(key)
+  const t = (key: string) => getText(key)
+  const te = (key: string) => hasCopyText(key)
 
   test('未填写任何字段时拒绝提交；仅提交用户给出的字段并展示部分失败结果', async () => {
     const post = vi.fn().mockResolvedValue({
@@ -1024,8 +1022,8 @@ describe('useServerBatchConfig 批量配置弹窗', () => {
 })
 
 describe('useServerForceUpdate 批量强制升级', () => {
-  const t = (key: string) => i18n.global.t(key)
-  const te = (key: string) => i18n.global.te(key)
+  const t = (key: string) => getText(key)
+  const te = (key: string) => hasCopyText(key)
 
   test('部分节点失败时展示失败项与原因（NODE_OFFLINE / NODE_DISABLED / CONFLICT）', async () => {
     const post = vi.fn().mockResolvedValue({

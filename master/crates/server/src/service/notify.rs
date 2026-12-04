@@ -123,27 +123,20 @@ fn datetime(seconds: i64) -> String {
 }
 
 impl MessageBody {
-    fn render(&self, language: &str) -> String {
-        let english = language == "en";
+    fn render(&self) -> String {
         match self {
-            Self::Test => if english {
-                "[Pikalot] Test message"
-            } else {
-                "[Pikalot] 测试消息"
-            }
-            .into(),
+            Self::Test => "[Pikalot] 测试消息".into(),
             Self::Alert {
                 node,
                 rule,
                 recovered,
-            } => match (english, recovered) {
-                (true, false) => format!("[Alert] Node \"{node}\" triggered rule \"{rule}\""),
-                (true, true) => {
-                    format!("[Recovery] Node \"{node}\" recovered from rule \"{rule}\"")
+            } => {
+                if *recovered {
+                    format!("[恢复] 节点“{node}”已从规则“{rule}”恢复")
+                } else {
+                    format!("[警报] 节点“{node}”触发规则“{rule}”")
                 }
-                (false, false) => format!("[警报] 节点“{node}”触发规则“{rule}”"),
-                (false, true) => format!("[恢复] 节点“{node}”已从规则“{rule}”恢复"),
-            },
+            }
             Self::Monitor {
                 service,
                 node,
@@ -151,19 +144,12 @@ impl MessageBody {
                 availability,
                 error,
             } => {
-                let state = match (english, state) {
-                    (true, MonitorState::Healthy) => "healthy",
-                    (true, MonitorState::LowAvailability) => "low availability",
-                    (true, MonitorState::Failed) => "failed",
-                    (false, MonitorState::Healthy) => "正常",
-                    (false, MonitorState::LowAvailability) => "可用率低",
-                    (false, MonitorState::Failed) => "故障",
+                let state = match state {
+                    MonitorState::Healthy => "正常",
+                    MonitorState::LowAvailability => "可用率低",
+                    MonitorState::Failed => "故障",
                 };
-                let mut text = if english {
-                    format!("[Monitor] Service \"{service}\" is {state}, availability {availability:.2}% (node \"{node}\")")
-                } else {
-                    format!("[监测] 服务“{service}”状态变为{state}，可用率 {availability:.2}%（节点“{node}”）")
-                };
+                let mut text = format!("[监测] 服务“{service}”状态变为{state}，可用率 {availability:.2}%（节点“{node}”）");
                 if let Some(error) = error {
                     append_line(&mut text, error);
                 }
@@ -176,17 +162,11 @@ impl MessageBody {
                 threshold,
                 direction,
             } => {
-                let direction = match (english, direction) {
-                    (true, LatencyDirection::AboveMaximum) => "above maximum",
-                    (true, LatencyDirection::BelowMinimum) => "below minimum",
-                    (false, LatencyDirection::AboveMaximum) => "高于最大值",
-                    (false, LatencyDirection::BelowMinimum) => "低于最小值",
+                let direction = match direction {
+                    LatencyDirection::AboveMaximum => "高于最大值",
+                    LatencyDirection::BelowMinimum => "低于最小值",
                 };
-                if english {
-                    format!("[Latency] Service \"{service}\" on node \"{node}\": {value} ms, {direction} {threshold} ms")
-                } else {
-                    format!("[延迟] 服务“{service}”在节点“{node}”的延迟 {value} ms，{direction} {threshold} ms")
-                }
+                format!("[延迟] 服务“{service}”在节点“{node}”的延迟 {value} ms，{direction} {threshold} ms")
             }
             Self::CertificateExpiry {
                 service,
@@ -194,13 +174,7 @@ impl MessageBody {
                 not_after,
             } => {
                 let time = datetime(*not_after);
-                if english {
-                    format!(
-                        "[Certificate] Service \"{service}\" expires at {time} (node \"{node}\")"
-                    )
-                } else {
-                    format!("[证书] 服务“{service}”的证书将于 {time} 到期（节点“{node}”）")
-                }
+                format!("[证书] 服务“{service}”的证书将于 {time} 到期（节点“{node}”）")
             }
             Self::CertificateChange {
                 service,
@@ -212,11 +186,7 @@ impl MessageBody {
             } => {
                 let old = datetime(*old_not_after);
                 let new = datetime(*not_after);
-                if english {
-                    format!("[Certificate] Service \"{service}\" changed (node \"{node}\"): issuer {old_issuer} → {issuer}, expiry {old} → {new}")
-                } else {
-                    format!("[证书] 服务“{service}”的证书已变化（节点“{node}”）：颁发者 {old_issuer} → {issuer}，到期时间 {old} → {new}")
-                }
+                format!("[证书] 服务“{service}”的证书已变化（节点“{node}”）：颁发者 {old_issuer} → {issuer}，到期时间 {old} → {new}")
             }
             Self::Task {
                 task,
@@ -225,17 +195,10 @@ impl MessageBody {
                 output,
                 error,
             } => {
-                let mut text = if english {
-                    format!(
-                        "[Task] \"{task}\" on node \"{node}\" {}",
-                        if *success { "succeeded" } else { "failed" }
-                    )
-                } else {
-                    format!(
-                        "[任务] “{task}”在节点“{node}”执行{}",
-                        if *success { "成功" } else { "失败" }
-                    )
-                };
+                let mut text = format!(
+                    "[任务] “{task}”在节点“{node}”执行{}",
+                    if *success { "成功" } else { "失败" }
+                );
                 append_line(&mut text, output);
                 if let Some(error) = error {
                     append_line(&mut text, error);
@@ -243,11 +206,7 @@ impl MessageBody {
                 text
             }
             Self::IpChange { node, old, new } => {
-                if english {
-                    format!("[IP] Node \"{node}\" public address changed: {old} → {new}")
-                } else {
-                    format!("[IP] 节点“{node}”的公网地址已变化：{old} → {new}")
-                }
+                format!("[IP] 节点“{node}”的公网地址已变化：{old} → {new}")
             }
         }
     }
@@ -292,12 +251,12 @@ fn bytes(value: f64) -> String {
     format!("{value:.2} {}", units[index])
 }
 
-fn variables(message: &Message, language: &str, units: bool, now: i64) -> Variables {
+fn variables(message: &Message, units: bool, now: i64) -> Variables {
     let mut vars: Variables = NODE_VARIABLES
         .into_iter()
         .map(|key| (key, String::new()))
         .collect();
-    vars.insert("PIKALOT", message.body.render(language));
+    vars.insert("PIKALOT", message.body.render());
     vars.insert("DATETIME", datetime(now / 1000));
     let Some(node) = &message.node else {
         return vars;
@@ -714,7 +673,6 @@ impl Delivery {
         &self,
         config: &NotificationConfig,
         message: &Message,
-        language: &str,
     ) -> Result<(), OutboundError> {
         let _permit = tokio::select! {
             biased;
@@ -723,7 +681,6 @@ impl Delivery {
         };
         let vars = variables(
             message,
-            language,
             config.format_units,
             chrono::Utc::now().timestamp_millis(),
         );
@@ -787,14 +744,14 @@ impl Notifier {
                                 Ok(None) => return,
                                 Err(_) => { tracing::warn!(group_id = job.group_id, "读取通知组失败"); return; }
                             };
-                            let (language, notifications) = delivery;
+                            let notifications = delivery;
                             for id in notifications {
                                 let notification = match notification::delivery_notification(&database, job.group_id, id).await {
                                     Ok(Some(notification)) => notification,
                                     Ok(None) => continue,
                                     Err(_) => { tracing::warn!(notification_id = id, "读取通知失败"); continue; }
                                 };
-                                if let Err(error) = sender.send(&notification.config, &job.message, &language).await {
+                                if let Err(error) = sender.send(&notification.config, &job.message).await {
                                     tracing::warn!(notification_id = id, %error, "通知发送失败");
                                 }
                             }
@@ -822,16 +779,7 @@ impl Notifier {
         tokio::select! {
             biased;
             _ = self.delivery.stop.cancelled() => Err(OutboundError::Request),
-            result = async {
-                let language = self.database.read(|connection| {
-                    let raw: String = connection.query_row(
-                        "SELECT value FROM settings WHERE key = 'language'", [],
-                        |row| row.get(0),
-                    )?;
-                    Ok(serde_json::from_str::<String>(&raw)?)
-                }).await.map_err(|_| OutboundError::Configuration)?;
-                self.delivery.send(config, &Message { body: MessageBody::Test, node: None }, &language).await
-            } => result,
+            result = self.delivery.send(config, &Message { body: MessageBody::Test, node: None }) => result,
         }
     }
 

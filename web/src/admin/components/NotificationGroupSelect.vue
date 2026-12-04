@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import {
   ComboboxAnchor, ComboboxContent, ComboboxEmpty, ComboboxInput,
   ComboboxItem, ComboboxItemIndicator, ComboboxPortal, ComboboxRoot, ComboboxTrigger,
@@ -14,7 +14,6 @@ const props = defineProps<{
   error?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: number | null] }>()
-const { t } = useI18n()
 const open = ref(false)
 const search = ref('')
 const options = computed(() => [

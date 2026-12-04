@@ -5,20 +5,15 @@ import { THEME_CONTEXT_KEY, type ThemeHostContext } from '../../theme-sdk/contex
 import type { ListFilter, Summary } from '../../theme-sdk'
 import Overview from './Overview.vue'
 
-function createHostContext(localeValue: 'zh-CN' | 'en' = 'zh-CN'): {
-  ctx: ThemeHostContext
-  locale: ReturnType<typeof ref<'zh-CN' | 'en'>>
-} {
-  const locale = ref<'zh-CN' | 'en'>(localeValue)
+function createHostContext(settings: Record<string, boolean> = {}): { ctx: ThemeHostContext } {
   const ctx = {
-    locale,
-    settings: ref({}),
+    settings: ref(settings),
     nodes: ref([]),
     ensureNodesLoaded: () => {},
     getExtension: () => ref({ status: 'absent', data: null }),
     getNodeHistory: () => ref({ status: 'loading', data: null }),
   } as unknown as ThemeHostContext
-  return { ctx, locale }
+  return { ctx }
 }
 
 function createSummary(overrides: Partial<Summary> = {}): Summary {
@@ -36,8 +31,8 @@ function createSummary(overrides: Partial<Summary> = {}): Summary {
   }
 }
 
-async function renderOverviewHtml(summary: Summary, localeValue: 'zh-CN' | 'en' = 'zh-CN'): Promise<string> {
-  const { ctx } = createHostContext(localeValue)
+async function renderOverviewHtml(summary: Summary, settings: Record<string, boolean> = {}): Promise<string> {
+  const { ctx } = createHostContext(settings)
   const app = createSSRApp({
     provide: {
       [THEME_CONTEXT_KEY as symbol]: ctx,
@@ -90,6 +85,14 @@ describe('默认主题 Overview', () => {
     expect(html).toContain('网络')
     expect(html).toContain('↑2.00 TiB')
     expect(html).toContain('↓500.00 GiB')
+    expect(html).toContain('1.50 MiB/s')
+    expect(html).toContain('512.00 KiB/s')
+  })
+
+  test('关闭累计流量后仅保留实时速率', async () => {
+    const html = await renderOverviewHtml(createSummary(), { showOverviewTrafficTotals: false })
+    expect(html).not.toContain('pk-default-overview__net-totals')
+    expect(html).not.toContain('↑2.00 TiB')
     expect(html).toContain('1.50 MiB/s')
     expect(html).toContain('512.00 KiB/s')
   })
@@ -167,19 +170,13 @@ describe('默认主题 Overview', () => {
     expect(html).toMatch(/<div class="pk-default-overview__card pk-default-overview__card--network">/)
   })
 
-  test('随 useLocale 切换中英文文案与区域 aria-label', async () => {
-    const zhHtml = await renderOverviewHtml(createSummary(), 'zh-CN')
+  test('概览中文文案与区域 aria-label', async () => {
+    const zhHtml = await renderOverviewHtml(createSummary())
     expect(zhHtml).toContain('服务器总数')
     expect(zhHtml).toContain('在线服务器')
     expect(zhHtml).toContain('离线服务器')
     expect(zhHtml).toContain('网络')
     expect(zhHtml).toContain('aria-label="概览"')
 
-    const enHtml = await renderOverviewHtml(createSummary(), 'en')
-    expect(enHtml).toContain('Total Servers')
-    expect(enHtml).toContain('Online Servers')
-    expect(enHtml).toContain('Offline Servers')
-    expect(enHtml).toContain('Network')
-    expect(enHtml).toContain('aria-label="Overview"')
   })
 })

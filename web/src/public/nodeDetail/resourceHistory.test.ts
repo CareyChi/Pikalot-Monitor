@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { computed, createSSRApp, effectScope, h, ref, shallowRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../../i18n'
 import type { NodeView, ResourceHistoryData, ResourceHistoryState } from '../../theme-sdk'
 import type { HistoryRange, SessionMode } from '../../theme-sdk/parse'
 import { RESOURCE_METRICS } from '../../theme-sdk/resourceHistory'
@@ -54,9 +53,7 @@ async function renderPage(options: {
   enabled: boolean
   range?: string
   state?: ResourceHistoryState
-  locale?: 'zh-CN' | 'en'
 }) {
-  i18n.global.locale.value = options.locale ?? 'zh-CN'
   const state = ref<ResourceHistoryState>(options.state ?? { status: 'ready', data: historyData() })
   const getHistory = vi.fn(() => state)
   const host = {
@@ -86,7 +83,7 @@ async function renderPage(options: {
     },
   })
   app.use(router)
-  app.use(i18n)
+
   app.mixin({
     created() {
       const internal = (this as unknown as { $: { type: unknown; props: ChartProps; setupState: unknown } }).$
@@ -101,7 +98,6 @@ async function renderPage(options: {
   return { html: await renderToString(app), vm, charts, getHistory }
 }
 
-afterEach(() => { i18n.global.locale.value = 'zh-CN' })
 
 describe('P5 resource history chart data', () => {
   test('aligns separate timestamps, preserves null gaps, and keeps historical capacity in bytes', () => {
@@ -200,8 +196,8 @@ describe('P5 node resource history UI', () => {
     expect(result.charts.every((chart) => chart.absoluteTime === enabled)).toBe(true)
   })
 
-  test.each(['zh-CN', 'en'] as const)('authenticated history renders six charts in %s with byte capacity and current-value headers', async (locale) => {
-    const result = await renderPage({ mode: 'auth', enabled: true, range: '30d', locale })
+  test('authenticated history renders six charts with byte capacity and current-value headers', async () => {
+    const result = await renderPage({ mode: 'auth', enabled: true, range: '30d' })
     expect(result.getHistory).toHaveBeenCalledWith(1, '30d')
     expect(result.charts).toHaveLength(6)
     expect(result.charts.every((chart) => chart.absoluteTime)).toBe(true)
@@ -213,7 +209,7 @@ describe('P5 node resource history UI', () => {
     expect(result.charts[4]!.formatYAxis!(1024)).toBe('1 KiB/s')
     expect(result.html).toContain('25.00%')
     expect(result.html).toContain('1.00 KiB / 4.00 KiB')
-    expect(result.html).toContain(locale === 'en' ? '30 Days' : '30 天')
+    expect(result.html).toContain('30 天')
   })
 
   test.each([

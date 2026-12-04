@@ -3,13 +3,12 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { i18n, setLocale } from '../../i18n'
 import HomePage from '../../public/pages/HomePage.vue'
 import NodeDetailPage from '../../public/pages/NodeDetailPage.vue'
 import PublicLayout from '../../public/PublicLayout.vue'
 import { createPublicThemeHost, providePublicHost, type PublicThemeHost } from '../../public/themeHost'
 import { useSessionStore } from '../../shared'
-import { useExtension, useLocale, useThemeSettings, type ThemeSettings } from '../../theme-sdk'
+import { useExtension, useThemeSettings, type ThemeSettings } from '../../theme-sdk'
 import { provideThemeContext } from '../../theme-sdk/context'
 import basicTheme from './index'
 import basicManifest from './theme.json'
@@ -72,7 +71,6 @@ function makePublicMeta(settings: ThemeSettings = {}) {
     v: 1,
     site: {
       name: 'Example Basic Status',
-      language: 'zh-CN',
       custom_code: '',
       resource_history: false,
       hide_footer: false,
@@ -182,7 +180,7 @@ async function renderPageWithHost(
     },
   })
   app.use(router)
-  app.use(i18n)
+
   return renderToString(app)
 }
 
@@ -207,7 +205,6 @@ function createMemoryStorage(): Storage {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.stubGlobal('localStorage', createMemoryStorage())
-  setLocale('zh-CN')
 })
 
 afterEach(() => {
@@ -277,14 +274,14 @@ describe('基础主题（H02 与解耦验收）', () => {
     const layoutRouter = await createTestRouter('/')
     const layoutApp = createSSRApp(PublicLayout)
     layoutApp.use(layoutRouter)
-    layoutApp.use(i18n)
+
     const layoutHtml = await renderToString(layoutApp)
     expect(layoutHtml).toContain('class="pk-theme pk-public-shell"')
 
     host.dispose()
   })
 
-  test('useThemeSettings() 返回值与 meta.theme.settings 相等，切换语言后 useLocale() 返回新值', async () => {
+  test('useThemeSettings() 返回值与 meta.theme.settings 相等', async () => {
     vi.useFakeTimers()
     const session = useSessionStore()
     const expectedSettings: ThemeSettings = {
@@ -325,34 +322,20 @@ describe('基础主题（H02 与解耦验收）', () => {
     await flushMicrotasks()
 
     let observedSettings: ThemeSettings | null = null
-    let observedLocale: string | null = null
     const Probe = defineComponent({
       setup() {
         const settings = useThemeSettings()
-        const currentLocale = useLocale()
         observedSettings = settings.value
-        observedLocale = currentLocale.value
-        return () => h('div', `${currentLocale.value}:${JSON.stringify(settings.value)}`)
+        return () => h('div', JSON.stringify(settings.value))
       },
     })
 
     await renderPageWithHost(host, Probe, '/')
     expect(observedSettings).toEqual(expectedSettings)
-    expect(observedLocale).toBe('zh-CN')
 
-    // 切换语言为英文：useLocale() 与基础主题文案同步更新
-    setLocale('en')
-    await renderPageWithHost(host, Probe, '/')
-    expect(observedLocale).toBe('en')
-
-    const homeHtmlEn = await renderPageWithHost(host, HomePage, '/')
-    expect(homeHtmlEn).toContain('Online')
-    expect(homeHtmlEn).toContain('Basic Theme')
-
-    // 切回简体中文
-    setLocale('zh-CN')
-    await renderPageWithHost(host, Probe, '/')
-    expect(observedLocale).toBe('zh-CN')
+    const homeHtml = await renderPageWithHost(host, HomePage, '/')
+    expect(homeHtml).toContain('在线')
+    expect(homeHtml).toContain('基础主题')
 
     host.dispose()
   })

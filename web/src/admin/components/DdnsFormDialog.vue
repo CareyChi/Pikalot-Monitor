@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog, PkInput, PkSelect, PkTextarea } from '../../ui'
 import { formatApiError } from '../errors'
 import { buildDdnsPayload, createDdnsForm, validateDdnsForm, type AdminDdns, type DdnsWritePayload, type DdnsProvider } from '../ddns'
@@ -17,7 +17,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   saved: []
 }>()
-const { t } = useI18n()
 const form = reactive(createDdnsForm(null))
 const submitting = ref(false)
 const formError = ref('')

@@ -140,6 +140,48 @@ pub fn hash_password(password: &str) -> Result<String> {
         .to_string())
 }
 
+/// 本机管理入口，仅操作既有主数据库中的唯一管理员。
+pub fn reset_admin(
+    path: &std::path::Path,
+    username: Option<&str>,
+    password: Option<&str>,
+) -> Result<()> {
+    if username.is_none() && password.is_none() {
+        return Err("至少指定一项账户修改".into());
+    }
+    if username.is_some_and(|name| name.trim().is_empty()) {
+        return Err("管理员用户名不能为空".into());
+    }
+    if password.is_some_and(|value| value.chars().count() < MIN_PASSWORD_LEN) {
+        return Err("密码至少需要 6 个字符".into());
+    }
+    let hash = password.map(hash_password).transpose()?;
+    let mut connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let count: i64 = tx.query_row(
+        "SELECT count(*) FROM users WHERE role = 'admin'",
+        [],
+        |row| row.get(0),
+    )?;
+    if count != 1 {
+        return Err("主数据库必须存在且仅存在一个管理员".into());
+    }
+    let id: i64 = tx.query_row("SELECT id FROM users WHERE role = 'admin'", [], |row| {
+        row.get(0)
+    })?;
+    tx.execute(
+        "UPDATE users SET username = COALESCE(?1, username),
+         password_hash = COALESCE(?2, password_hash),
+         reject_password = CASE WHEN ?2 IS NULL THEN reject_password ELSE 0 END WHERE id = ?3",
+        params![username, hash, id],
+    )?;
+    tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn verify_password(password: &str, encoded_hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(encoded_hash) else {
         return false;

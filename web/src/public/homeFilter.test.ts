@@ -4,7 +4,6 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { i18n, setLocale } from '../i18n'
 import { useSessionStore } from '../shared'
 import type { NodeView } from '../theme-sdk'
 import { provideThemeContext } from '../theme-sdk/context'
@@ -129,7 +128,6 @@ function makePublicMeta(nodes: MetaNodeFixture[]) {
     v: 1,
     site: {
       name: 'Example Monitor',
-      language: 'zh-CN',
       custom_code: '',
       resource_history: false,
       hide_footer: false,
@@ -191,7 +189,7 @@ async function renderHome(host: PublicThemeHost): Promise<string> {
     },
   })
   app.use(router)
-  app.use(i18n)
+
   return renderToString(app)
 }
 
@@ -216,7 +214,7 @@ async function mountFilterBarHandle(host: PublicThemeHost): Promise<{ html: stri
       return () => h(HomeFilterBar)
     },
   })
-  app.use(i18n)
+
   app.mixin({
     beforeCreate() {
       if (this.$options.name === 'HomeFilterBar') {
@@ -251,7 +249,6 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.stubGlobal('localStorage', createMemoryStorage())
   vi.stubGlobal('sessionStorage', createMemoryStorage())
-  setLocale('zh-CN')
 })
 
 afterEach(() => {
@@ -272,13 +269,10 @@ describe('F07 国家/地区分组标签提取与顺序', () => {
       makeNode({ id: 6, name: 'Node F', region: 'ZZ' }),
     ]
 
-    const zhTabs = extractRegionTabs(nodes, 'zh-CN')
+    const zhTabs = extractRegionTabs(nodes)
     expect(zhTabs.map((item) => item.code)).toEqual(['HK', 'US', 'GB'])
     expect(zhTabs.map((item) => item.label)).toEqual(['香港', '美国', '英国'])
 
-    const enTabs = extractRegionTabs(nodes, 'en')
-    expect(enTabs.map((item) => item.code)).toEqual(['HK', 'US', 'GB'])
-    expect(enTabs.map((item) => item.label)).toEqual(['Hong Kong', 'United States', 'United Kingdom'])
   })
 })
 
@@ -569,7 +563,7 @@ describe('F12 首页地区与搜索偏好记忆及滑动胶囊指示层', () => 
     })
     app.provide(ssrContextKey, { modules: new Set() })
     app.use(router)
-    app.use(i18n)
+
     app.mixin({
       beforeCreate() {
         if (this.$options.name === 'HomeFilterBar') {

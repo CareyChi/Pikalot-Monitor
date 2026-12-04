@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from '../../theme-sdk'
+import { text as t } from '../../theme-sdk'
 import { PkEmpty, PkSpinner } from '../../theme-sdk'
 import HomeFilterBar from './HomeFilterBar.vue'
 import { filterHomeNodes } from '../../theme-sdk'
@@ -11,7 +11,6 @@ defineOptions({
   name: 'HomePage',
 })
 
-const { t } = useI18n()
 const host = usePublicPage()
 
 const filteredNodes = computed(() =>
@@ -110,7 +109,8 @@ const emptyText = computed(() => {
 .pk-home__nodes {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--pk-space-2);
+  row-gap: 10px;
+  column-gap: var(--pk-space-4, 16px);
   align-items: stretch;
 }
 
@@ -144,6 +144,8 @@ const emptyText = computed(() => {
 
   .pk-home__nodes {
     grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--pk-space-2);
+    column-gap: var(--pk-space-2);
   }
 }
 </style>

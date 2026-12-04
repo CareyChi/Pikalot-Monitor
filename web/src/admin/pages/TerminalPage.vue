@@ -3,7 +3,7 @@ import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal, type IDisposable } from '@xterm/xterm'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRoute } from 'vue-router'
 import { FolderOpen, RefreshCw, Terminal as TerminalIcon } from '@lucide/vue'
 import { PkButton, PkSpinner, PkToast, type ToastVariant } from '../../ui'
@@ -18,7 +18,6 @@ import {
 } from '../terminal'
 import { useToast } from '../useToast'
 
-const { t } = useI18n()
 const route = useRoute()
 const adminHttp = useAdminHttp()
 const toast = useToast()

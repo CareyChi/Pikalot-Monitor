@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { ExtensionState } from '../../theme-sdk'
 import { formatLatency, formatLoss, MISSING_VALUE } from './format'
-import type { DefaultThemeMessages } from './locales'
+import type { DefaultThemeMessages } from './copy'
 import {
   isNetcardWindowFresh,
   resolveLatencyColor,
@@ -124,7 +124,7 @@ const groups = computed<NetGroupView[]>(() => {
           <template v-else>{{ group.latencyText }}</template>
         </span>
         <span
-          class="pk-default-net__val"
+          class="pk-default-net__val pk-default-net__loss"
           :style="group.lossColor ? { color: group.lossColor } : undefined"
         >
           <span

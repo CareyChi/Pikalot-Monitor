@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t, hasText as te } from '../../copy'
 import { useRouter } from 'vue-router'
 import { Download, Settings, Trash2, Upload } from '@lucide/vue'
 import {
@@ -25,7 +25,6 @@ import {
 } from '../themes'
 import { useToast } from '../useToast'
 
-const { t, te } = useI18n()
 const router = useRouter()
 const http = useAdminHttp()
 const toast = useToast()

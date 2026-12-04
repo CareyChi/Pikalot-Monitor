@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { Moon, Sun } from '@lucide/vue'
 import { PkButton } from '../../ui'
 import { useAdminTheme } from '../theme'
 
-const { t } = useI18n()
 const { resolved, setMode } = useAdminTheme()
 
 function toggleTheme(): void {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import {
   PkButton,
   PkCheckbox,
@@ -46,7 +46,6 @@ const emit = defineEmits<{
   saved: [service: AdminService, isEdit: boolean]
 }>()
 
-const { t } = useI18n()
 
 const form = reactive<ServiceFormState>(createDefaultServiceForm(props.defaults))
 const submitting = ref(false)

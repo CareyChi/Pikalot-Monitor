@@ -1,5 +1,4 @@
-import type { Locale } from '../../i18n'
-import { getRegionDisplayName, isValidRegionCode, normalizeRegionCode } from '../../shared'
+import { getRegionDisplayName, getRegionEnglishName, isValidRegionCode, normalizeRegionCode } from '../../shared'
 import type { ListFilter, NodeView } from '../../theme-sdk'
 
 export interface RegionTabItem {
@@ -19,7 +18,7 @@ const TWO_LETTER_ALPHA_RE = /^[a-z]{2}$/
  * 按节点默认列表顺序中各生效地区首次出现的先后提取地区标签。
  * 地区未知或无效的节点不生成标签，只出现在“全部”中。
  */
-export function extractRegionTabs(nodes: readonly NodeView[], locale: Locale): RegionTabItem[] {
+export function extractRegionTabs(nodes: readonly NodeView[]): RegionTabItem[] {
   const seen = new Set<string>()
   const tabs: RegionTabItem[] = []
   for (const node of nodes) {
@@ -28,7 +27,7 @@ export function extractRegionTabs(nodes: readonly NodeView[], locale: Locale): R
     seen.add(code)
     tabs.push({
       code,
-      label: getRegionDisplayName(code, locale),
+      label: getRegionDisplayName(code),
     })
   }
   return tabs
@@ -39,7 +38,7 @@ export function extractRegionTabs(nodes: readonly NodeView[], locale: Locale): R
  * - 节点名称：包含匹配（不区分大小写）
  * - 生效地区：
  *   - 若搜索词恰为两个英文字母且是有效国家/地区代码，地区侧只按代码完全匹配
- *   - 否则按中文/英文常用短名包含匹配或两位代码完全匹配（与界面语言无关）
+ *   - 否则按中文/英文常用短名包含匹配或两位代码完全匹配
  * - 地区未知节点只按名称匹配
  */
 export function matchesNodeSearch(node: NodeView, rawQuery: string): boolean {
@@ -62,12 +61,12 @@ export function matchesNodeSearch(node: NodeView, rawQuery: string): boolean {
     return true
   }
 
-  const zhName = getRegionDisplayName(code, 'zh-CN').toLowerCase()
+  const zhName = getRegionDisplayName(code).toLowerCase()
   if (zhName.includes(query)) {
     return true
   }
 
-  const enName = getRegionDisplayName(code, 'en').toLowerCase()
+  const enName = getRegionEnglishName(code).toLowerCase()
   return enName.includes(query)
 }
 

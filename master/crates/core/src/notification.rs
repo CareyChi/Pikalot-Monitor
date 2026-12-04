@@ -372,19 +372,13 @@ pub async fn delete_groups(database: &Database, ids: Vec<i64>) -> Result<()> {
         .await
 }
 
-pub async fn delivery(database: &Database, group_id: i64) -> Result<Option<(String, Vec<i64>)>> {
+pub async fn delivery(database: &Database, group_id: i64) -> Result<Option<Vec<i64>>> {
     database
         .read(move |connection| {
             let tx = connection.unchecked_transaction()?;
             if !group_exists(&tx, group_id)? {
                 return Ok(None);
             }
-            let language = tx.query_row(
-                "SELECT value FROM settings WHERE key = 'language'",
-                [],
-                |row| row.get::<_, String>(0),
-            )?;
-            let language: String = serde_json::from_str(&language)?;
             let notifications = tx
                 .prepare(
                     "SELECT notification_id FROM notification_group_members
@@ -392,7 +386,7 @@ pub async fn delivery(database: &Database, group_id: i64) -> Result<Option<(Stri
                 )?
                 .query_map([group_id], |row| row.get(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            Ok(Some((language, notifications)))
+            Ok(Some(notifications))
         })
         .await
 }

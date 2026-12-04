@@ -1,6 +1,5 @@
 import enTerritoriesJson from 'cldr-localenames-full/main/en/territories.json'
 import zhHansTerritoriesJson from 'cldr-localenames-full/main/zh-Hans/territories.json'
-import type { Locale } from '../i18n'
 
 /**
  * ISO 3166-1 alpha-2 全部正式分配的两位国家/地区代码（与 flag-icons 的 ISO 旗帜一致）
@@ -71,13 +70,18 @@ export function isValidRegionCode(code: string | null | undefined): boolean {
 
 /**
  * 按 docs/architecture.md §4 从 CLDR 数据获取地区常用短名：
- * 有简称取简称，否则取全称；英文 US、GB 例外取全称 United States、United Kingdom。
+ * 有简称取简称，否则取全称。
  */
-export function getRegionDisplayName(code: string, locale: Locale): string {
+export function getRegionDisplayName(code: string): string {
   const upper = code.trim().toUpperCase()
   if (!upper) return ''
-  const table = locale === 'en' ? REGION_NAMES_EN : REGION_NAMES_ZH
-  return table[upper] ?? upper
+  return REGION_NAMES_ZH[upper] ?? upper
+}
+
+/** 英文地区名称仅用于节点搜索。 */
+export function getRegionEnglishName(code: string): string {
+  const upper = code.trim().toUpperCase()
+  return REGION_NAMES_EN[upper] ?? upper
 }
 
 /** 返回与 theme-sdk RegionFlag 同源的 flag-icons 类名 */
@@ -93,13 +97,13 @@ export interface RegionOption {
   label: string
 }
 
-/** 生成按当前语言排序的全部国家/地区下拉选项（不含空值占位项，默认留空由调用方控制） */
-export function buildRegionOptions(locale: Locale): RegionOption[] {
+/** 生成按中文排序的全部国家/地区下拉选项（不含空值占位项，默认留空由调用方控制） */
+export function buildRegionOptions(): RegionOption[] {
   const items = REGION_CODES.map((code) => ({
     value: code,
-    label: getRegionDisplayName(code, locale),
+    label: getRegionDisplayName(code),
   }))
 
-  items.sort((a, b) => a.label.localeCompare(b.label, locale))
+  items.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
   return items
 }

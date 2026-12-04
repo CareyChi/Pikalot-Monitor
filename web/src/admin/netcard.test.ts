@@ -3,7 +3,7 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, test, vi } from 'vitest'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError, type HttpClient } from '../shared'
 import {
   buildNetcardSettingsPayload,
@@ -190,7 +190,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await controller.load()
 
@@ -210,7 +210,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await controller.load()
 
@@ -228,7 +228,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await controller.load()
 
@@ -286,7 +286,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await controller.load()
 
@@ -336,7 +336,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await controller.load()
 
@@ -365,7 +365,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await controller.load()
 
@@ -382,7 +382,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     })
     const emptyController = createNetcardController({
       http: emptyMock.http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await emptyController.load()
     expect(emptyController.loaded.value).toBe(true)
@@ -398,7 +398,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     })
     const errorController = createNetcardController({
       http: errorMock.http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await errorController.load()
     expect(errorController.loaded.value).toBe(false)
@@ -433,7 +433,7 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
 
     const controller = createNetcardController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
 
     const p1 = controller.load()
@@ -472,63 +472,52 @@ describe('卡片网络信息控制器（API71、API75、API40）', () => {
     await router.push('/admin/settings/netcard')
     await router.isReady()
 
-    const previousLocale = i18n.global.locale.value
-    try {
-      for (const [locale, expectedLabels] of [
-        ['zh-CN', ['电信', '联通', '移动']],
-        ['en', ['China Telecom', 'China Unicom', 'China Mobile']],
-      ] as const) {
-        i18n.global.locale.value = locale
-        const app = createSSRApp({
-          render: () => h(NetcardSettingsPage),
-        })
-        app.use(createPinia())
-        app.use(i18n)
-        app.use(router)
-        app.mixin({
-          created() {
-            const internal = (this as unknown as {
-              $?: {
-                type?: unknown
-                setupState?: {
-                  controller?: ReturnType<typeof createNetcardController>
-                }
-              }
-            }).$
-            if (internal?.type === NetcardSettingsPage && internal.setupState?.controller) {
-              const ctrl = internal.setupState.controller
-              ctrl.loaded.value = true
-              ctrl.form.auto_by_operator = false
-              ctrl.form.groups = [
-                { uid: 1, key: 'ct', name: '电信', service_ids: [11] },
-                { uid: 2, key: 'cu', name: '联通', service_ids: [] },
-                { uid: 3, key: 'cm', name: '移动', service_ids: [] },
-              ]
-              ctrl.form.window_start = '14:00'
-              ctrl.form.window_hours = '12'
-              ctrl.services.value = SAMPLE_SERVICES.map((s) => ({
-                id: s.id,
-                name: s.name,
-                type: s.type,
-                target: s.target,
-              }))
+    const expectedLabels = ['电信', '联通', '移动']
+    const app = createSSRApp({
+      render: () => h(NetcardSettingsPage),
+    })
+    app.use(createPinia())
+    app.use(router)
+    app.mixin({
+      created() {
+        const internal = (this as unknown as {
+          $?: {
+            type?: unknown
+            setupState?: {
+              controller?: ReturnType<typeof createNetcardController>
             }
-          },
-        })
+          }
+        }).$
+        if (internal?.type === NetcardSettingsPage && internal.setupState?.controller) {
+          const ctrl = internal.setupState.controller
+          ctrl.loaded.value = true
+          ctrl.form.auto_by_operator = false
+          ctrl.form.groups = [
+            { uid: 1, key: 'ct', name: '电信', service_ids: [11] },
+            { uid: 2, key: 'cu', name: '联通', service_ids: [] },
+            { uid: 3, key: 'cm', name: '移动', service_ids: [] },
+          ]
+          ctrl.form.window_start = '14:00'
+          ctrl.form.window_hours = '12'
+          ctrl.services.value = SAMPLE_SERVICES.map((s) => ({
+            id: s.id,
+            name: s.name,
+            type: s.type,
+            target: s.target,
+          }))
+        }
+      },
+    })
 
-        const html = await renderToString(app)
-        expect(html).toContain('pk-netcard-module-switch')
-        expect(html).toContain(i18n.global.t('settings.tabs.netcard'))
-        const [ct, cu, cm] = expectedLabels
-        expect(html.indexOf(ct)).toBeGreaterThan(-1)
-        expect(html.indexOf(cu)).toBeGreaterThan(html.indexOf(ct))
-        expect(html.indexOf(cm)).toBeGreaterThan(html.indexOf(cu))
-        expect(html).not.toContain('netcard-group-name-')
-        expect(html).not.toContain('pk-netcard-group-card__actions')
-        expect(html).toContain('netcard-group-services-')
-      }
-    } finally {
-      i18n.global.locale.value = previousLocale
-    }
+    const html = await renderToString(app)
+    expect(html).toContain('pk-netcard-module-switch')
+    expect(html).toContain(getText('settings.tabs.netcard'))
+    const [ct, cu, cm] = expectedLabels
+    expect(html.indexOf(ct)).toBeGreaterThan(-1)
+    expect(html.indexOf(cu)).toBeGreaterThan(html.indexOf(ct))
+    expect(html.indexOf(cm)).toBeGreaterThan(html.indexOf(cu))
+    expect(html).not.toContain('netcard-group-name-')
+    expect(html).not.toContain('pk-netcard-group-card__actions')
+    expect(html).toContain('netcard-group-services-')
   })
 })

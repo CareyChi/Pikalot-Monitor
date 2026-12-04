@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useNodeHistory } from '../../theme-sdk'
 import type { HistoryRange } from '../../theme-sdk/parse'
 import { PkCard, PkEmpty, PkSpinner } from '../../ui'
@@ -22,7 +22,6 @@ const props = defineProps<{
   peakShaving: boolean
 }>()
 
-const { t } = useI18n()
 
 // 通过公开主题 SDK 获取当前 (nodeId, range) 的网络历史状态（宿主按节点与范围缓存，不自动刷新）
 const historyState = useNodeHistory(props.nodeId, props.range)

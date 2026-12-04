@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t, hasText as te } from '../../copy'
 import {
   PkButton,
   PkDialog,
@@ -27,7 +27,6 @@ const emit = defineEmits<{
   completed: [summary: BatchOperationSummary]
 }>()
 
-const { t, te } = useI18n()
 const adminHttp = useAdminHttp()
 
 const batch = useServerBatchConfig({

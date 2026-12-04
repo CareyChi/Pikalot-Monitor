@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog } from '../../ui'
 import { formatApiError } from '../errors'
 import type {
@@ -21,7 +21,6 @@ const emit = defineEmits<{
   imported: [result: ThemeImportConfirmResponse, builtin: boolean]
 }>()
 
-const { t } = useI18n()
 
 const step = ref<ImportStep>('upload')
 const selectedFile = ref<File | null>(null)

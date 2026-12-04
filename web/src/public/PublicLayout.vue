@@ -7,7 +7,6 @@ import ThemeErrorPage from './components/ThemeErrorPage.vue'
 import {
   applyDocumentTitle,
   applyFavicon,
-  applySiteLanguage,
   injectCustomCode,
 } from './siteMeta'
 import { usePublicTheme } from './theme'
@@ -33,13 +32,6 @@ function resolveCurrentNodeName(): string | null {
   if (!Number.isInteger(nodeId)) return null
   return host.nodes.value.find((item) => item.id === nodeId)?.name ?? null
 }
-
-watch(
-  () => host.site.value?.language,
-  (language) => {
-    applySiteLanguage(language)
-  },
-)
 
 watch(
   [

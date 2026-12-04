@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRouter } from 'vue-router'
 import { PkTabs, type TabItem } from '../../ui'
 import { getSettingsTabItems, type SettingsTabKey } from '../navigation'
@@ -9,7 +9,6 @@ const props = defineProps<{
   active: SettingsTabKey
 }>()
 
-const { t } = useI18n()
 const router = useRouter()
 
 const tabs = getSettingsTabItems()

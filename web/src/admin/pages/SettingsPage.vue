@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
-import { useI18n } from 'vue-i18n'
-import type { Locale } from '../../i18n'
+import { text as t } from '../../copy'
 import {
   PkBadge,
   PkButton,
@@ -24,7 +23,6 @@ import { ThemeCardPreview } from '../theme-preview'
 import { toThemePreviewTarget, type AdminThemeItem } from '../themes'
 import { useToast } from '../useToast'
 
-const { t } = useI18n()
 const http = useAdminHttp()
 const toast = useToast()
 
@@ -69,11 +67,6 @@ const {
   dispose,
 } = controller
 
-const languageOptions = computed<SelectOption[]>(() => [
-  { value: 'zh-CN', label: t('language.zh-CN') },
-  { value: 'en', label: t('language.en') },
-])
-
 const probeModeOptions = computed<SelectOption[]>(() => [
   { value: 'large', label: t('settings.probeModes.large') },
   { value: 'small', label: t('settings.probeModes.small') },
@@ -97,10 +90,6 @@ const themeOptions = computed<SelectOption[]>(() =>
 const selectedThemePreviewTarget = computed(() =>
   themeChanged.value && selectedTheme.value ? toThemePreviewTarget(selectedTheme.value) : null,
 )
-
-function onLanguageChange(value: string): void {
-  form.language = value === 'en' ? 'en' : ('zh-CN' as Locale)
-}
 
 function onThemeChange(value: string): void {
   form.theme_id = value
@@ -205,23 +194,6 @@ onUnmounted(() => {
             type="text"
             :disabled="saving"
             :error="fieldErrors.site_name"
-          />
-        </div>
-
-        <div class="settings-form__field">
-          <label
-            class="settings-form__label"
-            for="settings-language"
-          >
-            {{ t('settings.fields.language') }}
-          </label>
-          <PkSelect
-            id="settings-language"
-            :model-value="form.language"
-            :options="languageOptions"
-            :disabled="saving"
-            :error="fieldErrors.language"
-            @update:model-value="onLanguageChange"
           />
         </div>
 

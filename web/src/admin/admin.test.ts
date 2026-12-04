@@ -3,7 +3,7 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, test, vi } from 'vitest'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
 import AdminLayout from './AdminLayout.vue'
 import { formatClock12h } from './clock'
@@ -40,7 +40,7 @@ describe('后台登录逻辑与错误格式化', () => {
       login,
       getRedirectQuery: () => '/admin/tasks',
       navigate,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
 
     form.username.value = 'demo-admin'
@@ -79,7 +79,7 @@ describe('后台登录逻辑与错误格式化', () => {
       login,
       getRedirectQuery: () => '/admin/servers',
       navigate,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
 
     form.username.value = 'demo-user'
@@ -108,7 +108,7 @@ describe('后台登录逻辑与错误格式化', () => {
       login: (credentials) => session.login(credentials),
       getRedirectQuery: () => undefined,
       navigate,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     form.username.value = 'demo-user'
     form.password.value = 'demo-pass'
@@ -132,7 +132,7 @@ describe('后台登录逻辑与错误格式化', () => {
       login,
       getRedirectQuery: () => '/admin/settings?tab=general',
       navigate,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     formValid.username.value = 'demo'
     formValid.password.value = 'pass'
@@ -143,7 +143,7 @@ describe('后台登录逻辑与错误格式化', () => {
       login,
       getRedirectQuery: () => 'https://example.com/phish',
       navigate,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     formUnsafe.username.value = 'demo'
     formUnsafe.password.value = 'pass'
@@ -164,16 +164,8 @@ describe('后台登录逻辑与错误格式化', () => {
   })
 
   test('缺少配套节点发布信息时按当前语言展示错误', () => {
-    const previous = i18n.global.locale.value
     const error = new ApiError({ status: 503, code: 'NODE_RELEASE_UNAVAILABLE', message: 'fixture' })
-    try {
-      i18n.global.locale.value = 'zh-CN'
-      expect(formatApiError(error).message).toBe('当前主控构建缺少配套节点发布信息')
-      i18n.global.locale.value = 'en'
-      expect(formatApiError(error).message).toBe('The current master build lacks matching agent release information')
-    } finally {
-      i18n.global.locale.value = previous
-    }
+    expect(formatApiError(error).message).toBe('当前主控构建缺少配套节点发布信息')
   })
 })
 
@@ -185,12 +177,9 @@ describe('后台外壳导航权限与渲染', () => {
       'admin-ddns', 'admin-nat', 'admin-groups',
     ])
 
-    expect(i18n.global.t('admin.nav.general', 1, { locale: 'zh-CN' })).toBe('常规')
-    expect(i18n.global.t('admin.nav.system', 1, { locale: 'zh-CN' })).toBe('系统')
-    expect(i18n.global.t('admin.nav.logout', 1, { locale: 'zh-CN' })).toBe('登出')
-    expect(i18n.global.t('admin.nav.general', 1, { locale: 'en' })).toBe('General')
-    expect(i18n.global.t('admin.nav.system', 1, { locale: 'en' })).toBe('System')
-    expect(i18n.global.t('admin.nav.logout', 1, { locale: 'en' })).toBe('Log out')
+    expect(getText('admin.nav.general')).toBe('常规')
+    expect(getText('admin.nav.system')).toBe('系统')
+    expect(getText('admin.nav.logout')).toBe('登出')
   })
 
   test('fetchAdminPanelVersion 正常读取主控版本，失败或缺失时返回 null 且不重试', async () => {
@@ -219,7 +208,6 @@ describe('后台外壳导航权限与渲染', () => {
       render: () => h(AdminLayout),
     })
     adminApp.use(adminPinia)
-    adminApp.use(i18n)
     adminApp.use(adminRouter)
 
     const adminHtml = await renderToString(adminApp)
@@ -249,7 +237,6 @@ describe('后台外壳导航权限与渲染', () => {
         render: () => h(AdminLayout),
       })
       adminApp.use(adminPinia)
-      adminApp.use(i18n)
       adminApp.use(adminRouter)
 
       const html = await renderToString(adminApp)
@@ -279,7 +266,6 @@ describe('后台外壳导航权限与渲染', () => {
       const router = await createTestRouter(initialPath)
       const app = createSSRApp({ render: () => h(AdminLayout) })
       app.use(pinia)
-      app.use(i18n)
       app.use(router)
       app.mixin({
         created() {
@@ -334,7 +320,6 @@ describe('后台外壳导航权限与渲染', () => {
       render: () => h(LoginPage),
     })
     app.use(pinia)
-    app.use(i18n)
     app.use(router)
 
     const html = await renderToString(app)

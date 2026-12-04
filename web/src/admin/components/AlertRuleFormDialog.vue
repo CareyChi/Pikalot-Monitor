@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog, PkInput, PkSelect, PkTabs, PkTextarea } from '../../ui'
 import {
   alertTypes, buildAlertRulePayload, createAlertCondition, createAlertRuleForm,
@@ -21,7 +21,6 @@ const props = defineProps<{
   onSubmitRule: (payload: AlertRuleWritePayload, id: number | null) => Promise<AdminAlertRule>
 }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; saved: [] }>()
-const { t } = useI18n()
 const form = reactive(createAlertRuleForm(null))
 const mode = ref('editor')
 const jsonText = ref('[]')

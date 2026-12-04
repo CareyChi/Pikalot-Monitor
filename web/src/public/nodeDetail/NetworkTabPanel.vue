@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import type { HistoryRange } from '../../theme-sdk/parse'
 import { PkSwitch, PkTabs, type TabItem } from '../../ui'
 import NetworkHistoryContent from './NetworkHistoryContent.vue'
@@ -11,7 +11,6 @@ const props = defineProps<{
   isAuthenticated: boolean
 }>()
 
-const { t } = useI18n()
 
 const activeRange = ref<HistoryRange>('1d')
 const peakShaving = ref(false)

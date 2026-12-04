@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import {
   ArrowUp,
   Copy,
@@ -33,7 +33,6 @@ const emit = defineEmits<{
   notify: [message: string, variant: ToastVariant]
 }>()
 
-const { t } = useI18n()
 
 const controller = createFileSessionController({
   http: props.http,

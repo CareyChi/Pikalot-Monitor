@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t, hasText as te } from '../../copy'
 import { Check, CircleArrowUp, Copy, FileText, Pencil, Settings, Trash2 } from '@lucide/vue'
 import {
   PkBadge,
@@ -32,7 +32,6 @@ import {
 import type { BatchOperationSummary } from '../useServerBatchConfig'
 import { useToast } from '../useToast'
 
-const { t, te } = useI18n()
 const adminHttp = useAdminHttp()
 const toast = useToast()
 

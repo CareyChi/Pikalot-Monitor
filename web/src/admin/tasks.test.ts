@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest'
 import { createSSRApp, h, type Component, type Ref } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
 import { ApiError, type HttpClient } from '../shared'
 import TaskFormDialog from './components/TaskFormDialog.vue'
 import TasksPage from './pages/TasksPage.vue'
@@ -59,7 +58,7 @@ interface PageVm {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, load = false) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
+
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -89,7 +88,6 @@ beforeEach(() => {
   pageHttp.get.mockImplementation(dataResponse)
   pageHttp.post.mockReset()
   pageHttp.put.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 describe('任务写入契约', () => {
@@ -254,13 +252,12 @@ describe('任务界面', () => {
     expect((await renderComponent(TasksPage, {}, true)).html).toContain('fixture task list error')
   })
 
-  test.each(['zh-CN', 'en'] as const)('任务弹窗在 %s 呈现六段占位、命令、多选节点与搜索通知组', async (locale) => {
-    i18n.global.locale.value = locale
+  test('任务弹窗 呈现六段占位、命令、多选节点与搜索通知组', async () => {
     const scheduled = await renderComponent(TaskFormDialog, {
       open: true, task: task(), groups: [group], servers: [server], onSubmitTask: vi.fn(),
     })
     for (const value of ['0 */5 * * * *', 'task-command', 'task-notification-group', 'Example server']) expect(scheduled.html).toContain(value)
-    expect(scheduled.html).toContain(locale === 'en' ? 'Notify on success' : '推送成功的通知')
+    expect(scheduled.html).toContain('推送成功的通知')
     const triggered = await renderComponent(TaskFormDialog, {
       open: true, task: task({ type: 'trigger', cover: 'alert_node' }), groups: [], servers: [], onSubmitTask: vi.fn(),
     })

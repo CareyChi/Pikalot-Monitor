@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkDialog } from '../../ui'
 import { formatApiError } from '../errors'
 import type { AdminService } from '../services'
@@ -16,7 +16,6 @@ const emit = defineEmits<{
   deleted: [ids: number[]]
 }>()
 
-const { t } = useI18n()
 const deleting = ref(false)
 const errorMessage = ref('')
 

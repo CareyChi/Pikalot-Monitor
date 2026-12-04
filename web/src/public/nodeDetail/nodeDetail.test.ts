@@ -13,7 +13,6 @@ import {
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { i18n, setLocale } from '../../i18n'
 import type { NodeView } from '../../theme-sdk'
 import type { SessionMode } from '../../theme-sdk/parse'
 import NodeDetailPage from '../pages/NodeDetailPage.vue'
@@ -148,7 +147,6 @@ function createMockHost(initial: {
       ? null
       : {
           name: siteName.value,
-          language: 'zh-CN',
           customCode: '',
           dashboardCustomCode: null,
           resourceHistory: false,
@@ -229,18 +227,14 @@ afterEach(() => {
     key: () => null,
     length: 0,
   })
-  setLocale('zh-CN')
 })
 
 describe('节点详情页字段格式化与缺值处理', () => {
   test('运行时间按 docs/dev-web.md §6：不足 1 天显示小时与分钟，否则显示天与小时，缺值显示“—”', () => {
-    expect(formatUptime(0, 'zh-CN')).toBe('0 小时 0 分钟')
-    expect(formatUptime(3 * 3600 + 45 * 60, 'zh-CN')).toBe('3 小时 45 分钟')
-    expect(formatUptime(3 * 3600 + 45 * 60, 'en')).toBe('3h 45m')
-    expect(formatUptime(2 * 86400 + 5 * 3600 + 59 * 60, 'zh-CN')).toBe('2 天 5 小时')
-    expect(formatUptime(2 * 86400 + 5 * 3600, 'en')).toBe('2d 5h')
-    expect(formatUptime(null, 'zh-CN')).toBe(MISSING_VALUE)
-    expect(formatUptime(-10, 'en')).toBe(MISSING_VALUE)
+    expect(formatUptime(0)).toBe('0 小时 0 分钟')
+    expect(formatUptime(3 * 3600 + 45 * 60)).toBe('3 小时 45 分钟')
+    expect(formatUptime(2 * 86400 + 5 * 3600 + 59 * 60)).toBe('2 天 5 小时')
+    expect(formatUptime(null)).toBe(MISSING_VALUE)
   })
 
   test('容量、速率、百分比、Load、系统、CPU 与本地时间按规范格式化并处理缺值', () => {
@@ -272,12 +266,10 @@ describe('节点详情页字段格式化与缺值处理', () => {
       ),
     ).toBe(MISSING_VALUE)
 
-    expect(formatCpuInfo('Virtual Processor', 4, 'zh-CN')).toBe('Virtual Processor (4 核)')
-    expect(formatCpuInfo('Virtual Processor', 1, 'en')).toBe('Virtual Processor (1 Core)')
-    expect(formatCpuInfo('Virtual Processor', 4, 'en')).toBe('Virtual Processor (4 Cores)')
-    expect(formatCpuInfo(null, 2, 'zh-CN')).toBe('2 核')
-    expect(formatCpuInfo('Virtual Processor', null, 'zh-CN')).toBe('Virtual Processor')
-    expect(formatCpuInfo(null, null, 'zh-CN')).toBe(MISSING_VALUE)
+    expect(formatCpuInfo('Virtual Processor', 4)).toBe('Virtual Processor (4 核)')
+    expect(formatCpuInfo(null, 2)).toBe('2 核')
+    expect(formatCpuInfo('Virtual Processor', null)).toBe('Virtual Processor')
+    expect(formatCpuInfo(null, null)).toBe(MISSING_VALUE)
 
     const ts = new Date(2030, 4, 6, 7, 8, 9).getTime()
     expect(formatLocalDateTime(ts)).toBe('2030-05-06 07:08:09')
@@ -429,7 +421,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
 
     const app = createSSRApp(Root)
     app.use(router)
-    app.use(i18n)
+
     const html = await renderToString(app)
 
     expect(html).toContain('Example Alpha')
@@ -463,7 +455,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     })
     const authApp = createSSRApp(AuthRoot)
     authApp.use(router)
-    authApp.use(i18n)
+
     const authHtml = await renderToString(authApp)
 
     expect(authHtml).toContain('在线')
@@ -507,7 +499,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
       }),
     )
     app.use(router)
-    app.use(i18n)
+
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(mountRoot)
     await nextTick()
@@ -541,7 +533,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
       }),
     )
     app2.use(router2)
-    app2.use(i18n)
+
     app2.provide(ssrContextKey, { modules: new Set() })
     app2.mount({ type: 'root', children: [], parent: null })
     await nextTick()
@@ -578,7 +570,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
       }),
     )
     app3.use(router3)
-    app3.use(i18n)
+
     app3.provide(ssrContextKey, { modules: new Set() })
     app3.mount({ type: 'root', children: [], parent: null })
     await vi.waitFor(() => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog } from '../../ui'
 import { formatApiError } from '../errors'
 import type { AdminThemeItem } from '../themes'
@@ -15,7 +15,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
 }>()
 
-const { t } = useI18n()
 const includeSettings = ref(false)
 const exporting = ref(false)
 const errorMessage = ref('')

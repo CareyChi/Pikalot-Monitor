@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { ArrowLeft } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRoute, useRouter } from 'vue-router'
-import { locale as currentLocale } from '../../i18n'
 import { RegionFlagIcon } from '../../shared'
 import type { NodeView } from '../../theme-sdk'
 import { PkButton, PkSpinner, PkTabs, type TabItem } from '../../ui'
@@ -31,7 +30,6 @@ import { useRealtimeSamples } from '../nodeDetail/series'
 import { applyDocumentTitle } from '../siteMeta'
 import { usePublicHost } from '../themeHost'
 
-const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const host = usePublicHost()
@@ -264,7 +262,7 @@ function goHome(): void {
           <div class="pk-meta-item">
             <span class="pk-meta-label">{{ t('nodeDetail.fields.uptime') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
-              {{ formatUptime(currentNode.live.uptime, currentLocale) }}
+              {{ formatUptime(currentNode.live.uptime) }}
             </span>
           </div>
 
@@ -325,7 +323,7 @@ function goHome(): void {
           <div class="pk-meta-item">
             <span class="pk-meta-label">{{ t('nodeDetail.fields.cpu') }}</span>
             <span class="pk-meta-value">
-              {{ formatCpuInfo(currentNode.host.cpuModel, currentNode.host.cpuCores, currentLocale) }}
+              {{ formatCpuInfo(currentNode.host.cpuModel, currentNode.host.cpuCores) }}
             </span>
           </div>
 

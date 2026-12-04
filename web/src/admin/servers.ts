@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { i18n } from '../i18n'
+import { text, hasText } from '../copy'
 import type { HttpClient } from '../shared'
 import { formatApiError } from './errors'
 
@@ -363,8 +363,8 @@ export function formatServerIp(ipv4: string | null, ipv6: string | null): string
  */
 export function formatNodeErrorReason(
   record: ServerErrorRecord | null | undefined,
-  t: (key: string) => string = (key) => i18n.global.t(key),
-  te: (key: string) => boolean = (key) => i18n.global.te(key),
+  t: (key: string) => string = (key) => text(key),
+  te: (key: string) => boolean = (key) => hasText(key),
 ): string {
   if (!record) return ''
   const detail = record.detail?.trim()

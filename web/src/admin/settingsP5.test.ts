@@ -3,7 +3,7 @@ import { createSSRApp, h, type Component } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError } from '../shared'
 import IpChangeNotifySettings from './components/IpChangeNotifySettings.vue'
 import SettingsPage from './pages/SettingsPage.vue'
@@ -32,7 +32,6 @@ function makeSystemSettings(
 ): SystemSettingsResponse {
   return {
     site_name: 'Pikalot Demo',
-    language: 'zh-CN',
     custom_code: '<style>.front{}</style>',
     hide_footer: false,
     dashboard_custom_code: '<style>.dash{}</style>',
@@ -134,7 +133,7 @@ interface IpVm {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, prepare?: (vm: T) => Promise<void>) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
+
   app.use(createPinia())
   const router = createRouter({
     history: createMemoryHistory(),
@@ -161,7 +160,7 @@ async function renderComponent<T>(component: Component, props: Record<string, un
 
 
 function controller() {
-  return createSettingsController({ http: pageHttp, t: (key) => i18n.global.t(key) })
+  return createSettingsController({ http: pageHttp, t: (key) => getText(key) })
 }
 
 beforeEach(() => {
@@ -170,7 +169,6 @@ beforeEach(() => {
   pageHttp.patch.mockImplementation(async (_path: string, body: object) => ({ ...makeSystemSettings(), ...body }))
   pageHttp.put.mockReset()
   pageHttp.post.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -329,15 +327,14 @@ describe('P5 IP通知与设置界面', () => {
     expect(vm.groups).toEqual([group])
   })
 
-  test.each(['zh-CN', 'en'] as const)('正式字段在 %s 按规定顺序呈现并保留默认MCP关闭', async (locale) => {
-    i18n.global.locale.value = locale
+  test('正式字段 按规定顺序呈现并保留默认MCP关闭', async () => {
     const { html, vm } = await renderComponent<PageVm>(SettingsPage, {}, async (current) => { await current.load() })
     const ids = ['settings-panel-port', 'settings-oauth-callback-host', 'settings-reserved-hosts', 'settings-agent-tls', 'settings-dispatch-timeout', 'settings-ddns-dns-servers', 'settings-web-real-ip-header', 'settings-agent-real-ip-header', 'settings-ip-notify-cover', 'settings-ip-notify-servers', 'settings-ip-notify-group', 'settings-mcp-enabled']
     const positions = ids.map((id) => html.indexOf(`id="${id}"`))
     expect(positions.every((position) => position >= 0)).toBe(true)
     expect(positions).toEqual([...positions].sort((a, b) => a - b))
-    expect(html).toContain(locale === 'en' ? 'IP change notifications' : 'IP 变更通知')
-    expect(html).toContain(locale === 'en' ? 'Check API token permissions' : '启用前请确认 API 令牌')
+    expect(html).toContain('IP 变更通知')
+    expect(html).toContain('启用前请确认 API 令牌')
     expect(vm.form.mcp_enabled).toBe(false)
     vm.dispose()
   })

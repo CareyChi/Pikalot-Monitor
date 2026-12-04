@@ -33,14 +33,14 @@ fn message() -> Message {
 #[test]
 fn variables_keep_raw_values_and_apply_defined_units() {
     let message = message();
-    let raw = variables(&message, "en", false, 1_700_000_000_000);
+    let raw = variables(&message, false, 1_700_000_000_000);
     assert_eq!(raw["SERVER.IP"], "192.0.2.1 2001:db8::1");
     assert_eq!(raw["SERVER.MEMUSED"], "512");
     assert_eq!(raw["SERVER.NETINTRANSFER"], u64::MAX.to_string());
     assert_eq!(raw["SERVER.LOAD5"], "");
     assert_eq!(raw["SERVER.UDPCONNCOUNT"], "");
     assert!(chrono::DateTime::parse_from_rfc3339(&raw["DATETIME"]).is_ok());
-    let formatted = variables(&message, "zh-CN", true, 1_700_000_000_000);
+    let formatted = variables(&message, true, 1_700_000_000_000);
     assert_eq!(formatted["SERVER.CPUUSED"], "12.35%");
     assert_eq!(formatted["SERVER.MEMUSED"], "50.00%");
     assert_eq!(formatted["SERVER.SWAPUSED"], "");
@@ -52,11 +52,10 @@ fn variables_keep_raw_values_and_apply_defined_units() {
             body: MessageBody::Test,
             node: None,
         },
-        "en",
         false,
         1000,
     );
-    assert_eq!(test["PIKALOT"], "[Pikalot] Test message");
+    assert_eq!(test["PIKALOT"], "[Pikalot] 测试消息");
     assert!(NODE_VARIABLES
         .iter()
         .filter(|key| key.starts_with("SERVER."))
@@ -65,7 +64,7 @@ fn variables_keep_raw_values_and_apply_defined_units() {
 
 #[test]
 fn request_templates_encode_json_url_and_form_without_recursive_substitution() {
-    let vars = variables(&message(), "en", false, 1000);
+    let vars = variables(&message(), false, 1000);
     let mut config = NotificationConfig {
         name: "fixture".into(),
         url: "http://127.0.0.1/send?text=#PIKALOT#&name=#SERVER.NAME#".into(),
@@ -103,14 +102,10 @@ fn request_templates_encode_json_url_and_form_without_recursive_substitution() {
 }
 
 #[test]
-fn templates_follow_both_languages_and_keep_output_on_separate_lines() {
+fn templates_keep_output_on_separate_lines() {
     let task = message().body;
-    assert_eq!(
-        task.render("en"),
-        "[Task] \"backup\" on node \"node\" failed\nquote \" line\n& #SERVER.ID#\nfake error"
-    );
     assert!(task
-        .render("zh-CN")
+        .render()
         .starts_with("[任务] “backup”在节点“node”执行失败\n"));
     let cases = [
         MessageBody::Alert {
@@ -178,8 +173,7 @@ fn templates_follow_both_languages_and_keep_output_on_separate_lines() {
         },
     ];
     for body in cases {
-        assert_ne!(body.render("en"), body.render("zh-CN"));
-        assert!(!body.render("en").is_empty());
+        assert!(!body.render().is_empty());
     }
 }
 
@@ -189,7 +183,6 @@ async fn database() -> (tempfile::TempDir, Arc<Database>, AgentHub) {
     db.migrate(vec![migrations::core()]).await.unwrap();
     db.write(|tx| {
         tx.execute_batch("INSERT INTO users(id,username,password_hash,role,agent_secret) VALUES (1,'admin','fake','admin','fake-secret');
-            INSERT INTO settings(key,value) VALUES ('language','\"en\"');
             INSERT INTO nodes(id,uuid,owner_id,name,ipv4) VALUES (1,'fixture-node',1,'captured','192.0.2.1');")?;
         Ok(())
     }).await.unwrap();

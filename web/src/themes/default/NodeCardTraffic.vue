@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { TrafficData } from '../../theme-sdk'
 import { formatDecimalBytes } from './format'
-import type { DefaultThemeMessages } from './locales'
+import type { DefaultThemeMessages } from './copy'
 import { calcBeijingDaysRemaining, calcTrafficUsage } from './traffic'
 
 const props = defineProps<{

@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { createSSRApp, h, reactive, type Component } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
 import { ApiError, type HttpClient } from '../shared'
 import AlertRuleFormDialog from './components/AlertRuleFormDialog.vue'
 import NotificationGroupSelect from './components/NotificationGroupSelect.vue'
@@ -60,7 +59,6 @@ interface DialogVm {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, load = false) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -89,7 +87,6 @@ beforeEach(() => {
   pageHttp.get.mockImplementation((path: string) => Promise.resolve(path === '/api/v1/alert-rules' ? [rule()] : [group]))
   pageHttp.post.mockReset()
   pageHttp.put.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 describe('报警规则数据契约', () => {
@@ -299,15 +296,14 @@ describe('报警规则列表与请求生命周期', () => {
     expect(failed.html).toContain('role="alert"')
   })
 
-  test.each(['zh-CN', 'en'] as const)('规则表单在 %s 呈现周期字段、搜索组输入及全部模式', async (locale) => {
-    i18n.global.locale.value = locale
+  test('规则表单 呈现周期字段、搜索组输入及全部模式', async () => {
     const result = await renderComponent(AlertRuleFormDialog, {
       open: true, groups: [group], onSubmitRule: vi.fn(),
       rule: rule({ rules: [condition({ type: 'transfer_all_cycle', cycle_start: '2026-01-01T00:00:00Z', cycle_interval: 2, cycle_unit: 'month' })] }),
     })
     for (const id of ['alert-cycle_start-0', 'alert-cycle_interval-0', 'alert-cycle_unit-0', 'alert-notification-group']) expect(result.html).toContain(`id="${id}"`)
     expect(result.html).toContain('role="combobox"')
-    expect(result.html).toContain(locale === 'en' ? 'Advanced JSON' : '高级 JSON')
+    expect(result.html).toContain('高级 JSON')
     const groupInput = await renderComponent(NotificationGroupSelect, {
       id: 'group-search', modelValue: null, groups: [group],
     })
@@ -344,23 +340,20 @@ describe('R029 包含与排除映射', () => {
 
   test('卡片可编辑排除映射，双模式提交保留 false 并呈现中英字段', async () => {
     const save = vi.fn().mockResolvedValue(rule())
-    for (const locale of ['zh-CN', 'en'] as const) {
-      i18n.global.locale.value = locale
-      const { vm, html } = await renderComponent<DialogVm>(AlertRuleFormDialog, {
-        open: true, groups: [group], onSubmitRule: save,
-        rule: rule({ rules: [condition({ ignore: { 3: true, 4: false } })] }),
-      })
-      expect(html).toContain('id="alert-ignore-0"')
-      expect(html).toContain(locale === 'en' ? 'Excluded server IDs (all)' : '排除服务器 ID 映射（all）')
-      vm.form.rules[0].ignore = '{"3":false,"5":true}'
-      expect(vm.setMode('json')).toBe(true)
-      expect(JSON.parse(vm.jsonText)[0].ignore).toEqual({ 3: false, 5: true })
-      expect(vm.setMode('editor')).toBe(true)
-      expect(await vm.submit()).toBe(true)
-      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
-        rules: [condition({ ignore: { 3: false, 5: true } })],
-      }), 5)
-    }
+    const { vm, html } = await renderComponent<DialogVm>(AlertRuleFormDialog, {
+      open: true, groups: [group], onSubmitRule: save,
+      rule: rule({ rules: [condition({ ignore: { 3: true, 4: false } })] }),
+    })
+    expect(html).toContain('id="alert-ignore-0"')
+    expect(html).toContain('排除服务器 ID 映射（all）')
+    vm.form.rules[0].ignore = '{"3":false,"5":true}'
+    expect(vm.setMode('json')).toBe(true)
+    expect(JSON.parse(vm.jsonText)[0].ignore).toEqual({ 3: false, 5: true })
+    expect(vm.setMode('editor')).toBe(true)
+    expect(await vm.submit()).toBe(true)
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+      rules: [condition({ ignore: { 3: false, 5: true } })],
+    }), 5)
   })
 })
 

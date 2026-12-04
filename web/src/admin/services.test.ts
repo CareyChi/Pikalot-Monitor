@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError } from '../shared'
 import ServiceDeleteDialog from './components/ServiceDeleteDialog.vue'
 import ServiceFormDialog from './components/ServiceFormDialog.vue'
@@ -101,7 +101,6 @@ let activePinia: Pinia
 beforeEach(() => {
   activePinia = createPinia()
   setActivePinia(activePinia)
-  i18n.global.locale.value = 'zh-CN'
   mockPageHttp.get.mockReset()
   mockPageHttp.post.mockReset()
   mockPageHttp.put.mockReset()
@@ -194,7 +193,7 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
   })
 
   it('校验各类型目标格式、间隔与大包尺寸范围', () => {
-    const t = (key: string) => i18n.global.t(key)
+    const t = (key: string) => getText(key)
 
     const emptyForm = createDefaultServiceForm(ADMIN_DEFAULTS)
     const emptyErrors = validateServiceForm(emptyForm, t)
@@ -340,7 +339,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           onSubmitService,
         }),
     })
-    app.use(i18n)
+
     app.mixin({
       created() {
         const internal = (this as unknown as { $?: { type?: unknown; setupState?: unknown } }).$
@@ -363,8 +362,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
     expect(dialogVm!.fieldErrors.target).toBe('invalid target format')
   })
 
-  it('编辑 HTTPS 服务时英文界面显示英文标注，不展示证书信息', async () => {
-    i18n.global.locale.value = 'en'
+  it('编辑 HTTPS 服务时显示中文标注，不展示证书信息', async () => {
     const app = createSSRApp({
       render: () =>
         h(ServiceFormDialog, {
@@ -376,12 +374,11 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           onSubmitService: vi.fn(),
         }),
     })
-    app.use(i18n)
 
     const ssrContext: SSRContext = {}
     const html = collectRenderedHtml(await renderToString(app, ssrContext), ssrContext)
-    expect(html).toContain('Edit Service')
-    expect(html).not.toContain('Certificate')
+    expect(html).toContain('编辑服务')
+    expect(html).not.toContain('证书')
     expect(html).not.toContain('Example CA')
     expect(html).not.toContain('abc123def456')
   })
@@ -421,7 +418,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           onSubmitService,
         }),
     })
-    app.use(i18n)
+
     app.mixin({
       created() {
         const internal = (this as unknown as { $?: { type?: unknown; setupState?: unknown } }).$
@@ -461,23 +458,18 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           onSubmitService: vi.fn(),
         }),
     })
-    tcpNoDefaultApp.use(i18n)
+
     const ctxZh: SSRContext = {}
     const htmlZh = collectRenderedHtml(await renderToString(tcpNoDefaultApp, ctxZh), ctxZh)
     expect(htmlZh).toContain('>大包</span>')
     expect(htmlZh).not.toContain('- 字节')
 
-    i18n.global.locale.value = 'en'
-    const ctxEn: SSRContext = {}
-    const htmlEn = collectRenderedHtml(await renderToString(tcpNoDefaultApp, ctxEn), ctxEn)
-    expect(htmlEn).toContain('>Large packet</span>')
-    expect(htmlEn).not.toContain('- bytes')
   })
 })
 
 describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
   it('无默认值时新建可省略探测方式，编辑 TCPing 必须选定探测方式', async () => {
-    const t = (key: string) => i18n.global.t(key)
+    const t = (key: string) => getText(key)
     const createForm = createDefaultServiceForm(EMPTY_DEFAULTS)
     createForm.name = 'TCP Test'
     createForm.type = 'tcp'
@@ -554,7 +546,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
 
     const emptyApp = createSSRApp({ render: () => h(ServicesPage) })
     emptyApp.use(activePinia)
-    emptyApp.use(i18n)
+
     emptyApp.mixin({
       async serverPrefetch() {
         const internal = (this as unknown as { $?: { type?: unknown; setupState?: { controller?: { load: () => Promise<boolean> } } } }).$
@@ -577,7 +569,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
 
     const listApp = createSSRApp({ render: () => h(ServicesPage) })
     listApp.use(activePinia)
-    listApp.use(i18n)
+
     listApp.mixin({
       async serverPrefetch() {
         const internal = (this as unknown as { $?: { type?: unknown; setupState?: { controller?: { load: () => Promise<boolean> } } } }).$
@@ -619,7 +611,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
           onConfirmDelete: vi.fn(),
         }),
     })
-    deleteApp.use(i18n)
+
     const delCtx: SSRContext = {}
     const delHtml = collectRenderedHtml(await renderToString(deleteApp, delCtx), delCtx)
     expect(delHtml).toContain('删除服务')

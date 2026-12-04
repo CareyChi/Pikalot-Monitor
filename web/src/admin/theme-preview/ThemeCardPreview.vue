@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import type { ThemeSettings } from '../../theme-sdk'
 import { PkSpinner } from '../../ui'
 import type { ThemePreviewTarget } from './types'
@@ -15,7 +15,6 @@ const props = defineProps<{
   settings?: ThemeSettings
 }>()
 
-const { t } = useI18n()
 
 const {
   status,

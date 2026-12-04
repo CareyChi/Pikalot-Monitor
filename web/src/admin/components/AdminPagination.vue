@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 
 const props = withDefaults(
@@ -19,7 +19,6 @@ const emit = defineEmits<{
   'update:page': [page: number]
 }>()
 
-const { t } = useI18n()
 
 const pageNumbers = computed<Array<number | 'ellipsis'>>(() => {
   const total = Math.max(1, props.totalPages)

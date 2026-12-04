@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from '@lucide/vue'
 import { PkButton, PkCheckbox, PkInput, PkSelect, type SelectOption } from '../../ui'
 import ColorFieldInput from './ColorFieldInput.vue'
@@ -24,7 +24,6 @@ const emit = defineEmits<{
   clearError: [path: string]
 }>()
 
-const { t } = useI18n()
 const baseId = useId()
 
 const effectiveValue = computed<SettingValue>(() =>

@@ -1,6 +1,6 @@
 import { createMemoryHistory } from 'vue-router'
 import { describe, expect, test, vi } from 'vitest'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError, createAppRouter, type HttpClient } from '../shared'
 import {
   buildWebSocketUrl,
@@ -151,14 +151,11 @@ describe('路由与工具函数', () => {
     expect(getParentFilePath('C:/Users')).toBe('C:/')
   })
 
-  test('不兼容提示文案符合文档要求（中英文）', () => {
-    expect(i18n.global.t('terminal.incompatible', {}, { locale: 'zh-CN' })).toBe(
+  test('不兼容提示文案符合文档要求', () => {
+    expect(getText('terminal.incompatible')).toBe(
       '此节点的操作系统不兼容远程终端',
     )
-    expect(i18n.global.t('terminal.incompatible', {}, { locale: 'en' })).toBe(
-      "This node's operating system is not compatible with remote terminal",
-    )
-    expect(i18n.global.t('terminal.offline', {}, { locale: 'zh-CN' })).toBe('服务器不在线')
+    expect(getText('terminal.offline')).toBe('服务器不在线')
   })
 })
 

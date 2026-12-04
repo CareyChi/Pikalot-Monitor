@@ -594,16 +594,6 @@ async fn p5_task_api_run_is_202_alert_node_conflicts_and_referenced_delete_is_40
 async fn p5_task_notifications_follow_success_switch_and_preserve_failure_output_in_memory() {
     use pikalot_core::notification::{self, GroupConfig, NotificationConfig};
     let env = Fixture::new(None).await;
-    env.db
-        .write(|tx| {
-            tx.execute(
-                "UPDATE settings SET value='\"en\"' WHERE key='language'",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
     let (sent, mut messages) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -700,10 +690,10 @@ async fn p5_task_notifications_follow_success_switch_and_preserve_failure_output
             let text = message["text"].as_str().unwrap();
             assert!(text.contains(name));
             if success {
-                assert!(text.contains("succeeded"));
+                assert!(text.contains("成功"));
                 assert!(text.contains("notification-only-output"));
             } else {
-                assert!(text.contains("failed"));
+                assert!(text.contains("失败"));
                 assert!(text.contains("invalid-utf8-�-output"));
                 assert!(text.contains("fixture execution error"));
             }

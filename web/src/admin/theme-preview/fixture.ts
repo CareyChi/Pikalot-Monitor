@@ -1,4 +1,3 @@
-import type { Locale } from '../../i18n'
 import type {
   ExtensionState,
   NetcardData,
@@ -425,14 +424,7 @@ function buildBillingAndPublicNote(
   return { billing, publicNote }
 }
 
-function getCarrierDefs(locale: Locale): readonly { key: string; name: string }[] {
-  if (locale === 'en') {
-    return [
-      { key: 'ct', name: 'CT' },
-      { key: 'cu', name: 'CU' },
-      { key: 'cm', name: 'CM' },
-    ]
-  }
+function getCarrierDefs(): readonly { key: string; name: string }[] {
   return [
     { key: 'ct', name: '电信' },
     { key: 'cu', name: '联通' },
@@ -819,7 +811,6 @@ function buildNetcardData(
 
 export interface GeneratePreviewSampleOptions {
   readonly nowMs?: number
-  readonly locale?: Locale
 }
 
 /**
@@ -832,8 +823,7 @@ export function generatePreviewSample(
   options: GeneratePreviewSampleOptions = {},
 ): PreviewSampleData {
   const nowMs = options.nowMs ?? Date.now()
-  const locale: Locale = options.locale ?? 'zh-CN'
-  const carriers = getCarrierDefs(locale)
+  const carriers = getCarrierDefs()
   const windowStart = calcSampleNetcardWindowStart(nowMs)
 
   const nodes: NodeView[] = []

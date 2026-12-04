@@ -99,6 +99,15 @@ textarea {
   border: 0;
 }
 
+/* 明暗模式使用同一组颜色过渡，不改变元素尺寸。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(html[data-theme], html[data-theme] *, html[data-theme] *::before, html[data-theme] *::after) {
+    transition: color 260ms ease-in-out, background-color 260ms ease-in-out,
+      border-color 260ms ease-in-out, box-shadow 260ms ease-in-out,
+      fill 260ms ease-in-out, stroke 260ms ease-in-out;
+  }
+}
+
 /* 尊重系统的减弱动态设置（docs/ui.md §5） */
 @media (prefers-reduced-motion: reduce) {
   *,

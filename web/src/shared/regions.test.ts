@@ -8,6 +8,7 @@ import {
   REGION_CODES,
   buildRegionOptions,
   getRegionDisplayName,
+  getRegionEnglishName,
   getRegionFlagClass,
   isValidRegionCode,
   normalizeRegionCode,
@@ -15,17 +16,17 @@ import {
 
 describe('CLDR 地区数据与 flag-icons 国旗共享模块', () => {
   test('按 architecture.md §4 从 CLDR 返回常用短名及 US/GB 英文全称特例', () => {
-    expect(getRegionDisplayName('HK', 'zh-CN')).toBe('香港')
-    expect(getRegionDisplayName('HK', 'en')).toBe('Hong Kong')
-    expect(getRegionDisplayName('MO', 'zh-CN')).toBe('澳门')
-    expect(getRegionDisplayName('MO', 'en')).toBe('Macao')
-    expect(getRegionDisplayName('US', 'zh-CN')).toBe('美国')
-    expect(getRegionDisplayName('US', 'en')).toBe('United States')
-    expect(getRegionDisplayName('GB', 'zh-CN')).toBe('英国')
-    expect(getRegionDisplayName('GB', 'en')).toBe('United Kingdom')
-    expect(getRegionDisplayName('jp', 'zh-CN')).toBe('日本')
-    expect(getRegionDisplayName('jp', 'en')).toBe('Japan')
-    expect(getRegionDisplayName('', 'zh-CN')).toBe('')
+    expect(getRegionDisplayName('HK')).toBe('香港')
+    expect(getRegionEnglishName('HK')).toBe('Hong Kong')
+    expect(getRegionDisplayName('MO')).toBe('澳门')
+    expect(getRegionEnglishName('MO')).toBe('Macao')
+    expect(getRegionDisplayName('US')).toBe('美国')
+    expect(getRegionEnglishName('US')).toBe('United States')
+    expect(getRegionDisplayName('GB')).toBe('英国')
+    expect(getRegionEnglishName('GB')).toBe('United Kingdom')
+    expect(getRegionDisplayName('jp')).toBe('日本')
+    expect(getRegionEnglishName('jp')).toBe('Japan')
+    expect(getRegionDisplayName('')).toBe('')
   })
 
   test('REGION_CODES 与 flag-icons 的 ISO 两位地区旗帜一致且不含空值项', () => {
@@ -41,14 +42,11 @@ describe('CLDR 地区数据与 flag-icons 国旗共享模块', () => {
 
     expect([...REGION_CODES].sort()).toEqual(expectedIsoCodes)
 
-    const zhOptions = buildRegionOptions('zh-CN')
+    const zhOptions = buildRegionOptions()
     expect(zhOptions).toHaveLength(expectedIsoCodes.length)
     expect(zhOptions.some((item) => item.value === '')).toBe(false)
     expect(zhOptions.find((item) => item.value === 'HK')?.label).toBe('香港')
 
-    const enOptions = buildRegionOptions('en')
-    expect(enOptions.find((item) => item.value === 'US')?.label).toBe('United States')
-    expect(enOptions.find((item) => item.value === 'GB')?.label).toBe('United Kingdom')
   })
 
   test('地区代码规范化与 flag-icons 类名生成', () => {

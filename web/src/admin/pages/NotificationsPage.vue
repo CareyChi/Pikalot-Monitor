@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRouter } from 'vue-router'
 import { Pencil, Plus, Trash2 } from '@lucide/vue'
 import { PkButton, PkCheckbox, PkTable, PkTabs, PkToast } from '../../ui'
@@ -11,7 +11,6 @@ import { createNotificationsController, type AdminNotification } from '../notifi
 import { useToast } from '../useToast'
 import '../resourceForms.css'
 
-const { t } = useI18n()
 const router = useRouter()
 const controller = createNotificationsController(useAdminHttp())
 const toast = useToast()

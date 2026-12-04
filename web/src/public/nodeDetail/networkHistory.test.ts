@@ -9,7 +9,6 @@ import {
 } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { i18n, setLocale } from '../../i18n'
 import type { HistoryData } from '../../theme-sdk'
 import { createThemeHostContext, provideThemeContext } from '../../theme-sdk/context'
 import type { HistoryApiResponse, HistoryRange } from '../../theme-sdk/parse'
@@ -147,7 +146,6 @@ afterEach(() => {
     key: () => null,
     length: 0,
   })
-  setLocale('zh-CN')
 })
 
 describe('削峰算法（docs/ui.md §3.4）', () => {
@@ -455,7 +453,7 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
         },
       }),
     )
-    guestApp.use(i18n)
+
     const zhHtml = await renderToString(guestApp)
     expect(zhHtml).toContain('1 天')
     expect(zhHtml).toContain('7 天')
@@ -471,13 +469,6 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
     const emptyZhHtml = await renderToString(guestApp)
     expect(emptyZhHtml).toContain('暂无监控服务')
 
-    setLocale('en')
-    const emptyEnHtml = await renderToString(guestApp)
-    expect(emptyEnHtml).toContain('1 Day')
-    expect(emptyEnHtml).toContain('7 Days')
-    expect(emptyEnHtml).toContain('30 Days')
-    expect(emptyEnHtml).toContain('Peak Shaving')
-    expect(emptyEnHtml).toContain('No monitor services')
 
     // 2. NetworkTabPanel 范围限制：游客调用 onRangeChange('7d') 被拒绝；登录后可切 7d，登出后自动退回 1d
     const panelRef = ref<InstanceType<typeof NetworkTabPanel> | null>(null)
@@ -499,7 +490,7 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
         },
       }),
     )
-    app.use(i18n)
+
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount({ type: 'root', children: [], parent: null })
     await nextTick()
@@ -560,7 +551,7 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
         },
       }),
     )
-    app.use(i18n)
+
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount({ type: 'root', children: [], parent: null })
     await nextTick()

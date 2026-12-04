@@ -24,7 +24,7 @@
 10. 连接设置修改与节点迁移（M22、§5）。
 11. 主题设置可导入导出（zip、tar.gz 导入，zip 导出）；默认主题提供网络数据颜色与阈值设置（themes.md §1–§2）。
 
-界面语言为简体中文与英文。
+界面语言为简体中文。
 
 ### 1.1 任务分布
 
@@ -67,7 +67,7 @@
    - `script/pikalot.sh` 与 `agent/protocol/VERSION` 为共享文件，不计入“已开始”。已有专属文件而缺少齐备文件的组件判为“部分齐备”，流水线失败。
    - 网页属于主控组件：`web/package.json` 是主控的专属文件，网页骨架（F13）随主控齐备判定一并生效。
    - 版本固定文件归属：`rust-toolchain.toml`（根目录，`1.100.1`）随 N18 加入；`master/Cargo.lock` 随 M25、`agent/Cargo.lock` 随 N19 加入，检查与构建均使用 `--locked`；`web/pnpm-lock.yaml` 随 F13 加入，Node `24.22.3` 与 pnpm `12.24.0` 写在 `web/package.json` 的 `engines` 与 `packageManager` 中。
-2. **共享层**（骨架合入后）：M03 的 P1 部分（依赖 M25）、N20 的协议消息定义（[api.md](api.md) §10 全量，依赖 N18 骨架）、H01 的条目 1–5（依赖 F13）、U01（设计变量与基础组件，依赖 F13）。F11（多语言）无前置，与上述并行；H01 中 `useLocale` 相关条目依赖 F11。
+2. **共享层**（骨架合入后）：M03 的 P1 部分（依赖 M25）、N20 的协议消息定义（[api.md](api.md) §10 全量，依赖 N18 骨架）、H01 的条目 1–5（依赖 F13）、U01（设计变量与基础组件，依赖 F13）。
 3. **其余 P1**：在第 2 步的 H01 条目 1–5 与 M03 的 P1 部分通过后派发 H02、H03（P1 子集）与依赖 SDK 的任务（[themes.md](themes.md) §5）。F02 与 H03 同在 `web/src/themes/default/`，在 H03 之后派发；F03、F09 依赖 H01 与 H03；F09 的 `DetailExtra` 渲染验收在 H03 之后执行。其余里程碑为 P1 的 M、N、F、A、D 行，以各文档表为准。
 
 ## 4. 任务
@@ -187,7 +187,8 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 | `migrate --check --config <文件>` | 只读检查。逐行输出有待迁移的主库、显式配置的历史库和已有的默认历史库；尚未创建的默认历史库不列入备份清单，由迁移或启动时初始化。没有则无输出；成功退出 0 |
 | `set-connection --config <文件> [--port …] [--agent-address …] [--agent-tls \| --no-agent-tls]` | 供 `config master` 在本机直接修改面板端口、节点对接地址与 TLS，不经节点检测。选项含义与 `init` 相同，至少给出一项，未给出的项保持不变 |
 | `--version` | 输出主控版本、内嵌网页版本、协议版本 |
-| `manage [命令及参数]` | 内置管理菜单；指定命令时在线获取仓库脚本并在内存执行 |
+| `reset-admin --config <文件> [--admin-user …] [--admin-password-stdin]` | 本机修改唯一管理员用户名或从标准输入读取新密码；至少指定一项，修改后撤销旧会话 |
+| `manage [命令及参数]` | 内置管理菜单；指定脚本管理命令时在线获取仓库脚本并在内存执行 |
 
 首个管理员的默认用户名为 `admin`。配置文件键见 [api.md](api.md) §12.3。
 
@@ -266,7 +267,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 
 `key` TEXT 主键；`value` TEXT NOT NULL，JSON。键名与值结构依据 API61（键名即字段名，值为对应 JSON 类型，如 `reserved_hosts` 为字符串数组、`ip_change_notify` 为对象），另含 API32 的 `panel_port`（整数）、`agent_address`（字符串）、`agent_tls`（布尔），API64 的 `theme_fallback_enabled`（布尔），API65 的 `active_theme_id`（字符串）。`init` 写入全部键。
 
-出厂值：`site_name` 为 `Pikalot Monitor`（`--site-name` 指定时取该值）；`language` 为 `zh-CN`；`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`web_real_ip_header`、`agent_real_ip_header` 为空字符串；`reserved_hosts`、`ddns_dns_servers` 为空数组；`ip_change_notify` 为 `{"enabled": false, "cover": "exclude", "server_ids": [], "notification_group_id": null, "show_full_ip": false}`；`theme_fallback_enabled` 为 `false`；`active_theme_id` 为 `default`（内置默认主题的 ID）；`panel_port`、`agent_address`、`agent_tls` 取 `init` 参数；API61 中标注出厂值或默认值的字段取标注值。
+出厂值：`site_name` 为 `Pikalot Monitor`（`--site-name` 指定时取该值）；`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`web_real_ip_header`、`agent_real_ip_header` 为空字符串；`reserved_hosts`、`ddns_dns_servers` 为空数组；`ip_change_notify` 为 `{"enabled": false, "cover": "exclude", "server_ids": [], "notification_group_id": null, "show_full_ip": false}`；`theme_fallback_enabled` 为 `false`；`active_theme_id` 为 `default`（内置默认主题的 ID）；`panel_port`、`agent_address`、`agent_tls` 取 `init` 参数；API61 中标注出厂值或默认值的字段取标注值。
 
 #### `endpoint_migration`（P1）
 
@@ -438,7 +439,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 
 ### 13.1 通知发送
 
-出站请求超时 10 秒，响应最多读取 1 MiB，不跟随重定向，非 2xx 视为失败，不重试。错误只包含状态码或错误类别，不回显响应正文、请求头或凭据。变量、正文与语言见 [api.md](api.md) §6.3。
+出站请求超时 10 秒，响应最多读取 1 MiB，不跟随重定向，非 2xx 视为失败，不重试。错误只包含状态码或错误类别，不回显响应正文、请求头或凭据。变量与正文见 [api.md](api.md) §6.3。
 
 通知发送与上行处理、警报采样解耦：内存队列容量 256，同时发送最多 8 条，保存前的测试消息与队列投递共用该上限，均响应停机取消。变量展开及编码后的 URL、请求头与请求体合计最多 8MiB，构建过程中检查预算，超出不发送且不截断；保存测试失败仍返回502并保留原记录。队列满时丢弃并记 WARN，不阻塞调用方；空通知组不发送。发送时校验通知组及组内通知仍存在。
 
@@ -508,7 +509,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 - 流量、性能与资源：data-delivery.md §4、architecture.md §5 与 §7。
 - 安全：architecture.md §6、data-delivery.md §2.6。
 - 平台：主控支持 Linux `x86_64` 与 `aarch64`；节点端支持 Linux `x86_64` 与 `aarch64`，以及 Windows `x86_64`（Windows 10 与 Windows Server 2016 起）；macOS 不在范围内。
-- 语言：简体中文与英文。
+- 语言：简体中文。
 - 浏览器：近两个大版本的 Chrome、Edge、Firefox、Safari；移动端自 360 px 宽起可用。
 - 时区：服务端存 UTC；流量周期、到期天数与卡片网络信息时间窗按北京时间（`Asia/Shanghai`）计算。
 
@@ -524,7 +525,7 @@ P5 跨批任务的原总体状态保留，本批部分按下表记录。
 | 节点配置关联 | 节点配置写死在脚本内，部分按名称匹配 | 按节点 ID 关联 | 改名不丢配置 |
 | 浏览器数据分发 | WebSocket 推送 | 可缓存文件轮询，在线人数用在线心跳统计 | 解决带宽占满 |
 | 节点卡片在线状态 | 国旗左侧的在线状态圆点 | 名称区下方的圆角长条，仅默认主题的列表卡片（ui.md §3.3） | 用户要求的样式变更 |
-| 语言 | 另有繁体中文、俄语、西班牙语、德语、泰米尔语 | 仅简体中文与英文 | 用户要求 |
+| 语言 | 另有繁体中文、俄语、西班牙语、德语、泰米尔语 | 仅简体中文 | 用户要求 |
 | 到期信息分隔 | 到期日期与剩余天数之间为间隔号“·” | 为纯装饰的竖向分割线，不参与框选与复制（ui.md §3.3） | 用户要求的样式变更 |
 | 默认延迟分界 | 香港档绿色 ≤ 50 ms；亚洲近距离档绿色 ≤ 90 ms、橙色 ≤ 130 ms；其他档绿色 ≤ 180 ms、黄色 ≤ 230 ms | 香港档绿色 ≤ 55 ms；亚洲近距离档绿色 ≤ 90 ms、橙色 ≤ 130 ms（与现网相同）；其他档绿色 ≤ 175 ms、黄色 ≤ 220 ms（出厂默认，可在默认主题设置中调整，themes.md §1） | 用户要求（香港档与其他档）；亚洲近距离档无差异 |
 | 网络数据颜色与阈值 | 档位与分界固定 | 默认主题设置中可增删档位与分级，出厂值见 themes.md §1 | 用户要求的功能 |

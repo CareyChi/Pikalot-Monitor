@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox } from '../../ui'
 import { useAdminHttp } from '../http'
 
@@ -17,7 +17,6 @@ interface VersionCheck {
   update_available: boolean
 }
 
-const { t } = useI18n()
 const http = useAdminHttp()
 const endpoint = '/api/v1/settings/update'
 const status = ref<UpdateStatus>()

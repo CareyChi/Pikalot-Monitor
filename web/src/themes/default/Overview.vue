@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useLocale, useThemeSettings, type ListFilter, type Summary } from '../../theme-sdk'
+import { useThemeSettings, type ListFilter, type Summary } from '../../theme-sdk'
 import { formatByteRate, formatBytes, formatCount } from './format'
-import { getThemeMessages } from './locales'
+import { getThemeMessages } from './copy'
 import { buildThemeVarsStyle, useSyncThemeRootVars } from './settings'
 
 defineOptions({
@@ -14,12 +14,11 @@ const props = defineProps<{
 }>()
 
 const overviewEl = ref<HTMLElement | null>(null)
-const locale = useLocale()
 const themeSettings = useThemeSettings()
 const themeVarsStyle = computed(() => buildThemeVarsStyle(themeSettings.value))
 useSyncThemeRootVars(overviewEl, themeVarsStyle)
 
-const messages = computed(() => getThemeMessages(locale.value))
+const messages = getThemeMessages()
 
 const totalText = computed(() => formatCount(props.summary.total))
 const onlineText = computed(() => formatCount(props.summary.online))
@@ -92,7 +91,7 @@ defineExpose({ toggleFilter })
 
     <div class="pk-default-overview__card pk-default-overview__card--network">
       <div class="pk-default-overview__title">{{ messages.overviewNetwork }}</div>
-      <div class="pk-default-overview__net-totals">
+      <div v-if="themeSettings.showOverviewTrafficTotals !== false" class="pk-default-overview__net-totals">
         <span class="pk-default-overview__net-up">↑{{ netUpTotalText }}</span>
         <span class="pk-default-overview__net-down">↓{{ netDownTotalText }}</span>
       </div>

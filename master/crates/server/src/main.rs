@@ -91,7 +91,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let command = args.first().ok_or("缺少子命令")?.as_str();
     if !matches!(
         command,
-        "serve" | "init" | "migrate" | "set-connection" | "panel-port"
+        "serve" | "init" | "migrate" | "set-connection" | "panel-port" | "reset-admin"
     ) {
         return Err("未知子命令".into());
     }
@@ -115,6 +115,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 | "--admin-user"
                 | "--admin-password-file",
             ) => true,
+            ("reset-admin", "--admin-user") => true,
+            ("reset-admin", "--admin-password-stdin") => false,
             ("init", "--agent-tls") | ("migrate", "--check") => false,
             _ => return Err(format!("未知参数: {option}")),
         };
@@ -225,6 +227,26 @@ fn run(args: &[String]) -> Result<(), String> {
         "serve" => service::run(config, database).map_err(|error| error.to_string()),
         "set-connection" => set_connection(&database, port, agent_address, agent_tls)
             .map_err(|error| format!("修改连接设置失败: {error}")),
+        "reset-admin" => {
+            use std::io::Read;
+            let mut password = String::new();
+            let password = if seen.contains("--admin-password-stdin") {
+                std::io::stdin()
+                    .read_to_string(&mut password)
+                    .map_err(|error| format!("读取新密码失败: {error}"))?;
+                Some(password.as_str())
+            } else {
+                None
+            };
+            pikalot_core::account::reset_admin(
+                &database,
+                values.get("--admin-user").copied(),
+                password,
+            )
+            .map_err(|error| format!("修改管理员账户失败: {error}"))?;
+            println!("管理员账户已更新，原有登录会话已注销。");
+            Ok(())
+        }
         "panel-port" => {
             print!("{}", panel_port_output(&database)?);
             Ok(())

@@ -2,7 +2,6 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, test } from 'vitest'
-import { i18n } from '../i18n'
 import { createAppRouter } from '../shared/router'
 import SettingsTabs from './components/SettingsTabs.vue'
 import {
@@ -110,7 +109,7 @@ describe('P5 导航与路由', () => {
     })
     await router.push('/admin/settings/api-tokens')
     const app = createSSRApp({ render: () => h(SettingsTabs, { active: 'api-tokens' }) })
-    app.use(i18n).use(router)
+    app.use(router)
     const html = await renderToString(app)
     expect(html).toContain('API 令牌')
     expect(html).toContain('Web 应用防火墙')

@@ -305,19 +305,9 @@ async fn failed_test_never_inserts_or_overwrites_and_error_hides_response() {
 }
 
 #[tokio::test]
-async fn successful_save_and_queued_delivery_use_current_language_and_fields() {
+async fn successful_save_and_queued_delivery_use_current_fields() {
     let app = App::new().await;
     let mut mock = Mock::start(200).await;
-    app.db
-        .write(|tx| {
-            tx.execute(
-                "UPDATE settings SET value='\"en\"' WHERE key='language'",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
     let (status, created) = app
         .send("POST", "/api/v1/notifications", None, config(&mock.url))
         .await;
@@ -328,7 +318,7 @@ async fn successful_save_and_queued_delivery_use_current_language_and_fields() {
     assert_eq!(sent.headers["x-fixture"], "fixture");
     assert_eq!(
         serde_json::from_slice::<Value>(&sent.body).unwrap(),
-        json!({"text":"[Pikalot] Test message","node":""})
+        json!({"text":"[Pikalot] 测试消息","node":""})
     );
     let id = created["data"]["id"].as_i64().unwrap();
     let (status, group) = app
@@ -341,16 +331,6 @@ async fn successful_save_and_queued_delivery_use_current_language_and_fields() {
         .await;
     assert_eq!(status, StatusCode::CREATED);
     let group_id = group["data"]["id"].as_i64().unwrap();
-    app.db
-        .write(|tx| {
-            tx.execute(
-                "UPDATE settings SET value='\"zh-CN\"' WHERE key='language'",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
     app.notifier.enqueue(
         Some(group_id),
         Message {

@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { CircleHelp, RefreshCw, X } from '@lucide/vue'
-import { locale } from '../../i18n'
 import { RegionFlagIcon } from '../../shared'
 import {
   PkButton,
@@ -30,7 +29,6 @@ const emit = defineEmits<{
   geoRefreshed: [id: number, geo: GeoRefreshResponse]
 }>()
 
-const { t } = useI18n()
 const adminHttp = useAdminHttp()
 
 const edit = useServerEdit({
@@ -56,14 +54,14 @@ watch(
 )
 
 const regionOptions = computed<SelectOption[]>(() =>
-  buildRegionSelectOptions(locale.value),
+  buildRegionSelectOptions(),
 )
 
 const detectedRegionText = computed(() => {
   if (!edit.regionDetected.value) {
     return t('servers.editDialog.regionUnknown')
   }
-  return `${getRegionDisplayName(edit.regionDetected.value, locale.value)} (${edit.regionDetected.value})`
+  return `${getRegionDisplayName(edit.regionDetected.value)} (${edit.regionDetected.value})`
 })
 
 function clearRegionManual() {

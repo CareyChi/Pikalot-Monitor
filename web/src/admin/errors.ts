@@ -1,5 +1,5 @@
 import { isApiError } from '../shared'
-import { i18n } from '../i18n'
+import { text, hasText } from '../copy'
 
 export interface FormattedApiError {
   message: string
@@ -8,8 +8,8 @@ export interface FormattedApiError {
 
 function translateErrorCode(code: string, fallback: string): string {
   const key = `errors.${code}`
-  if (i18n.global.te(key)) {
-    return i18n.global.t(key)
+  if (hasText(key)) {
+    return text(key)
   }
   return fallback || code
 }

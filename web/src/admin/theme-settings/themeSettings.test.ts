@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import defaultThemeManifest from '../../themes/default/theme.json'
-import { i18n } from '../../i18n'
+import { text as getText } from '../../copy'
 import {
   ThemeSettingsForm,
   addLatencyBound,
@@ -89,12 +89,11 @@ async function renderForm(props: {
       return h(ThemeSettingsForm, props)
     },
   })
-  app.use(i18n)
+
   return renderToString(app)
 }
 
 afterEach(() => {
-  i18n.global.locale.value = 'zh-CN'
 })
 
 describe('validateStructure', () => {
@@ -518,17 +517,6 @@ describe('ThemeSettingsForm 渲染与 serverErrors 定位', () => {
     expect(zhHtml).toContain('服务端丢包末级颜色错误')
     expect(zhHtml).toContain('服务端孤立分级错误')
 
-    // 切换为英文界面，内置档位名称与区块标题随之切换
-    i18n.global.locale.value = 'en'
-    const enHtml = await renderForm({
-      schema: defaultSchema,
-      modelValue: settings,
-      isBuiltinDefault: true,
-    })
-    expect(enHtml).toContain('Hong Kong')
-    expect(enHtml).toContain('Asia Nearby')
-    expect(enHtml).toContain('Other')
-    expect(enHtml).not.toContain('Remove tier Other')
   })
 
   it('issuesToErrorMap 将校验问题转换为当前语言文案映射', () => {
@@ -537,7 +525,7 @@ describe('ThemeSettingsForm 渲染与 serverErrors 定位', () => {
         { path: 'cardRadius', code: 'cardRadiusRange' },
         { path: 'latencyBounds.1.value', code: 'boundNotStrictlyIncreasing' },
       ],
-      (key) => i18n.global.t(key),
+      (key) => getText(key),
     )
     expect(map).toEqual({
       cardRadius: '卡片圆角必须在 0–32 之间',

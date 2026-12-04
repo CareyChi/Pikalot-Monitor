@@ -1,4 +1,3 @@
-import type { Locale } from '../../i18n'
 import type { NodeView } from '../../theme-sdk'
 
 export const MISSING_VALUE = '—'
@@ -118,7 +117,7 @@ export function formatUsagePair(
 }
 
 /** 格式化运行时间：不足 1 天显示小时与分钟，否则显示天与小时（docs/dev-web.md §6） */
-export function formatUptime(uptimeSecs: number | null | undefined, locale: Locale): string {
+export function formatUptime(uptimeSecs: number | null | undefined): string {
   if (uptimeSecs === null || uptimeSecs === undefined || !Number.isFinite(uptimeSecs) || uptimeSecs < 0) {
     return MISSING_VALUE
   }
@@ -129,11 +128,11 @@ export function formatUptime(uptimeSecs: number | null | undefined, locale: Loca
   if (days < 1) {
     const hours = totalHours
     const minutes = totalMinutes % 60
-    return locale === 'zh-CN' ? `${hours} 小时 ${minutes} 分钟` : `${hours}h ${minutes}m`
+    return `${hours} 小时 ${minutes} 分钟`
   }
 
   const hours = totalHours % 24
-  return locale === 'zh-CN' ? `${days} 天 ${hours} 小时` : `${days}d ${hours}h`
+  return `${days} 天 ${hours} 小时`
 }
 
 /** 格式化文本字段，空串或 null 返回“—” */
@@ -161,7 +160,6 @@ export function formatSystem(
 export function formatCpuInfo(
   cpuModel: string | null | undefined,
   cpuCores: number | null | undefined,
-  locale: Locale,
 ): string {
   const model = cpuModel?.trim() ?? ''
   const validCores =
@@ -172,9 +170,7 @@ export function formatCpuInfo(
   const coresText =
     validCores === null
       ? ''
-      : locale === 'zh-CN'
-        ? `${validCores} 核`
-        : `${validCores} ${validCores === 1 ? 'Core' : 'Cores'}`
+      : `${validCores} 核`
 
   if (model && coresText) {
     return `${model} (${coresText})`

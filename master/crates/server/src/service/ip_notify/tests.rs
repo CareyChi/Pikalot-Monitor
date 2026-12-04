@@ -173,8 +173,7 @@ impl Fixture {
         });
         db.write(move |tx| {
             tx.execute_batch(
-                "UPDATE settings SET value='\"en\"' WHERE key='language';
-                 INSERT INTO nodes(id,uuid,owner_id,name,ipv4,ipv6)
+                "INSERT INTO nodes(id,uuid,owner_id,name,ipv4,ipv6)
                  VALUES(1,'node-1',1,'one','203.0.113.99','2001:db8:ffff::1');
                  INSERT INTO notification_groups(id,owner_id,name,created_at,updated_at)
                  VALUES(1,1,'group',0,0);"

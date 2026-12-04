@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRouter } from 'vue-router'
 import { FileText, Pencil, Plus, Trash2 } from '@lucide/vue'
 import { PkButton, PkCheckbox, PkDialog, PkTable, PkTabs, PkTextarea, PkToast } from '../../ui'
@@ -11,7 +11,6 @@ import { createAlertRulesController, type AdminAlertRule } from '../alertRules'
 import { useToast } from '../useToast'
 import '../resourceForms.css'
 
-const { t } = useI18n()
 const router = useRouter()
 const controller = createAlertRulesController(useAdminHttp())
 const toast = useToast()

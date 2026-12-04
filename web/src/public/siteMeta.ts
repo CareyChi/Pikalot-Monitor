@@ -1,4 +1,3 @@
-import { setSiteLocale, type Locale } from '../i18n'
 import type { HostSiteMeta } from '../theme-sdk/context'
 
 /** API02 / API20 中的站点元数据 */
@@ -50,13 +49,6 @@ export function applyDocumentTitle(
     return
   }
   doc.title = DEFAULT_DOCUMENT_TITLE
-}
-
-/** 按 dev-web.md §6 应用站点语言（浏览器保存的选择优先） */
-export function applySiteLanguage(language: string | null | undefined): void {
-  if (language === 'zh-CN' || language === 'en') {
-    setSiteLocale(language as Locale)
-  }
 }
 
 const HEAD_TAG_NAMES = new Set(['STYLE', 'LINK', 'META'])

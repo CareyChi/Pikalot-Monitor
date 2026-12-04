@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useLocale, useThemeSettings, type NodeView } from '../../theme-sdk'
+import { useThemeSettings, type NodeView } from '../../theme-sdk'
 
 defineOptions({
   name: 'BasicDetailExtra',
@@ -9,11 +9,9 @@ defineProps<{
   node: NodeView
 }>()
 
-const locale = useLocale()
 const settings = useThemeSettings()
 
 defineExpose({
-  locale,
   settings,
 })
 </script>

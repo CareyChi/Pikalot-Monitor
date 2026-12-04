@@ -185,7 +185,6 @@ impl Fixture {
         db.write(move |tx| {
             tx.execute_batch(
                 "INSERT INTO users(id,username,password_hash,role,agent_secret) VALUES(1,'admin','fake','admin','fake');
-                 INSERT INTO settings(key,value) VALUES('language','\"en\"');
                  INSERT INTO nodes(id,uuid,owner_id,name) VALUES(1,'one',1,'one'),(2,'two',1,'two');
                  INSERT INTO tasks(id,owner_id,name,type,command,cover,created_at,updated_at)
                  VALUES(1,1,'failure','trigger','fake','alert_node',0,0),(2,1,'recover','trigger','fake','alert_node',0,0);"

@@ -42,6 +42,7 @@
 
 | 键 | 类型 | 子字段与取值 |
 | --- | --- | --- |
+| `showOverviewTrafficTotals` | `boolean` | 显示顶部网络累计流量，默认 `true`；关闭时保留实时速率 |
 | `cardBlocks` | `list` | `block`（`enum`：`metrics`、`network`、`traffic`）、`visible`（`boolean`）。列表顺序即显示顺序；默认依次为指标、网络信息、流量与到期，全部显示 |
 | `lightBackground`、`lightForeground`、`lightCard`、`lightMuted`、`lightMutedForeground`、`lightBorder`、`lightPrimary` | `color` | 亮色设计变量，对应 [ui.md](ui.md) §2.1 的同名变量，默认值为其十六进制换算 |
 | `darkBackground`、`darkForeground`、`darkCard`、`darkMuted`、`darkMutedForeground`、`darkBorder`、`darkPrimary` | `color` | 暗色设计变量，同上 |
@@ -71,7 +72,7 @@
 
 | 项目 | 规则 |
 | --- | --- |
-| 延迟档位 | 有序列表，可增删、可调整顺序。每个档位包含：名称（内置档位随界面语言显示，自建档位为单一自定义文本）；匹配条件；分级。非兜底档位至少填写一项匹配条件 |
+| 延迟档位 | 有序列表，可增删、可调整顺序。每个档位包含：名称（内置档位使用简体中文，自建档位为单一自定义文本）；匹配条件；分级。非兜底档位至少填写一项匹配条件 |
 | 匹配条件 | 名称关键词列表：节点名称包含任一关键词即命中，英文不区分大小写。地区代码列表：节点生效地区属于其中之一即命中（生效地区见 [architecture.md](architecture.md) §4）。两类满足其一即命中 |
 | 兜底档位 | “其他”固定在最后，没有匹配条件，不能删除或移动 |
 | 档位匹配 | 按顺序匹配，第一个命中的档位生效 |
@@ -223,7 +224,7 @@ my-theme/
 
 - 主题经 `theme-sdk` 的 `defineTheme` 注册组件。可替换槽位：节点卡片（`NodeCard`）、概览区（`Overview`）、详情页附加区（`DetailExtra`）、页脚（`Footer`），SDK 名见 [dev-web.md](dev-web.md) §7；概览区的默认实现为 F02。未提供的槽位使用基础实现。页脚的默认实现由宿主提供（含登录后的面板版本与版权，ui.md §3.5）；主题替换 `Footer` 后拿不到 `panel_version`。节点详情页主体（信息项、资源图、网络页、范围开关与会话态）由宿主实现，`DetailExtra` 渲染在其后的附加区（ui.md §3.4）。
 - Vue 与主题 SDK 由宿主提供，主题包不自带。
-- 主题只能从 SDK 取得数据（节点、实时指标、历史、扩展数据、设置、语言；节点的地区为生效地区，见 [architecture.md](architecture.md) §4），不直接发请求，不操作宿主页面的 DOM。
+- 主题只能从 SDK 取得数据（节点、实时指标、历史、扩展数据、设置；节点的地区为生效地区，见 [architecture.md](architecture.md) §4），不直接发请求，不操作宿主页面的 DOM。
 - 样式限定在主题根节点内。
 - `requires` 中的扩展未启用时，后台提示且不允许启用该主题。`optional` 缺失时对应区块不渲染。
 - `sdkVersion` 主版本不匹配时拒绝启用。
@@ -279,7 +280,7 @@ my-theme/
 | 编号 | 任务名 | 具体实现方式与验收 | 完成状态 |
 | --- | --- | --- | --- |
 | H01 | 主题 SDK 与数据契约 | P1 先定接口，前台首页即按槽位实现；游客与登录的数据源差异由宿主处理（§3），对主题不可见；地区标签行与搜索框的样式类名与设计变量随 SDK 公开（[dev-web.md](dev-web.md) §7）；逐项验收见下方“H01 验收条目” | 进行中 |
-| H02 | 基础主题 | 内置、无扩展依赖，用于验证解耦（extensions.md §1 验收）；地区标签与节点搜索在基础主题下可用（依赖 F07、F08，P2 起）。验收：NodeCard、Footer 在首页渲染，DetailExtra 在详情页渲染；`useThemeSettings()` 返回值与 `theme.settings` 相等；切换界面语言后 `useLocale()` 返回新值（依赖 F11）；首页根节点带类名 `pk-theme`；源码只从 `theme-sdk` 导入（`pnpm -C web lint` 中 ESLint 的 `no-restricted-imports` 禁止从前台数据层、`src/admin` 与 store 导入） | 进行中 |
+| H02 | 基础主题 | 内置、无扩展依赖，用于验证解耦（extensions.md §1 验收）；地区标签与节点搜索在基础主题下可用（依赖 F07、F08，P2 起）。验收：NodeCard、Footer 在首页渲染，DetailExtra 在详情页渲染；`useThemeSettings()` 返回值与 `theme.settings` 相等；首页根节点带类名 `pk-theme`；源码只从 `theme-sdk` 导入（`pnpm -C web lint` 中 ESLint 的 `no-restricted-imports` 禁止从前台数据层、`src/admin` 与 store 导入） | 进行中 |
 | H03 | 默认主题 | 里程碑：P1 子集与 P3 完整范围。P1 子集：首页布局框架（不含概览内容，概览由 F02 验收）、节点卡片基础区（名称区与在线长条、指标区、离线显示）、`DetailExtra` 挂载位，数据经 SDK 取得。P3 完整范围：按 ui.md §3.3 还原全部卡片区块（网络区、流量区、计费与套餐）与 §3.5 页脚；登录后对游客隐藏节点的卡片网络信息与流量区有数据，退出后该节点及其数据不再出现；§1 颜色覆盖对照表每行的颜色在默认主题样例中可见；网络数据颜色与阈值的出厂值、校验与分级判定按 §1 实现；边界按 §1 边界示例验收（香港档 55 ms 为绿、超过 55 为橙；其他档 175 ms 为绿、超过 175 为黄、220 ms 仍为黄、超过 220 为红）；NodeCard、DetailExtra 渲染，Footer 为宿主默认页脚；源码只从 `theme-sdk` 导入（`pnpm -C web lint`）；`theme.json` 的 `sdkVersion` 为 `"1.0"`，`requires` 为空数组，`optional` 为 `["traffic","netcard"]`（§3）；`pnpm -C web build` 生成内置默认主题导出包（自本任务起执行，dev-web.md §8） | 进行中 |
 | H04 | 主题设置 | 结构生成表单、保存、预览；预览与主题切换样例为同一套（§1）。验收：启用前与设置预览显示所选主题的列表卡片样例；§1 颜色覆盖对照表每行的颜色在样例中可见（明暗各看一次）；查看样例不改变启用主题；样例渲染失败显示错误；设置结构支持文本、数字、布尔、枚举、颜色与可增删排序的列表；网络颜色设置可增删档位与分级，保存时按 §1 校验并指出错误项；还原为默认设置需二次确认；预览随表单当前值变化；自定义设置后样例覆盖延迟每档每级与丢包每级（§1 生成规则） | 未开始 |
 | H05 | 主题包安装与加载 | §2（含导入与导出）、§4，含失败处理；第三方主题的样例与默认主题按同一方式渲染（§1），无节点卡片槽位时使用基础实现。验收：回退开关默认关闭；开启时加载失败回退到默认主题且后台显示错误；关闭时前台显示错误页，游客不可见错误详情，已登录管理员可见；错误页不依赖主题；样例渲染失败时仍可启用并显示错误；导入：zip、tar.gz 两种格式，超过 20 MB 或解压后超过 50 MB 拒绝，加密、符号链接、硬链接及其他非普通文件拒绝，与扩展名不符拒绝，解压超限中止；同 ID 覆盖显示新旧版本号并确认；包内设置经询问导入，设置校验失败时不导入设置但主题照常安装；内置默认主题的包只导入设置；导出为 zip，可选包含设置，导出包可再导入 | 未开始 |
@@ -288,7 +289,7 @@ my-theme/
 
 H01 为共享层，条目 1–5 通过后即标记完成，并派发 H02、H03 与依赖 SDK 的 F02、F03、F09（[dev-web.md](dev-web.md) §3）。命令只用 [dev-web.md](dev-web.md) §8 规定的脚本。
 
-1. `pnpm -C web typecheck` 通过，typecheck 覆盖测试文件（类型测试位于其中）。`pnpm -C web test` 中的类型测试（`expectTypeOf`）断言 dev-web.md §7 的五个组合式函数（`useThemeSettings`、`useLocale`、`useNodes`、`useExtension`、`useNodeHistory`）与 `defineTheme` 的签名，以及 §7 中各类型的字段名、类型与 `null` 可空性。
+1. `pnpm -C web typecheck` 通过，typecheck 覆盖测试文件（类型测试位于其中）。`pnpm -C web test` 中的类型测试（`expectTypeOf`）断言 dev-web.md §7 的四个组合式函数（`useThemeSettings`、`useNodes`、`useExtension`、`useNodeHistory`）与 `defineTheme` 的签名，以及 §7 中各类型的字段名、类型与 `null` 可空性。
 2. 同一测试断言：`NodeLive` 的键集合恰为 API01 的 16 个动态列（`cpu`、`memUsed`、`swapUsed`、`diskUsed`、`netUpSpeed`、`netDownSpeed`、`netUpTotal`、`netDownTotal`、`uptime`、`load1`、`load5`、`load15`、`tcpCount`、`udpCount`、`processCount`、`temperature`）；`NodeView` 的键集合恰为 §7 所列 12 项（含 `billing`、`plan`），不含 `weight`、`ip`、`uuid`、`privateNote`。
 3. 组件测试（`fetch` 返回虚构数据）：游客会话下 `useNodes()` 只请求 `/data/v1/live.json` 与 `/data/v1/meta/<hash>.json`，登录会话下只请求 `/api/v1/live` 与 `/api/v1/meta`；两种会话下 `NodeCard` 收到的 `node` 键集合相同；游客的 `agentVersion`、`platformVersion` 为 `null`。
 4. 扩展状态（mock）：主题未声明的模块，`useExtension` 返回 `absent` 且不发出请求；接口返回 404 时为 `absent`；网络错误时为 `error`，`data` 为 `null`；结果中无该节点时为 `ready`，`data` 为 `null`；`netcard` 的 `windowStart` 等于 API05 的 `window_start`，`windowStartTime` 等于 API05 的 `window_start_time`，`groups` 与 API05 顶层 `groups` 同序并补齐缺失分组。

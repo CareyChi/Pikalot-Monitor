@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { Pencil, Plus, Trash2 } from '@lucide/vue'
 import {
   PkButton,
@@ -20,7 +20,6 @@ import {
 } from '../services'
 import { useToast } from '../useToast'
 
-const { t } = useI18n()
 const adminHttp = useAdminHttp()
 const toast = useToast()
 

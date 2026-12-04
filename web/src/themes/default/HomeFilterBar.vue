@@ -2,8 +2,7 @@
 import { Search, X } from '@lucide/vue'
 import { TabsList, TabsRoot, TabsTrigger } from '../../theme-sdk'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance, type CSSProperties } from 'vue'
-import { useI18n } from '../../theme-sdk'
-import type { Locale } from '../../theme-sdk'
+import { text as t } from '../../theme-sdk'
 import { RegionFlag } from '../../theme-sdk'
 import { usePublicPage } from '../../theme-sdk'
 import { extractRegionTabs } from '../../theme-sdk'
@@ -14,7 +13,6 @@ defineOptions({
 
 const ALL_REGION_VALUE = '__all__'
 
-const { t, locale } = useI18n()
 const host = usePublicPage()
 
 const inputText = ref(host.searchQuery.value)
@@ -37,9 +35,7 @@ watch(
   { flush: 'sync' },
 )
 
-const currentLocale = computed<Locale>(() => (locale.value === 'en' ? 'en' : 'zh-CN'))
-
-const regionTabs = computed(() => extractRegionTabs(host.nodes.value, currentLocale.value))
+const regionTabs = computed(() => extractRegionTabs(host.nodes.value))
 
 const activeTabValue = computed(() => host.selectedRegion.value || ALL_REGION_VALUE)
 
@@ -115,7 +111,7 @@ watch(activeTabValue, () => {
   void nextTick(() => updateIndicator(true))
 })
 
-watch([regionTabs, currentLocale], () => {
+watch(regionTabs, () => {
   void nextTick(() => updateIndicator(false))
 })
 
@@ -294,11 +290,6 @@ defineExpose({
   background-color: var(--pk-card);
   color: var(--pk-foreground);
   transition: border-color var(--pk-transition-fast) ease, box-shadow var(--pk-transition-fast) ease;
-}
-
-.pk-search:focus-within {
-  border-color: var(--pk-primary);
-  box-shadow: var(--pk-focus-ring);
 }
 
 .pk-search-input {

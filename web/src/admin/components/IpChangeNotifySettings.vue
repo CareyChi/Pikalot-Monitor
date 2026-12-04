@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkInput, PkSelect } from '../../ui'
 import { formatApiError } from '../errors'
 import { useAdminHttp } from '../http'
@@ -14,7 +14,6 @@ const props = defineProps<{
   errors: Record<string, string>
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: IpChangeNotifyForm] }>()
-const { t } = useI18n()
 const http = useAdminHttp()
 const groups = ref<AdminNotificationGroup[]>([])
 const loading = ref(true)

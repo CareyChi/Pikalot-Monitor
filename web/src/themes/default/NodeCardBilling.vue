@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BillingView } from './billing'
-import type { DefaultThemeMessages } from './locales'
+import type { DefaultThemeMessages } from './copy'
 
 defineProps<{
   billing: BillingView

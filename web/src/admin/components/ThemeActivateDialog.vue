@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkBadge, PkButton, PkDialog, PkSpinner } from '../../ui'
 import { formatApiError } from '../errors'
 import { useAdminHttp } from '../http'
@@ -26,7 +26,6 @@ const emit = defineEmits<{
   activated: [themeId: string]
 }>()
 
-const { t } = useI18n()
 const http = useAdminHttp()
 const submitting = ref(false)
 const errorMessage = ref('')

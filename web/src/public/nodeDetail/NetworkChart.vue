@@ -2,7 +2,6 @@
 import 'uplot/dist/uPlot.min.css'
 import type uPlot from 'uplot'
 import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
-import { useI18n } from 'vue-i18n'
 import type { HistoryRange } from '../../theme-sdk/parse'
 import {
   createNetworkChartController,
@@ -31,16 +30,11 @@ const props = withDefaults(
   },
 )
 
-const { locale } = useI18n()
 const containerRef = ref<HTMLElement | null>(null)
 const hoverState = ref<NetworkChartHoverState | null>(null)
 let controller: NetworkChartController | null = null
 
-const tooltipLabels = computed(() =>
-  locale.value === 'en'
-    ? { avgDelay: 'Avg Delay', packetLoss: 'Packet Loss' }
-    : { avgDelay: '平均延迟', packetLoss: '丢包率' },
-)
+const tooltipLabels = { avgDelay: '平均延迟', packetLoss: '丢包率' }
 
 const tooltipData = computed<NetworkTooltipData | null>(() => {
   const hover = hoverState.value
@@ -53,7 +47,7 @@ const tooltipData = computed<NetworkTooltipData | null>(() => {
     },
     props.seriesColors,
     hover.idx,
-    tooltipLabels.value,
+    tooltipLabels,
   )
 })
 

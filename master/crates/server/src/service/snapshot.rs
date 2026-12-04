@@ -382,7 +382,7 @@ struct PublicLivePayload {
 #[derive(Serialize)]
 struct PublicSiteMeta {
     name: String,
-    language: String,
+
     custom_code: String,
     hide_footer: bool,
     resource_history: bool,
@@ -466,7 +466,7 @@ pub(super) struct AuthLivePayload {
 #[derive(Serialize)]
 struct AuthSiteMeta {
     name: String,
-    language: String,
+
     custom_code: String,
     hide_footer: bool,
     resource_history: bool,
@@ -1087,7 +1087,7 @@ fn build_empty_public_snapshot(poll_interval_secs: u64, now_ms: i64) -> PublicSn
     let source = PublicSnapshotSource {
         site: PublicSiteSettings {
             site_name: String::new(),
-            language: "zh-CN".into(),
+
             custom_code: String::new(),
             hide_footer: false,
             theme_fallback_enabled: false,
@@ -1128,7 +1128,7 @@ fn build_public_meta(
         v: 1,
         site: PublicSiteMeta {
             name: source.site.site_name.clone(),
-            language: source.site.language.clone(),
+
             custom_code: source.site.custom_code.clone(),
             hide_footer: source.site.hide_footer,
             resource_history,
@@ -1189,7 +1189,7 @@ fn build_auth_meta_payload(
         panel_version: crate::PANEL_VERSION,
         site: AuthSiteMeta {
             name: source.site.site_name.clone(),
-            language: source.site.language.clone(),
+
             custom_code: source.site.custom_code.clone(),
             hide_footer: source.site.hide_footer,
             resource_history,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t, hasText as te } from '../../copy'
 import { PkButton, PkDialog } from '../../ui'
 import { useAdminHttp } from '../http'
 import type { AdminServer } from '../servers'
@@ -17,7 +17,6 @@ const emit = defineEmits<{
   completed: [summary: BatchOperationSummary]
 }>()
 
-const { t, te } = useI18n()
 const adminHttp = useAdminHttp()
 
 const forceUpdate = useServerForceUpdate({

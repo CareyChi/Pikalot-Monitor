@@ -10,7 +10,6 @@ import {
 } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { i18n } from '../../i18n'
 import BaseNodeCard from '../../public/slots/BaseNodeCard.vue'
 import { ThemeLoadError, type LoadedInstalledTheme } from '../../public/themeLoader'
 import {
@@ -142,7 +141,7 @@ async function renderPreviewHtml(
   const app = createSSRApp({
     render: () => h(ThemeCardPreview, { theme, settings }),
   })
-  app.use(i18n)
+
   return renderToString(app)
 }
 
@@ -200,7 +199,7 @@ function mountReactivePreview(
   })
 
   const app = fakeRenderer.createApp(Host)
-  app.use(i18n)
+
   app.provide(ssrContextKey, { modules: new Set<string>() })
   app.mount(root)
 

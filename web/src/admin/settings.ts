@@ -1,5 +1,4 @@
 import { computed, reactive, ref } from 'vue'
-import type { Locale } from '../i18n'
 import { isApiError, type HttpClient } from '../shared'
 import type { ToastVariant } from '../ui'
 import { parseResourceIds } from './alertRules'
@@ -36,7 +35,6 @@ export interface IpChangeNotifyForm extends Omit<IpChangeNotifyConfig, 'server_i
 /** API61 读取系统设置（本批涉及字段） */
 export interface SystemSettingsResponse {
   site_name: string
-  language: Locale
   custom_code: string
   hide_footer: boolean
   dashboard_custom_code: string
@@ -106,7 +104,6 @@ export interface SaveConnectionPayload {
 
 export interface SettingsFormState {
   site_name: string
-  language: Locale
   theme_id: string
   custom_code: string
   hide_footer: boolean
@@ -240,10 +237,6 @@ export function hasActiveMigration(migration: ConnectionMigration | null): boole
   return migration !== null
 }
 
-function normalizeLanguage(value: string): Locale {
-  return value === 'en' ? 'en' : 'zh-CN'
-}
-
 function normalizeProbeMode(value: string): ProbeMode {
   return value === 'small' ? 'small' : 'large'
 }
@@ -308,7 +301,6 @@ function buildSystemSettingsPayload(
 ): UpdateSystemSettingsPayload {
   return {
     site_name: form.site_name,
-    language: normalizeLanguage(form.language),
     custom_code: form.custom_code,
     hide_footer: form.hide_footer,
     dashboard_custom_code: form.dashboard_custom_code,
@@ -333,7 +325,6 @@ function isSystemSettingsChanged(
 ): boolean {
   return (
     saved.site_name !== next.site_name ||
-    saved.language !== next.language ||
     saved.custom_code !== next.custom_code ||
     saved.hide_footer !== next.hide_footer ||
     saved.dashboard_custom_code !== next.dashboard_custom_code ||
@@ -380,7 +371,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
 
   const form = reactive<SettingsFormState>({
     site_name: '',
-    language: 'zh-CN',
     theme_id: '',
     custom_code: '',
     hide_footer: false,
@@ -462,7 +452,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
   ): void {
     savedSettings.value = {
       site_name: settings.site_name,
-      language: normalizeLanguage(settings.language),
       custom_code: settings.custom_code,
       hide_footer: settings.hide_footer,
       dashboard_custom_code: settings.dashboard_custom_code,
@@ -485,7 +474,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
     savedThemeId.value = activeThemeId
 
     form.site_name = savedSettings.value.site_name
-    form.language = savedSettings.value.language
     form.theme_id = activeThemeId
     form.custom_code = savedSettings.value.custom_code
     form.hide_footer = savedSettings.value.hide_footer
@@ -641,7 +629,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
     const updated = await options.http.patch<SystemSettingsResponse>('/api/v1/settings', payload)
     savedSettings.value = {
       site_name: updated.site_name,
-      language: normalizeLanguage(updated.language),
       custom_code: updated.custom_code,
       hide_footer: updated.hide_footer,
       dashboard_custom_code: updated.dashboard_custom_code,

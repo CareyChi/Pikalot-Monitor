@@ -104,7 +104,6 @@ pub fn initialize(
 
     let settings = [
         ("site_name", json!(options.site_name)),
-        ("language", json!("zh-CN")),
         ("hide_footer", json!(false)),
         ("custom_code", json!("")),
         ("dashboard_custom_code", json!("")),
@@ -234,7 +233,7 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&settings).unwrap(),
             json!({
-                "site_name": "示例站点", "language": "zh-CN", "custom_code": "", "dashboard_custom_code": "",
+                "site_name": "示例站点", "custom_code": "", "dashboard_custom_code": "",
                 "oauth2_callback_host": "", "reserved_hosts": [], "default_packet_size": 1200,
                 "default_probe_mode": "large", "dispatch_timeout_secs": 60, "ddns_dns_servers": [],
                 "web_real_ip_header": "", "web_use_direct_ip": true,

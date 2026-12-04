@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useLocale, useThemeSettings } from '../../theme-sdk'
+import { useThemeSettings } from '../../theme-sdk'
 
 defineOptions({
   name: 'BasicFooter',
 })
 
-const locale = useLocale()
 const settings = useThemeSettings()
 
-const themeLabel = computed(() => (locale.value === 'en' ? 'Basic Theme' : '基础主题'))
+const themeLabel = '基础主题'
 
 defineExpose({
-  locale,
   settings,
 })
 </script>

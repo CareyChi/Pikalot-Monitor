@@ -3,7 +3,6 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { i18n, locale, setLocale } from '../i18n'
 import { useSessionStore } from '../shared'
 import { provideThemeContext } from '../theme-sdk/context'
 import { THEME_MODE_STORAGE_KEY } from '../ui'
@@ -80,7 +79,6 @@ interface MetaNodeFixture {
 
 function makePublicMeta(options: {
   siteName?: string
-  language?: string
   hideFooter?: boolean
   nodes?: MetaNodeFixture[]
 } = {}) {
@@ -93,7 +91,6 @@ function makePublicMeta(options: {
     v: 1,
     site: {
       name: options.siteName ?? 'Example Monitor',
-      language: options.language ?? 'zh-CN',
       custom_code: '',
       resource_history: false,
       hide_footer: options.hideFooter ?? false,
@@ -179,12 +176,11 @@ async function renderWithHost(host: PublicThemeHost, component: object): Promise
     },
   })
   app.use(router)
-  app.use(i18n)
+
   return renderToString(app)
 }
 
 interface PublicHeaderHandle {
-  onSelectLocale: (key: string) => void
   toggleTheme: () => void
 }
 
@@ -199,7 +195,7 @@ async function mountHeaderHandle(host: PublicThemeHost): Promise<PublicHeaderHan
     },
   })
   app.use(router)
-  app.use(i18n)
+
   app.mixin({
     beforeCreate() {
       if (this.$options.name === 'PublicHeader') {
@@ -251,7 +247,6 @@ beforeEach(() => {
   storage = createMemoryStorage()
   vi.stubGlobal('localStorage', storage)
   resetPublicThemeForTest()
-  setLocale('zh-CN')
 })
 
 afterEach(() => {
@@ -368,7 +363,7 @@ describe('前台顶栏：登录入口、语言切换与明暗主题切换', () =
     host.dispose()
   })
 
-  test('语言切换与明暗主题切换更新存储、文档属性与界面文案', async () => {
+  test('明暗主题切换更新存储与文档属性，导航无语言切换', async () => {
     const fakeDoc = createFakeDocumentRoot()
     vi.stubGlobal('document', fakeDoc.doc)
 
@@ -381,20 +376,9 @@ describe('前台顶栏：登录入口、语言切换与明暗主题切换', () =
 
     const header = await mountHeaderHandle(host)
 
-    // 切换到英文
-    header.onSelectLocale('en')
-    expect(locale.value).toBe('en')
-    expect(storage.getItem('language')).toBe('en')
-    expect(fakeDoc.doc.documentElement.lang).toBe('en')
-    const htmlEn = await renderWithHost(host, PublicHeader)
-    expect(htmlEn).toContain('Sign in')
-    expect(htmlEn).toContain('aria-label="Switch language"')
-    expect(htmlEn).toContain('aria-label="Toggle theme"')
-
-    // 切回简体中文
-    header.onSelectLocale('zh-CN')
-    expect(locale.value).toBe('zh-CN')
-    expect(storage.getItem('language')).toBe('zh-CN')
+    const html = await renderWithHost(host, PublicHeader)
+    expect(html).toContain('登录')
+    expect(html).not.toContain('切换语言')
 
     // 单击切换暗色和亮色，保存 Cookie
     header.toggleTheme()
@@ -624,11 +608,6 @@ describe('前台首页：加载/错误/空状态、默认主题 Overview 与 Nod
     const htmlEmptyOffline = await renderWithHost(host, HomePage)
     expect(htmlEmptyOffline).toContain('暂无离线节点')
 
-    // 英文空状态
-    setLocale('en')
-    host.summary.value.setFilter('all')
-    const htmlEmptyEn = await renderWithHost(host, HomePage)
-    expect(htmlEmptyEn).toContain('No nodes')
 
     host.dispose()
   })

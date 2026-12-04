@@ -1,5 +1,4 @@
 import { computed, provide, readonly, ref, type InjectionKey, type Ref } from 'vue'
-import { locale as i18nLocale, type Locale } from '../i18n'
 import { DEFAULT_TIMEOUT_MS } from '../shared/http'
 import {
   mapHistoryData,
@@ -41,7 +40,6 @@ export type LoadNodesResult = 'ok' | 'stale' | 'error' | 'aborted'
 /** 主题 SDK 宿主上下文契约 */
 export interface ThemeHostContext {
   readonly settings: Readonly<Ref<ThemeSettings>>
-  readonly locale: Readonly<Ref<Locale>>
   readonly nodes: Readonly<Ref<NodeView[]>>
   readonly hostMeta: Readonly<Ref<ThemeHostMeta>>
   readonly hostTheme: Readonly<Ref<HostThemeMeta | null>>
@@ -72,7 +70,6 @@ export interface ThemeHostOptions {
   mode: SessionMode
   declaredExtensions?: ReadonlyArray<ExtensionModule>
   settings?: ThemeSettings
-  locale?: Readonly<Ref<Locale>>
   fetcher?: typeof fetch
   autoFetch?: boolean
   onUnauthorized?: () => void
@@ -179,7 +176,6 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
   const autoFetch = options.autoFetch ?? true
 
   const settingsRef = ref<ThemeSettings>(options.settings ?? {})
-  const localeRef = options.locale ?? i18nLocale
   const nodesRef = ref<NodeView[]>([])
   const hostMetaRef = ref<ThemeHostMeta>(createEmptyHostMeta())
   const hostThemeRef = ref<HostThemeMeta | null>(null)
@@ -632,7 +628,6 @@ export function createThemeHostContext(options: ThemeHostOptions): ThemeHostCont
 
   return {
     settings: readonly(settingsRef) as Readonly<Ref<ThemeSettings>>,
-    locale: localeRef,
     nodes: readonly(nodesRef) as Readonly<Ref<NodeView[]>>,
     hostMeta: readonly(hostMetaRef) as Readonly<Ref<ThemeHostMeta>>,
     hostTheme: readonly(hostThemeRef) as Readonly<Ref<HostThemeMeta | null>>,
@@ -658,12 +653,10 @@ export interface StaticThemeHostOptions {
   readonly declaredExtensions: Readonly<Ref<ReadonlyArray<ExtensionModule>>>
   readonly trafficByNode: Readonly<Ref<ReadonlyMap<number, ExtensionState<'traffic'>>>>
   readonly netcardByNode: Readonly<Ref<ReadonlyMap<number, ExtensionState<'netcard'>>>>
-  readonly locale?: Readonly<Ref<Locale>>
 }
 
 /** 创建不发出任何网络请求的静态主题宿主上下文，主题经同一套 SDK 接口读取虚构数据 */
 export function createStaticThemeHostContext(options: StaticThemeHostOptions): ThemeHostContext {
-  const localeRef = options.locale ?? i18nLocale
   const hostMetaRef = readonly(ref<ThemeHostMeta>(createEmptyHostMeta())) as Readonly<Ref<ThemeHostMeta>>
   const hostThemeRef = readonly(ref<HostThemeMeta | null>(null)) as Readonly<Ref<HostThemeMeta | null>>
   const historyErrorState = readonly(
@@ -693,7 +686,6 @@ export function createStaticThemeHostContext(options: StaticThemeHostOptions): T
 
   return {
     settings: options.settings,
-    locale: localeRef,
     nodes: options.nodes,
     hostMeta: hostMetaRef,
     hostTheme: hostThemeRef,

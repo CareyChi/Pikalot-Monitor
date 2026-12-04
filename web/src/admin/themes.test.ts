@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h, proxyRefs } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { i18n } from '../i18n'
 import { ApiError, createHttpClient } from '../shared'
 import ThemeActivateDialog from './components/ThemeActivateDialog.vue'
 import ThemeDeleteDialog from './components/ThemeDeleteDialog.vue'
@@ -109,7 +108,7 @@ async function renderComponent<T = Record<string, unknown>>(
     render: () => h(component, props),
   })
   app.use(pinia)
-  app.use(i18n)
+
   app.mixin({
     async serverPrefetch() {
       const internal = (this as unknown as { $?: { type?: unknown; exposed?: unknown; setupState?: unknown } }).$
@@ -132,7 +131,6 @@ let pinia: Pinia
 beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
-  i18n.global.locale.value = 'zh-CN'
   vi.clearAllMocks()
   mockRouteParams.id = 'default'
 })

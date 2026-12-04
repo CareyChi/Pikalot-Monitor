@@ -3,13 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   RegionFlag,
   useExtension,
-  useLocale,
   useThemeSettings,
   type NodeView,
 } from '../../theme-sdk'
 import { buildPlanTags, calcBillingView } from './billing'
 import { calcMemPercent, formatPercent, formatSpeed, getMetricLevel } from './format'
-import { getThemeMessages } from './locales'
+import { getThemeMessages } from './copy'
 import { extractNetcardColorSettings, msUntilNextWindowStart } from './netcard'
 import NodeCardBilling from './NodeCardBilling.vue'
 import NodeCardMetrics from './NodeCardMetrics.vue'
@@ -26,7 +25,6 @@ const props = defineProps<{
 
 const cardEl = ref<HTMLElement | null>(null)
 
-const locale = useLocale()
 const themeSettings = useThemeSettings()
 const trafficExt = useExtension('traffic', props.node.id)
 const netcardExt = useExtension('netcard', props.node.id)
@@ -79,10 +77,10 @@ watch(
   },
 )
 
-const messages = computed(() => getThemeMessages(locale.value))
+const messages = getThemeMessages()
 
 const statusLabel = computed(() =>
-  props.node.online ? messages.value.statusOnline : messages.value.statusOffline,
+  props.node.online ? messages.statusOnline : messages.statusOffline,
 )
 
 const cpuPercent = computed<number | null>(() => {

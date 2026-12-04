@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkDialog } from '../../ui'
 import type { AdminServer } from '../servers'
 
@@ -12,7 +12,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
 }>()
 
-const { t } = useI18n()
 
 function close() {
   emit('update:open', false)

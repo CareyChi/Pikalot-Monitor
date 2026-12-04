@@ -16,7 +16,6 @@ function createDefaultThemeSettings(): ThemeSettings {
   return settings
 }
 
-const mockLocale = ref<'zh-CN' | 'en'>('zh-CN')
 const mockSettings = ref<ThemeSettings>(createDefaultThemeSettings())
 const mockTraffic = ref<ExtensionState<'traffic'>>({ status: 'absent', data: null })
 const mockNetcard = ref<ExtensionState<'netcard'>>({ status: 'absent', data: null })
@@ -25,7 +24,6 @@ vi.mock('../../theme-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../theme-sdk')>()
   return {
     ...actual,
-    useLocale: () => mockLocale,
     useThemeSettings: () => mockSettings,
     useExtension: (module: 'traffic' | 'netcard') =>
       (module === 'traffic' ? mockTraffic : mockNetcard) as Readonly<Ref<ExtensionState<typeof module>>>,
@@ -90,7 +88,6 @@ async function renderNodeCard(node: NodeView): Promise<string> {
 }
 
 beforeEach(() => {
-  mockLocale.value = 'zh-CN'
   mockSettings.value = createDefaultThemeSettings()
   mockTraffic.value = { status: 'absent', data: null }
   mockNetcard.value = { status: 'absent', data: null }
@@ -113,6 +110,7 @@ describe('默认主题清单与槽位注册', () => {
       optional: ['traffic', 'netcard'],
     })
     expect(settingsSchema.map((item) => item.key)).toEqual([
+      'showOverviewTrafficTotals',
       'cardBlocks',
       'lightBackground',
       'lightForeground',
@@ -274,11 +272,6 @@ describe('NodeCard 基础渲染', () => {
     expect(zhOnline).toContain('aria-label="在线"')
     expect(zhOffline).toContain('aria-label="离线"')
 
-    mockLocale.value = 'en'
-    const enOnline = await renderNodeCard(createNode({ online: true }))
-    const enOffline = await renderNodeCard(createNode({ online: false }))
-    expect(enOnline).toContain('aria-label="Online"')
-    expect(enOffline).toContain('aria-label="Offline"')
   })
 })
 
@@ -386,9 +379,6 @@ describe('NodeCard 流量与到期区块（T07）', () => {
     expect(htmlZh).toContain('流量用尽')
     expect(htmlZh).toContain('已用 1.2T / 1T')
 
-    mockLocale.value = 'en'
-    const htmlEn = await renderNodeCard(createNode())
-    expect(htmlEn).toContain('Data used up')
   })
 
   test('无限配额与暂无数据状态', async () => {
@@ -687,8 +677,7 @@ describe('NodeCard 计费与套餐区块（F03 / API23 / ui.md §3.3）', () => 
     expect(htmlError).toContain('剩余天数: 计算错误')
     expect(htmlError).not.toContain('pk-default-billing__track')
 
-    mockLocale.value = 'en'
-    const htmlEn = await renderNodeCard(
+    const htmlFree = await renderNodeCard(
       createNode({
         billing: {
           startDate: null,
@@ -699,8 +688,8 @@ describe('NodeCard 计费与套餐区块（F03 / API23 / ui.md §3.3）', () => 
         },
       }),
     )
-    expect(htmlEn).toContain('Free')
-    expect(htmlEn).toContain('Remaining: Calc error')
+    expect(htmlFree).toContain('免费')
+    expect(htmlFree).toContain('剩余天数: 计算错误')
   })
 
   test('计费进度条三档分界：29% 红、30% 橙、70% 绿', async () => {

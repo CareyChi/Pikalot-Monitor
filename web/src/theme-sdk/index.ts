@@ -69,11 +69,6 @@ export function useThemeSettings<T extends ThemeSettings = ThemeSettings>(): Rea
   return requireHostContext().settings as Readonly<Ref<T>>
 }
 
-/** 读取当前界面语言 */
-export function useLocale(): Readonly<Ref<'zh-CN' | 'en'>> {
-  return requireHostContext().locale
-}
-
 /** 读取当前会话可见的全部节点（按权重降序、ID 升序排列） */
 export function useNodes(): Readonly<Ref<NodeView[]>> {
   const ctx = requireHostContext()
@@ -130,8 +125,7 @@ export const RegionFlag: Component = defineComponent({
 export { usePublicPage, type PublicPageContext } from './page'
 export { filterHomeNodes, extractRegionTabs } from '../public/components/nodeFilter'
 export { usePublicTheme } from '../public/theme'
-export { locale, setLocale, type Locale } from '../i18n'
-export { useI18n } from 'vue-i18n'
+export { text, hasText } from '../copy'
 export { RouterLink, useRouter } from 'vue-router'
 export { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 export { PkButton, PkDropdownMenu, PkEmpty, PkSpinner, type DropdownMenuItem } from '../ui'

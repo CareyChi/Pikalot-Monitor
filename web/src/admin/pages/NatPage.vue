@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { Pencil, Plus, Trash2 } from '@lucide/vue'
 import { PkButton, PkCheckbox, PkTable, PkToast } from '../../ui'
 import AdminListHeader from '../components/AdminListHeader.vue'
@@ -11,7 +11,6 @@ import { createNatController, type AdminNat } from '../nat'
 import { useToast } from '../useToast'
 import '../resourceForms.css'
 
-const { t } = useI18n()
 const controller = createNatController(useAdminHttp())
 const toast = useToast()
 const selectedIds = ref<number[]>([])

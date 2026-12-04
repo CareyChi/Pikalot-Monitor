@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, RotateCcw } from '@lucide/vue'
 import {
@@ -22,7 +22,6 @@ import {
 } from '../themes'
 import { useToast } from '../useToast'
 
-const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const http = useAdminHttp()

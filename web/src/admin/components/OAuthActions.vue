@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { useRoute } from 'vue-router'
 import { PkButton } from '../../ui'
 import { useAdminHttp } from '../http'
@@ -12,7 +12,6 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
 }>(), { bindings: () => [], disabled: false })
 const emit = defineEmits<{ unbound: [] }>()
-const { t } = useI18n()
 const route = useRoute()
 const controller = createOAuthController(useAdminHttp())
 const pendingProvider = ref<string | null>(null)

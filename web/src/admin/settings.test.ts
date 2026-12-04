@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError, type HttpClient } from '../shared'
 import ConnectionMigrationSection from './components/ConnectionMigrationSection.vue'
 import ConnectionSaveDialog from './components/ConnectionSaveDialog.vue'
@@ -62,7 +62,7 @@ function makeSystemSettings(
 ): SystemSettingsResponse {
   return {
     site_name: 'Pikalot Demo',
-    language: 'zh-CN',
+
     custom_code: '<style>.front{}</style>',
     hide_footer: false,
     dashboard_custom_code: '<style>.dash{}</style>',
@@ -213,7 +213,7 @@ async function renderSettingsPageWithSetup(
     render: () => h(SettingsPage),
   })
   app.use(activePinia)
-  app.use(i18n)
+
   app.mixin({
     async serverPrefetch() {
       const internal = (this as unknown as { $?: { type?: unknown; setupState?: unknown } }).$
@@ -231,7 +231,6 @@ async function renderSettingsPageWithSetup(
 beforeEach(() => {
   activePinia = createPinia()
   setActivePinia(activePinia)
-  i18n.global.locale.value = 'zh-CN'
   mockPageHttp.get.mockReset()
   mockPageHttp.patch.mockReset()
   mockPageHttp.put.mockReset()
@@ -334,7 +333,7 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
     expect(loadedHtml).toContain('卡片网络信息')
     expect(loadedHtml).toContain('主题')
     expect(loadedHtml).toContain('站点名称')
-    expect(loadedHtml).toContain('语言')
+    expect(loadedHtml).not.toContain('settings-language')
     expect(loadedHtml).toContain('Official Default')
     expect(loadedHtml).toContain('作者：Pikalot')
     expect(loadedHtml).toContain('官方')
@@ -386,7 +385,7 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await ctrl.load()
     ctrl.form.theme_id = 'ocean'
@@ -463,7 +462,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
       onToast,
     })
     await ctrl.load()
@@ -476,7 +475,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
     expect(http.patch).toHaveBeenCalledTimes(1)
     expect(http.patch).toHaveBeenCalledWith('/api/v1/settings', {
       site_name: 'New Panel',
-      language: 'zh-CN',
+
       custom_code: '<style>.front{}</style>',
       hide_footer: false,
       dashboard_custom_code: '<style>.dash{}</style>',
@@ -502,7 +501,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
     const http = createMockHttp()
     http.get.mockResolvedValueOnce(makeSystemSettings()).mockResolvedValueOnce(makeConnectionSettings()).mockResolvedValueOnce(makeThemes())
     http.patch.mockResolvedValueOnce(makeSystemSettings({ hide_footer: true }))
-    const ctrl = createSettingsController({ http, t: (key) => i18n.global.t(key) })
+    const ctrl = createSettingsController({ http, t: (key) => getText(key) })
     await ctrl.load()
     expect(ctrl.form.hide_footer).toBe(false)
     ctrl.form.hide_footer = true
@@ -530,7 +529,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
       onToast,
     })
     await ctrl.load()
@@ -579,7 +578,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await ctrl.load()
 
@@ -623,7 +622,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
           },
         }),
     })
-    app.use(i18n)
+
     app.mixin({
       created() {
         const internal = (this as unknown as { $?: { type?: unknown; setupState?: unknown } }).$
@@ -690,7 +689,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await ctrl.load()
 
@@ -787,7 +786,6 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
           closingPorts: [],
         }),
     })
-    app.use(i18n)
 
     const html = await renderToString(app)
     expect(html).toContain('连接设置迁移')
@@ -812,7 +810,7 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await ctrl.load()
 
@@ -857,7 +855,7 @@ describe('连接设置迁移区块、重试/关闭与 3 秒轮询', () => {
 
     const ctrl = createSettingsController({
       http,
-      t: (key) => i18n.global.t(key),
+      t: (key) => getText(key),
     })
     await ctrl.load()
     expect(http.get).toHaveBeenCalledTimes(3)
@@ -1045,9 +1043,7 @@ describe('连接设置操作关闭当前访问端口', () => {
 
   it.each([
     { locale: 'zh-CN', message: '当前访问端口 8007 已关闭' },
-    { locale: 'en', message: 'The current access port 8007 has been closed' },
-  ] as const)('在 $locale 界面显示持续状态和可点击的地址', async ({ locale, message }) => {
-    i18n.global.locale.value = locale
+  ] as const)('显示持续状态和可点击的地址', async ({ message }) => {
     vi.stubGlobal('location', new URL('https://example.com:8007/admin/settings'))
     mockPageHttp.get
       .mockResolvedValueOnce(makeSystemSettings())

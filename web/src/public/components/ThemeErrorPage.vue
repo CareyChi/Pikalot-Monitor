@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { AlertTriangle } from '@lucide/vue'
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { RouterLink } from 'vue-router'
 import { usePublicHost } from '../themeHost'
 
@@ -9,7 +9,6 @@ defineOptions({
   name: 'ThemeErrorPage',
 })
 
-const { t } = useI18n()
 const host = usePublicHost()
 
 const isAuthenticated = computed(() => host.mode.value === 'auth')

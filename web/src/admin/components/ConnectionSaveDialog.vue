@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog, PkInput } from '../../ui'
 import {
   parseHostPort,
@@ -26,7 +26,6 @@ const emit = defineEmits<{
   confirm: [payload: ConnectionDialogConfirmPayload]
 }>()
 
-const { t } = useI18n()
 
 const step = ref<1 | 2>(1)
 const agentAddress = ref('')

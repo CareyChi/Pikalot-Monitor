@@ -223,7 +223,7 @@ describe('P5 resource history SDK', () => {
       if (url === '/api/v1/live') return json({ data: { v: 1, seq: Date.now(), at: 1, meta: hash, online: 0, nodes: [] } })
       if (url === '/api/v1/meta') return json({ data: {
         v: 1, hash, panel_version: 'fixture', poll_interval_secs: 3, columns, nodes: [],
-        site: { name: 'Fixture', language: 'en', custom_code: '', dashboard_custom_code: '', resource_history: enabled, hide_footer: false },
+        site: { name: 'Fixture', custom_code: '', dashboard_custom_code: '', resource_history: enabled, hide_footer: false },
         theme: { id: 'default', name: 'Fixture', version: 'fixture', sdk_version: '1.0', assets_base: null, settings: {}, fallback_enabled: false },
         extensions: [],
       } })

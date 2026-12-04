@@ -3,7 +3,7 @@ import { createSSRApp, h, type Component } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError, type HttpClient } from '../shared'
 import OAuthActions from './components/OAuthActions.vue'
 import LoginPage from './pages/LoginPage.vue'
@@ -26,7 +26,6 @@ interface OAuthVm {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, prepare?: (vm: T) => Promise<void>, path = '/') {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
   app.use(createPinia())
   const router = createRouter({
     history: createMemoryHistory(),
@@ -56,7 +55,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   pageHttp.get.mockResolvedValue({ providers: ['github', 'custom provider'] })
   pageHttp.post.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -67,9 +65,8 @@ describe('P5 OAuth2 契约', () => {
     expect(oauthStartUrl('fixture/path?next=external', 'bind')).toBe('/api/v1/oauth2/fixture%2Fpath%3Fnext%3Dexternal?type=bind')
   })
 
-  test.each(['zh-CN', 'en'] as const)('回调四种错误代码与未知值按 %s 显示，不回显查询原文', (locale) => {
-    i18n.global.locale.value = locale
-    const t = (key: string) => i18n.global.t(key)
+  test('回调四种错误代码与未知值 显示，不回显查询原文', () => {
+    const t = (key: string) => getText(key)
     for (const code of ['invalid_state', 'not_bound', 'exchange_failed', 'already_bound']) {
       const message = oauthCallbackError(code, t)
       expect(message).toBe(t(`oauth.errors.${code}`))
@@ -170,12 +167,11 @@ describe('P5 OAuth2 交互', () => {
     expect(unbound).not.toHaveBeenCalled()
   })
 
-  test.each(['zh-CN', 'en'] as const)('绑定卡片 %s 仅给未绑定提供方入口，已绑定项保留解绑动作', async (locale) => {
-    i18n.global.locale.value = locale
+  test('绑定卡片 仅给未绑定提供方入口，已绑定项保留解绑动作', async () => {
     const { html, vm } = await renderComponent<OAuthVm>(OAuthActions, { mode: 'bind', bindings: ['github'] }, async (current) => { await current.controller.load() })
     expect(vm.available).toEqual(['custom provider'])
-    expect(html).toContain(locale === 'en' ? 'Bind custom provider' : '绑定 custom provider')
-    expect(html).toContain(locale === 'en' ? 'Unbind github' : '解绑 github')
+    expect(html).toContain('绑定 custom provider')
+    expect(html).toContain('解绑 github')
     vm.dispose()
   })
 
@@ -202,7 +198,7 @@ describe('P5 OAuth2 交互', () => {
       { mode: 'bind', bindings: [] },
       async (vm) => { await vm.controller.load() },
     )
-    expect(empty.html).toContain(i18n.global.t('profile.noBindings'))
+    expect(empty.html).toContain(getText('profile.noBindings'))
     empty.vm.dispose()
   })
 })

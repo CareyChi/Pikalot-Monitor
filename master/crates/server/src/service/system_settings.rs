@@ -68,7 +68,7 @@ async fn write_settings(
     for (key, value) in &updates {
         let valid = match key.as_str() {
             "site_name" | "custom_code" | "dashboard_custom_code" => value.is_string(),
-            "language" => matches!(value.as_str(), Some("zh-CN" | "en")),
+
             "dispatch_timeout_secs" => matches!(value.as_u64(), Some(10..=3600)),
             "default_packet_size" => matches!(value.as_u64(), Some(40..=1400)),
             "default_probe_mode" => matches!(value.as_str(), Some("large" | "small")),
@@ -257,7 +257,6 @@ mod tests {
         .layer(Extension(events));
         let defaults = json!({
             "site_name": "测试站点",
-            "language": "zh-CN",
             "custom_code": "",
             "dashboard_custom_code": "",
             "hide_footer": false,

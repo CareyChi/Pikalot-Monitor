@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { createSSRApp, h, type Component } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
 import { ApiError, type HttpClient } from '../shared'
 import DdnsFormDialog from './components/DdnsFormDialog.vue'
 import NatFormDialog from './components/NatFormDialog.vue'
@@ -90,7 +89,6 @@ interface FormVm<T> {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, load = false) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -120,7 +118,6 @@ beforeEach(() => {
   pageHttp.get.mockImplementation((path: string) => Promise.resolve(path === '/api/v1/ddns' ? [profile()] : [rule()]))
   pageHttp.post.mockReset()
   pageHttp.put.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 describe('DDNS 表单与密钥契约', () => {
@@ -314,18 +311,17 @@ describe('DDNS 与内网穿透界面', () => {
     expect((await renderComponent(component, {}, true)).html).toContain('fixture list error')
   })
 
-  test.each(['zh-CN', 'en'] as const)('双语表单全部正式字段与密钥保留提示 %s', async (locale) => {
-    i18n.global.locale.value = locale
+  test('中文表单全部正式字段与密钥保留提示', async () => {
     const ddns = await renderComponent(DdnsFormDialog, { open: true, profile: profile(), onSubmitDdns: vi.fn() })
     for (const id of ['ddns-name', 'ddns-provider', 'ddns-domains', 'ddns-access-id', 'ddns-access-secret', 'ddns-max-retries', 'ddns-webhook-url', 'ddns-webhook-method', 'ddns-webhook-content-type', 'ddns-webhook-headers', 'ddns-webhook-body']) expect(ddns.html).toContain(`id="${id}"`)
     expect(ddns.html).toContain('type="password"')
     expect(ddns.html).toContain('placeholder="https://example.com/ddns"')
-    expect(ddns.html).toContain(locale === 'en' ? 'Saved; leave blank to keep' : '已保存，留空保留')
-    expect(ddns.html).toContain(locale === 'en' ? 'Enable IPv6' : '启用 IPv6')
-    expect(ddns.html).toContain(locale === 'en' ? 'Maximum attempts (including the first)' : '最大尝试次数（含首次）')
+    expect(ddns.html).toContain('已保存，留空保留')
+    expect(ddns.html).toContain('启用 IPv6')
+    expect(ddns.html).toContain('最大尝试次数（含首次）')
     const nat = await renderComponent(NatFormDialog, { open: true, rule: rule(), onSubmitNat: vi.fn() })
     for (const id of ['nat-name', 'nat-server-id', 'nat-local-address', 'nat-domain']) expect(nat.html).toContain(`id="${id}"`)
-    expect(nat.html).toContain(locale === 'en' ? 'Enabled' : '启用')
+    expect(nat.html).toContain('启用')
   })
 
   test('节点编辑保持既有 DDNS 保存接线，禁用不清除已存配置', async () => {

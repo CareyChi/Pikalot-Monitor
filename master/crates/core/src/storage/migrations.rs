@@ -127,6 +127,7 @@ mod tests {
                 (6, "monitor_service_classification"),
                 (7, "backfill_monitor_operators"),
                 (8, "hide_footer"),
+                (9, "remove_language"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -162,6 +163,7 @@ mod tests {
                 (6, "monitor_service_classification".to_owned()),
                 (7, "backfill_monitor_operators".to_owned()),
                 (8, "hide_footer".to_owned()),
+                (9, "remove_language".to_owned()),
             ]
         );
 

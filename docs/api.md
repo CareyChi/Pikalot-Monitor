@@ -144,7 +144,7 @@
 | 任务来源 | D02、F03、F07、H03 |
 | 完成状态 | 未开始 |
 
-结构：`v`；`site`（`name`、`language`、`custom_code`、`hide_footer`（是否隐藏首页页脚）、`resource_history`（资源历史是否启用））；`poll_interval_secs`；`columns`（`live.json` 列名数组）；节点的 `platform` 只含发行版名称，不含系统版本号；`nodes`（每项 `id`、`name`、`weight`、`region`（生效地区两位代码，未知为 `null`）、`platform`、`arch`、`cpu_model`、`cpu_cores`、`mem_total`、`swap_total`、`disk_total`、`virtualization`、`boot_time`、`public_note`）；`theme`（`id`、`name`、`version`、`sdk_version`、`assets_base`、`settings`、`fallback_enabled`；内置默认主题的 `assets_base` 为 `null`，其 `id`、`name`、`version`、`sdk_version` 取 `web/src/themes/default/theme.json`，主控编译时嵌入该文件）；`extensions`（当前对外开放的模块名数组）。
+结构：`v`；`site`（`name`、`custom_code`、`hide_footer`（是否隐藏首页页脚）、`resource_history`（资源历史是否启用））；`poll_interval_secs`；`columns`（`live.json` 列名数组）；节点的 `platform` 只含发行版名称，不含系统版本号；`nodes`（每项 `id`、`name`、`weight`、`region`（生效地区两位代码，未知为 `null`）、`platform`、`arch`、`cpu_model`、`cpu_cores`、`mem_total`、`swap_total`、`disk_total`、`virtualization`、`boot_time`、`public_note`）；`theme`（`id`、`name`、`version`、`sdk_version`、`assets_base`、`settings`、`fallback_enabled`；内置默认主题的 `assets_base` 为 `null`，其 `id`、`name`、`version`、`sdk_version` 取 `web/src/themes/default/theme.json`，主控编译时嵌入该文件）；`extensions`（当前对外开放的模块名数组）。
 
 ### API03 公开 1 天网络历史
 
@@ -787,7 +787,7 @@
 
 网址、请求头与请求体中的变量：`#PIKALOT#`（消息正文）、`#DATETIME#`、`#SERVER.NAME#`、`#SERVER.ID#`、`#SERVER.IP#`、`#SERVER.IPV4#`、`#SERVER.IPV6#`、`#SERVER.CPUUSED#`、`#SERVER.MEMUSED#`、`#SERVER.SWAPUSED#`、`#SERVER.DISKUSED#`、`#SERVER.MEMTOTAL#`、`#SERVER.SWAPTOTAL#`、`#SERVER.DISKTOTAL#`、`#SERVER.NETINSPEED#`、`#SERVER.NETOUTSPEED#`、`#SERVER.NETINTRANSFER#`、`#SERVER.NETOUTTRANSFER#`、`#SERVER.LOAD1#`、`#SERVER.LOAD5#`、`#SERVER.LOAD15#`、`#SERVER.TCPCONNCOUNT#`、`#SERVER.UDPCONNCOUNT#`。写入网址时做网址编码，写入 JSON 时做 JSON 转义。`format_units` 开启时，CPU、内存、交换、磁盘输出两位小数百分比，速率与流量输出带单位的可读值（速率带 `/s`）；关闭时输出原始数值。
 
-通知语言跟随系统设置 `language`；时间用主控本机时区并包含时区偏移。测试消息没有节点上下文，节点变量替换为空串。单位按 1024 进位（B、KB、MB、GB、TB、PB），两位小数，速率加 /s。网址变量做 URL 编码，JSON 变量做 JSON 转义，Form 编码键值；GET 不发送请求体。模板展开及编码时检查 URL、请求头与请求体合计8MiB上限，超出不发送且不截断；保存测试失败返回502、不保存。SERVER.IP以单空格连接已有IPv4与IPv6，单地址族保持原值；IPV4/IPV6分别为原地址。format_units开启时CPUUSED为两位百分比，MEM/SWAP/DISK USED按当前总量换算百分比，TOTAL与TRANSFER使用字节单位；总量未知或为0时无法计算的百分比及缺失指标为空串。消息可用率保留两位小数。
+通知使用简体中文；时间用主控本机时区并包含时区偏移。测试消息没有节点上下文，节点变量替换为空串。单位按 1024 进位（B、KB、MB、GB、TB、PB），两位小数，速率加 /s。网址变量做 URL 编码，JSON 变量做 JSON 转义，Form 编码键值；GET 不发送请求体。模板展开及编码时检查 URL、请求头与请求体合计8MiB上限，超出不发送且不截断；保存测试失败返回502、不保存。SERVER.IP以单空格连接已有IPv4与IPv6，单地址族保持原值；IPV4/IPV6分别为原地址。format_units开启时CPUUSED为两位百分比，MEM/SWAP/DISK USED按当前总量换算百分比，TOTAL与TRANSFER使用字节单位；总量未知或为0时无法计算的百分比及缺失指标为空串。消息可用率保留两位小数。
 
 | 事件 | zh-CN 正文 | en 正文 |
 | --- | --- | --- |
@@ -1078,7 +1078,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 方法与路径 | `GET /api/v1/settings` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | `site_name`、`language`（`zh-CN`、`en`）、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `large`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
+| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `large`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | A05、M13、M22 |
@@ -1921,7 +1921,7 @@ CDN 规则按 [data-delivery.md](data-delivery.md) §3：`/data/` 遵循源站�
 | 端口与连接地址迁移 | M22、N05 | API32–API35 | 未开发 | 未开发 | 未开发 | 未上线 | 未上线 |
 | 系统设置 | A05 | API61、API62 | 未开发 | 未开发 | — | 未上线 | — |
 | 前台首页与详情 | F01、F02、F03、F09 | API01、API02、API20 | 未开发 | — | — | 未上线 | — |
-| 多语言与偏好 | F11、F12 | — | 开发中 | — | — | 未上线 | — |
+| 偏好 | F12 | — | 开发中 | — | — | 未上线 | — |
 | HTTP、ICMP、TCPing 监测 | N06–N09、M07、A04 | API40–API43 | 开发中 | 开发中 | 开发中 | 未上线 | 未上线 |
 | 网络历史与网络页 | M03、F10 | API03、API21 | 开发中 | 开发中 | — | 未上线 | — |
 | 地区标签与节点搜索 | F07、F08 | — | 开发中 | — | — | 未上线 | — |

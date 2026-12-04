@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RegionFlag, useLocale, useThemeSettings, type NodeView } from '../../theme-sdk'
+import { RegionFlag, useThemeSettings, type NodeView } from '../../theme-sdk'
 
 defineOptions({
   name: 'BasicNodeCard',
@@ -10,13 +10,9 @@ const props = defineProps<{
   node: NodeView
 }>()
 
-const locale = useLocale()
 const settings = useThemeSettings()
 
 const statusText = computed(() => {
-  if (locale.value === 'en') {
-    return props.node.online ? 'Online' : 'Offline'
-  }
   return props.node.online ? '在线' : '离线'
 })
 
@@ -27,7 +23,6 @@ const cpuText = computed(() => {
 })
 
 defineExpose({
-  locale,
   settings,
 })
 </script>

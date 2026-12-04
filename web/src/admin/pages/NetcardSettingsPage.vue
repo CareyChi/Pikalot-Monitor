@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { X } from '@lucide/vue'
 import {
   PkBadge,
@@ -23,7 +23,6 @@ import {
 } from '../netcard'
 import { useToast } from '../useToast'
 
-const { t } = useI18n()
 const adminHttp = useAdminHttp()
 const toast = useToast()
 

@@ -78,7 +78,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 6px;
+  column-gap: 3px;
   width: 100%;
   min-height: 36px;
 }
@@ -96,7 +96,7 @@
 }
 
 .pk-theme .pk-default-card__row--cols-mn {
-  grid-template-columns: minmax(0, 1fr) auto minmax(132px, 0.9fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(132px, 0.95fr);
 }
 
 .pk-theme .pk-default-card__row--cols-nm {
@@ -174,9 +174,9 @@
 .pk-theme .pk-default-card__status-bar {
   display: block;
   flex: 0 0 3px;
-  align-self: stretch;
-  min-height: 16.2px;
-  border-radius: 9999px;
+  align-self: center;
+  height: 12px;
+  border-radius: 1px;
   background-color: var(--pk-offline);
 }
 
@@ -228,7 +228,7 @@
 
 .pk-theme .pk-default-card__metric-val--speed {
   display: inline-block;
-  width: 8ch;
+  min-width: 5.5ch;
   text-align: left;
   color: var(--pk-foreground);
 }
@@ -256,7 +256,7 @@
   column-gap: 6px;
   align-items: center;
   min-width: 0;
-  padding-left: 10px;
+  padding-left: 13px;
   border-left: 1px solid var(--pk-divider);
   font-size: 11px;
   line-height: 1.35;
@@ -300,6 +300,10 @@
   color: var(--pk-foreground);
   font-weight: 600;
   white-space: nowrap;
+}
+
+.pk-theme .pk-default-net__loss {
+  transform: translateX(1px);
 }
 
 .pk-theme .pk-default-net__placeholder {
@@ -625,7 +629,7 @@
 
   .pk-theme .pk-default-card__row {
     min-height: 32px;
-    column-gap: 8px;
+    column-gap: 2px;
   }
 
   .pk-theme .pk-default-card__row--cols-none {
@@ -659,7 +663,7 @@
 
   .pk-theme .pk-default-card__metrics {
     font-size: 10px;
-    column-gap: 6px;
+    column-gap: 8px;
   }
 
   .pk-theme .pk-default-card__icon {
@@ -668,11 +672,11 @@
   }
 
   .pk-theme .pk-default-card__metric-val--speed {
-    width: 7ch;
+    min-width: 4ch;
   }
 
   .pk-theme .pk-default-net {
-    padding-left: 8px;
+    padding-left: 12px;
     column-gap: 5px;
     font-size: 9px;
   }
@@ -707,6 +711,7 @@
 
 .pk-theme .pk-default-overview__card--interactive {
   cursor: pointer;
+  transition: background-color 260ms ease-in-out, color 260ms ease-in-out, box-shadow 260ms ease-in-out;
 }
 
 .pk-theme .pk-default-overview__card--interactive:focus-visible {
@@ -861,6 +866,8 @@
   gap: 4px;
   border-radius: 50px;
   background-color: var(--pk-default-region-bg);
+  box-shadow: 0 0 0 1px var(--pk-card-ring), var(--pk-card-shadow);
+  transition: background-color 260ms ease-in-out, box-shadow 260ms ease-in-out;
 }
 
 .pk-theme .pk-region-tabs__indicator {

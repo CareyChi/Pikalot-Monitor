@@ -55,7 +55,6 @@ export interface AuthMetaNode extends PublicMetaNode {
 /** API02 公开站点元数据 */
 export interface PublicSiteApiMeta {
   name: string
-  language: string
   custom_code: string
   hide_footer?: boolean
   resource_history: boolean
@@ -69,7 +68,6 @@ export interface AuthSiteApiMeta extends PublicSiteApiMeta {
 /** 仅宿主可用的站点元数据（不从公开 SDK 导出） */
 export interface HostSiteMeta {
   readonly name: string
-  readonly language: string
   readonly customCode: string
   readonly hideFooter: boolean
   readonly resourceHistory: boolean
@@ -411,7 +409,6 @@ export function mapHostMeta(
   if (
     !isRecord(rawSite) ||
     typeof rawSite.name !== 'string' ||
-    typeof rawSite.language !== 'string' ||
     typeof rawSite.custom_code !== 'string' ||
     (rawSite.hide_footer !== undefined && typeof rawSite.hide_footer !== 'boolean') ||
     typeof rawSite.resource_history !== 'boolean'
@@ -436,7 +433,6 @@ export function mapHostMeta(
   return {
     site: {
       name: rawSite.name,
-      language: rawSite.language,
       customCode: rawSite.custom_code,
       hideFooter: rawSite.hide_footer ?? false,
       resourceHistory: rawSite.resource_history,

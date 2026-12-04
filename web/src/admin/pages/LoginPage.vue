@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../../shared'
 import { PkButton, PkInput } from '../../ui'
@@ -9,7 +9,6 @@ import OAuthActions from '../components/OAuthActions.vue'
 import { useAdminClock } from '../clock'
 import { useLoginForm } from '../useLoginForm'
 
-const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()

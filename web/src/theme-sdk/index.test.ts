@@ -9,7 +9,6 @@ import {
   RegionFlag,
   sdkVersion,
   useExtension,
-  useLocale,
   useNodeHistory,
   useNodes,
   useThemeSettings,
@@ -80,7 +79,6 @@ describe('H01 条目 1 与 2：公开导出、函数签名与类型契约', () =
     expectTypeOf(useThemeSettings<{ accent: string }>).returns.toEqualTypeOf<
       Readonly<Ref<{ accent: string }>>
     >()
-    expectTypeOf(useLocale).toEqualTypeOf<() => Readonly<Ref<'zh-CN' | 'en'>>>()
     expectTypeOf(useNodes).toEqualTypeOf<() => Readonly<Ref<NodeView[]>>>()
     expectTypeOf(useExtension<'traffic'>).toEqualTypeOf<
       (module: 'traffic', nodeId: number) => Readonly<Ref<ExtensionState<'traffic'>>>
@@ -325,7 +323,6 @@ describe('H01 条目 3：游客与登录数据源、动态列与 NodeCard 键集
     v: 1,
     site: {
       name: '示例站点',
-      language: 'zh-CN',
       custom_code: '',
       resource_history: false,
       hide_footer: false,
@@ -807,7 +804,6 @@ describe('H01 验收打回修复：私有数据隔离、解析异常、扩展刷
       ...(auth ? { hash, panel_version: '0.1.0' } : {}),
       site: {
         name: auth ? '认证站点' : '公开站点',
-        language: 'zh-CN',
         custom_code: '',
         resource_history: auth,
         hide_footer: auth,
@@ -1174,16 +1170,6 @@ describe('H01 验收打回修复：私有数据隔离、解析异常、扩展刷
     await ctx.loadNodes()
     expect(ctx.nodes.value).toHaveLength(1)
     expect(ctx.nodes.value[0].live.cpu).toBe(10)
-  })
-
-  test('问题 6：useLocale 在无宿主上下文时抛错', async () => {
-    const BadComp = defineComponent({
-      setup() {
-        useLocale()
-        return () => h('div')
-      },
-    })
-    await expect(renderToString(createSSRApp(BadComp))).rejects.toThrow()
   })
 
   test('二次打回问题 1：扩展旧响应晚于新响应返回时丢弃，不覆盖 ready/absent/error', async () => {
@@ -1788,7 +1774,6 @@ describe('H01 验收打回修复：私有数据隔离、解析异常、扩展刷
     expect(ctx.hostMeta.value).toEqual({
       site: {
         name: '新站点',
-        language: 'zh-CN',
         customCode: '',
         resourceHistory: false,
         hideFooter: false,
@@ -1893,7 +1878,6 @@ describe('H01 验收打回修复：私有数据隔离、解析异常、扩展刷
     expect(ctx.hostMeta.value).toEqual({
       site: {
         name: '公开面板',
-        language: 'zh-CN',
         customCode: '',
         resourceHistory: false,
         hideFooter: false,

@@ -3,7 +3,6 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { i18n, setLocale } from '../i18n'
 import { useSessionStore } from '../shared'
 import { defineTheme, type NodeView } from '../theme-sdk'
 import { provideThemeContext } from '../theme-sdk/context'
@@ -164,7 +163,6 @@ function makePublicMeta(overrides: {
     v: 1,
     site: {
       name: 'Example Monitor',
-      language: 'zh-CN',
       custom_code: '',
       resource_history: false,
       hide_footer: false,
@@ -289,7 +287,7 @@ async function renderWithHost(
     },
   })
   const app = createSSRApp(Root)
-  app.use(i18n)
+
   app.use(router)
   return renderToString(app)
 }
@@ -315,7 +313,6 @@ function createMemoryStorage(): Storage {
 beforeEach(() => {
   vi.stubGlobal('localStorage', createMemoryStorage())
   setActivePinia(createPinia())
-  setLocale('zh-CN')
 })
 
 afterEach(() => {
@@ -860,11 +857,6 @@ describe('PublicThemeHost：已安装主题加载、切换样式移除、扩展�
       expect(htmlZh).toContain('错误详情')
       expect(htmlZh).toContain('API20_ADMIN_LOAD_ERROR: missing index.js')
 
-      setLocale('en')
-      const htmlEn = await renderWithHost(host, ThemeErrorPage)
-      expect(htmlEn).toContain('Failed to load theme')
-      expect(htmlEn).toContain('Admin')
-      expect(htmlEn).toContain('Error details')
 
       // 管理员退出登录后，错误详情立即可见性清零
       await session.logout()

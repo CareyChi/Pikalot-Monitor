@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { Pencil, Play, Plus, Trash2 } from '@lucide/vue'
 import { PkButton, PkCheckbox, PkTable, PkToast } from '../../ui'
 import AdminListHeader from '../components/AdminListHeader.vue'
@@ -12,7 +12,6 @@ import { useToast } from '../useToast'
 import { formatApiError } from '../errors'
 import '../resourceForms.css'
 
-const { t, locale } = useI18n()
 const controller = createTasksController(useAdminHttp())
 const toast = useToast()
 const runningIds = ref<number[]>([])
@@ -229,7 +228,7 @@ defineExpose({ controller, selectedIds, openCreate, openEdit, openDelete, formOp
           {{ item.server_ids.join(', ') }}
         </td>
         <td class="pk-resource-long">
-          {{ item.last_run_at === null ? '—' : new Date(item.last_run_at).toLocaleString(locale) }}
+          {{ item.last_run_at === null ? '—' : new Date(item.last_run_at).toLocaleString('zh-CN') }}
         </td>
         <td>{{ item.last_success === null ? '—' : t(item.last_success ? 'tasks.results.success' : 'tasks.results.failure') }}</td>
         <td class="pk-task-actions-cell">

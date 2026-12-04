@@ -33,7 +33,7 @@ function getDefaultSettings(): ThemeSettings {
 describe('主题样例数据与生成纯函数（fixture.ts）', () => {
   test('出厂默认设置下生成的 7 张卡与 docs/themes.md §1 文档表完全一致', () => {
     const settings = getDefaultSettings()
-    const sample = generatePreviewSample(settings, { nowMs: FIXED_NOW_MS, locale: 'zh-CN' })
+    const sample = generatePreviewSample(settings, { nowMs: FIXED_NOW_MS })
 
     expect(sample.nodes).toHaveLength(7)
 

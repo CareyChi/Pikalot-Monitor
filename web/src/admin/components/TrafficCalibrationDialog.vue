@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import {
   PkButton,
   PkDialog,
@@ -31,7 +31,6 @@ const emit = defineEmits<{
   cleared: []
 }>()
 
-const { t } = useI18n()
 
 const usedValue = ref('')
 const usedUnit = ref<TrafficUnit>('GB')

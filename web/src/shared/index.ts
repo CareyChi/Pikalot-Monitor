@@ -44,6 +44,7 @@ export {
   REGION_CODE_SET,
   buildRegionOptions,
   getRegionDisplayName,
+  getRegionEnglishName,
   getRegionFlagClass,
   isValidRegionCode,
   normalizeRegionCode,

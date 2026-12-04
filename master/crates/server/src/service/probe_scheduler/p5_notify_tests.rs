@@ -74,8 +74,7 @@ impl Fixture {
         });
         database.write(move |tx| {
             tx.execute_batch(
-                "UPDATE settings SET value='\"en\"' WHERE key='language';
-                 INSERT INTO nodes(id,uuid,owner_id,name) VALUES(1,'node-1',1,'node-1');
+                "INSERT INTO nodes(id,uuid,owner_id,name) VALUES(1,'node-1',1,'node-1');
                  INSERT INTO notification_groups(id,owner_id,name,created_at,updated_at) VALUES(1,1,'group',0,0);
                  INSERT INTO tasks(id,owner_id,name,type,command,cover,created_at,updated_at)
                  VALUES(1,1,'failure','trigger','fake command','alert_node',0,0);"
@@ -236,9 +235,7 @@ async fn p5_monitor_scheduler_notifies_raw_failures_and_triggers_before_latency_
     let mut f = Fixture::new(2, true, true).await;
     f.result(false, None, None).await;
     let message = f.message().await;
-    assert!(
-        message.contains("[Monitor]") && message.contains("failed") && message.contains("HTTP 503")
-    );
+    assert!(message.contains("[监测]") && message.contains("故障") && message.contains("HTTP 503"));
     assert!(f.records().await.is_empty());
     let task = f.peer.next().await;
     assert_eq!(task.command, "fake command");
@@ -259,9 +256,7 @@ async fn p5_monitor_scheduler_notifies_raw_failures_and_triggers_before_latency_
     f.result(true, Some(200.0), None).await;
     assert_eq!(f.records().await, vec![(50.0, 50.0), (200.0, 0.0)]);
     let message = f.message().await;
-    assert!(
-        message.contains("[Latency]") && message.contains("200 ms") && message.contains("50 ms")
-    );
+    assert!(message.contains("[延迟]") && message.contains("200 ms") && message.contains("50 ms"));
     assert!(timeout(Duration::from_millis(100), f.messages.recv())
         .await
         .is_err());
@@ -304,13 +299,11 @@ async fn p5_monitor_scheduler_keeps_unverified_out_of_baseline_and_ignores_stale
     let messages = [f.message().await, f.message().await];
     assert!(messages
         .iter()
-        .any(|message| message.contains("[Monitor]") && message.contains("HTTP 503")));
-    assert!(messages
-        .iter()
-        .any(|message| message.contains("[Certificate]")
-            && message.contains("trusted")
-            && message.contains("changed")
-            && !message.contains("untrusted")));
+        .any(|message| message.contains("[监测]") && message.contains("HTTP 503")));
+    assert!(messages.iter().any(|message| message.contains("[证书]")
+        && message.contains("trusted")
+        && message.contains("已变化")
+        && !message.contains("untrusted")));
     assert!(f.records().await.is_empty());
     let mut services = monitoring::list(&f.database, None).await.unwrap();
     assert_eq!(services[0].certificate.as_ref().unwrap().issuer, "changed");

@@ -8,7 +8,7 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { translate } from '../i18n'
+import { text as translate } from '../copy'
 
 /* 弹窗通用结构（docs/ui.md §4.1：宽约 576px、标题、右上关闭、超高滚动、Esc 与焦点管理） */
 const props = withDefaults(

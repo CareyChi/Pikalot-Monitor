@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from 'reka-ui'
 import { ChevronRight, Copy, Ellipsis, Settings, Terminal } from '@lucide/vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton } from '../../ui'
 import type { InstallCommandOs } from '../servers'
 
@@ -20,7 +20,6 @@ const emit = defineEmits<{
   installCommand: [os: InstallCommandOs]
 }>()
 
-const { t } = useI18n()
 </script>
 
 <template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import DefaultThemeEditor from './DefaultThemeEditor.vue'
 import GenericFieldEditor from './GenericFieldEditor.vue'
 import type { FieldErrorMap, SettingsSchemaItem, SettingValue, ThemeSettings } from './types'
@@ -27,7 +27,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: ThemeSettings]
 }>()
 
-const { t } = useI18n()
 const clientErrors = ref<FieldErrorMap>({})
 
 // 切换 schema 或主题类型时清空上次本地校验错误

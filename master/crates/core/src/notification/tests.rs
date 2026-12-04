@@ -16,7 +16,7 @@ impl Fixture {
             tx.execute_batch("INSERT INTO users(id,username,password_hash,role,agent_secret)
                 VALUES (1,'admin','fake','admin','fake-secret-one'),
                        (2,'legacy-owner','fake','admin','fake-secret-two');
-                INSERT INTO settings(key,value) VALUES ('language','\"en\"'),
+                INSERT INTO settings(key,value) VALUES
                     ('ip_change_notify','{\"enabled\":false,\"cover\":\"exclude\",\"server_ids\":[],\"notification_group_id\":null,\"show_full_ip\":false}');")?;
             Ok(())
         }).await.unwrap();
@@ -87,8 +87,7 @@ async fn group_members_are_transactional_and_owner_is_not_an_acl() {
     delete_notifications(&f.db, vec![first.id]).await.unwrap();
     let groups = list_groups(&f.db).await.unwrap();
     assert_eq!(groups[0].config.notification_ids, vec![second.id]);
-    let (language, ids) = delivery(&f.db, group.id).await.unwrap().unwrap();
-    assert_eq!(language, "en");
+    let ids = delivery(&f.db, group.id).await.unwrap().unwrap();
     assert_eq!(ids, vec![second.id]);
     assert!(delivery_notification(&f.db, group.id, second.id)
         .await

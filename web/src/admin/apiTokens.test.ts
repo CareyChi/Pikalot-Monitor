@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createSSRApp, h, type Component, type Ref } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
 import { ApiError, type HttpClient } from '../shared'
 import ApiTokenFormDialog from './components/ApiTokenFormDialog.vue'
 import ApiTokensPage from './pages/ApiTokensPage.vue'
@@ -53,7 +52,6 @@ interface PageVm {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, load = false, prepare?: (vm: T) => Promise<void>) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -91,7 +89,6 @@ beforeEach(() => {
   pageHttp.get.mockResolvedValue([token()])
   pageHttp.post.mockReset()
   pageHttp.delete.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -270,13 +267,12 @@ describe('API 令牌请求和列表', () => {
     expect((await renderComponent(ApiTokensPage, {}, true)).html).toContain('fixture token list error')
   })
 
-  test.each(['zh-CN', 'en'] as const)('表单 %s 渲染全部权限、默认90天、448px宽度', async (locale) => {
-    i18n.global.locale.value = locale
+  test('表单 渲染全部权限、默认90天、448px宽度', async () => {
     const { html } = await renderComponent(ApiTokenFormDialog, { open: true, onCreate: vi.fn() })
     expect(html.match(/type="checkbox"/g)).toHaveLength(39)
     expect(html).toContain('value="90"')
     expect(html).toContain('448px')
-    expect(html).toContain(locale === 'en' ? 'Valid days (0 means never expires)' : '有效天数（0 表示永不过期）')
+    expect(html).toContain('有效天数（0 表示永不过期）')
     expect(html).toContain('pikalot:admin:*')
   })
 })

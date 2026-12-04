@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { createSSRApp, h, type Component } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
 import { ApiError, type HttpClient } from '../shared'
 import NotificationFormDialog from './components/NotificationFormDialog.vue'
 import NotificationGroupFormDialog from './components/NotificationGroupFormDialog.vue'
@@ -65,7 +64,6 @@ function dataResponse(path: string) {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, load = false) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -94,7 +92,6 @@ beforeEach(() => {
   pageHttp.get.mockImplementation(dataResponse)
   pageHttp.post.mockReset()
   pageHttp.put.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 describe('通知请求与列表状态', () => {
@@ -182,8 +179,7 @@ describe('通知请求与列表状态', () => {
 })
 
 describe('通知与分组界面', () => {
-  test.each(['zh-CN', 'en'] as const)('测试发送失败在 %s 显示专用错误并保留通知表单，成功才关闭', async (locale) => {
-    i18n.global.locale.value = locale
+  test('测试发送失败 显示专用错误并保留通知表单，成功才关闭', async () => {
     const save = vi.fn().mockRejectedValueOnce(new ApiError({
       status: 502, code: 'UPSTREAM_FAILED', message: 'upstream failed', detail: 'fixture response',
     })).mockResolvedValueOnce(notification())
@@ -200,7 +196,7 @@ describe('通知与分组界面', () => {
     vm.form.name = 'Edited notification'
     vm.form.skip_test = false
     expect(await vm.submit()).toBe(false)
-    expect(vm.formError).toBe((locale === 'en' ? 'Test notification failed' : '测试通知发送失败') + ': fixture response')
+    expect(vm.formError).toBe(('测试通知发送失败') + ': fixture response')
     expect(vm.form.name).toBe('Edited notification')
     expect(vm.form.skip_test).toBe(false)
     expect(vm.form.body).toBe('{"text":"#PIKALOT#"}')
@@ -260,13 +256,12 @@ describe('通知与分组界面', () => {
     expect(failed.html).toContain('role="alert"')
   })
 
-  test.each(['zh-CN', 'en'] as const)('通知编辑与分组多选在 %s 渲染全部字段并转义名称', async (locale) => {
-    i18n.global.locale.value = locale
+  test('通知编辑与分组多选 渲染全部字段并转义名称', async () => {
     const notify = await renderComponent(NotificationFormDialog, {
       open: true, notification: notification(), onSubmitNotification: vi.fn(),
     })
-    expect(notify.html).toContain(locale === 'en' ? 'Skip test message' : '不发送测试消息')
-    expect(notify.html).toContain(locale === 'en' ? 'Request headers' : '请求头')
+    expect(notify.html).toContain('不发送测试消息')
+    expect(notify.html).toContain('请求头')
     expect(notify.html).toContain('#PIKALOT#')
     expect(notify.html).toContain('placeholder="https://example.com/notify"')
     const grouped = await renderComponent(NotificationGroupFormDialog, {

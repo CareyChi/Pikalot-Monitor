@@ -3,7 +3,7 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, test, vi } from 'vitest'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
 import AdminLayout from './AdminLayout.vue'
 import {
@@ -86,7 +86,6 @@ describe('在线用户与 WAF 权限与导航', () => {
     let layoutVm: { handleLogout: () => Promise<void> } | null = null
     const app = createSSRApp({ render: () => h(AdminLayout) })
     app.use(pinia)
-    app.use(i18n)
     app.use(router)
     app.mixin({
       created() {
@@ -191,7 +190,7 @@ describe('在线用户控制器（API52、API53）', () => {
       code: 'CONFLICT',
       message: 'cannot block current ip',
     })
-    expect(formatOnlineUserBlockError(err409, (key) => i18n.global.t(key))).toBe(
+    expect(formatOnlineUserBlockError(err409, (key) => getText(key))).toBe(
       '不能封禁当前请求的来源地址',
     )
 
@@ -201,8 +200,8 @@ describe('在线用户控制器（API52、API53）', () => {
       message: 'invalid ip',
       fields: { ips: 'invalid address' },
     })
-    expect(formatOnlineUserBlockError(err422, (key) => i18n.global.t(key))).toContain('请检查输入内容')
-    expect(formatOnlineUserBlockError(err422, (key) => i18n.global.t(key))).toContain('invalid address')
+    expect(formatOnlineUserBlockError(err422, (key) => getText(key))).toContain('请检查输入内容')
+    expect(formatOnlineUserBlockError(err422, (key) => getText(key))).toContain('invalid address')
 
     const getFail = vi.fn(async () => {
       throw new ApiError({ status: 500, code: 'INTERNAL', message: 'boom' })
@@ -275,9 +274,9 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
     await controller.goToPage(2)
     expect(get).toHaveBeenCalledWith('/api/v1/waf?limit=25&offset=25')
 
-    expect(formatWafReason('login_failed', (key) => i18n.global.t(key))).toBe('登录失败')
-    expect(formatWafReason('manual', (key) => i18n.global.t(key))).toBe('手动封禁')
-    expect(formatWafReason('custom_reason', (key) => i18n.global.t(key))).toBe('custom_reason')
+    expect(formatWafReason('login_failed', (key) => getText(key))).toBe('登录失败')
+    expect(formatWafReason('manual', (key) => getText(key))).toBe('手动封禁')
+    expect(formatWafReason('custom_reason', (key) => getText(key))).toBe('custom_reason')
 
     const err422 = new ApiError({
       status: 422,
@@ -323,7 +322,6 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
     const onlineRouter = await createAdminTestRouter('/admin/settings/online-users')
     const onlineApp = createSSRApp({ render: () => h(OnlineUsersPage) })
     onlineApp.use(pinia)
-    onlineApp.use(i18n)
     onlineApp.use(onlineRouter)
     const onlineHtml = await renderToString(onlineApp)
     expect(onlineHtml).toContain('在线用户')
@@ -334,7 +332,6 @@ describe('Web 应用防火墙控制器（API54、API55）', () => {
     const wafRouter = await createAdminTestRouter('/admin/settings/waf')
     const wafApp = createSSRApp({ render: () => h(WafPage) })
     wafApp.use(pinia)
-    wafApp.use(i18n)
     wafApp.use(wafRouter)
     const wafHtml = await renderToString(wafApp)
     expect(wafHtml).toContain('原因')

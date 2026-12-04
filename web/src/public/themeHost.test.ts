@@ -4,7 +4,6 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { locale, setLocale } from '../i18n'
 import { useSessionStore } from '../shared'
 import { DEFAULT_TIMEOUT_MS } from '../shared/http'
 import { defineTheme, type NodeView } from '../theme-sdk'
@@ -14,7 +13,6 @@ import PublicLayout from './PublicLayout.vue'
 import {
   applyDocumentTitle,
   applyFavicon,
-  applySiteLanguage,
   DEFAULT_DOCUMENT_TITLE,
   DEFAULT_FAVICON_DATA_URL,
   injectCustomCode,
@@ -81,7 +79,6 @@ function makeLiveRow(id: number, online: 0 | 1, cpu: number): Array<number | nul
 
 function makePublicMeta(overrides: {
   siteName?: string
-  language?: string
   customCode?: string
   pollIntervalSecs?: number
   nodeName?: string
@@ -90,7 +87,6 @@ function makePublicMeta(overrides: {
     v: 1,
     site: {
       name: overrides.siteName ?? 'Example Status',
-      language: overrides.language ?? 'zh-CN',
       custom_code: overrides.customCode ?? '',
       resource_history: false,
       hide_footer: false,
@@ -136,7 +132,6 @@ function makeAuthMeta(hash: string) {
       panel_version: '0.1.0',
       site: {
         name: 'Example Status Auth',
-        language: 'en',
         custom_code: '',
         resource_history: true,
         hide_footer: true,
@@ -1064,16 +1059,6 @@ describe('站点元数据应用（标题、图标、语言、自定义代码）'
     expect(appended[0]?.rel).toBe('icon')
     expect(appended[0]?.type).toBe('image/svg+xml')
     expect(appended[0]?.href).toBe(DEFAULT_FAVICON_DATA_URL)
-  })
-
-  test('站点语言：浏览器保存的选择优先，未保存时采用元数据站点语言', () => {
-    vi.stubGlobal('localStorage', createMemoryStorage())
-    applySiteLanguage('en')
-    expect(locale.value).toBe('en')
-
-    setLocale('zh-CN')
-    applySiteLanguage('en')
-    expect(locale.value).toBe('zh-CN')
   })
 
   test('自定义代码：style 插入 head，script 重建可执行节点插入 body', () => {

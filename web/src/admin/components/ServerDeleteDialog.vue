@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t, hasText as te } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog } from '../../ui'
 import { useAdminHttp } from '../http'
 import type { AdminServer, BatchDeleteOfflineAction } from '../servers'
@@ -21,7 +21,6 @@ const emit = defineEmits<{
   }]
 }>()
 
-const { t, te } = useI18n()
 const adminHttp = useAdminHttp()
 
 const del = useServerDelete({

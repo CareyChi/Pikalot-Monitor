@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { RouterLink } from 'vue-router'
 
 withDefaults(
@@ -11,7 +11,6 @@ withDefaults(
   },
 )
 
-const { t } = useI18n()
 </script>
 
 <template>

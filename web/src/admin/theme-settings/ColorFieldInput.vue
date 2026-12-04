@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkInput } from '../../ui'
 import { isValidHexColor } from './validation'
 
@@ -23,7 +23,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
 }>()
 
-const { t } = useI18n()
 const autoId = useId()
 const inputId = computed(() => props.id || `pk-color-${autoId}`)
 const errorId = computed(() => `${inputId.value}-error`)

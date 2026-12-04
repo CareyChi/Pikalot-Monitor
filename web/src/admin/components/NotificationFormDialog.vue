@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog, PkInput, PkSelect, PkTextarea } from '../../ui'
 import { isApiError } from '../../shared'
 import { formatApiError } from '../errors'
@@ -25,7 +25,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   saved: []
 }>()
-const { t } = useI18n()
 const form = reactive(createNotificationForm(null))
 const submitting = ref(false)
 const formError = ref('')

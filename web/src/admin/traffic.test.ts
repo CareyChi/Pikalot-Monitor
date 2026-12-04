@@ -3,7 +3,6 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, test, vi } from 'vitest'
-import { i18n } from '../i18n'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
 import TrafficConfigDialog from './components/TrafficConfigDialog.vue'
 import { formatApiError } from './errors'
@@ -322,7 +321,6 @@ describe('TrafficSettingsPage SSR 渲染', () => {
     })
     app.use(pinia)
     app.use(router)
-    app.use(i18n)
 
     const html = await renderToString(app)
     expect(html).toContain('流量与到期')
@@ -364,7 +362,7 @@ describe('TrafficConfigDialog 未修改字段原样提交', () => {
       render: () => h(TrafficConfigDialog, { open: true, node, onSave }),
     })
     app.use(createPinia())
-    app.use(i18n)
+
     app.mixin({
       serverPrefetch() {
         const internal = (this as unknown as { $?: { type?: unknown; exposed?: unknown } }).$

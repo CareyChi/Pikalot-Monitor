@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkDialog, PkTable, PkToast } from '../../ui'
 import ApiTokenFormDialog from '../components/ApiTokenFormDialog.vue'
 import SettingsTabs from '../components/SettingsTabs.vue'
@@ -12,7 +12,6 @@ import { useToast } from '../useToast'
 import ResourceFormError from '../components/ResourceFormError.vue'
 import '../resourceForms.css'
 
-const { t } = useI18n()
 const controller = createApiTokensController(useAdminHttp())
 const toast = useToast()
 const createOpen = ref(false)

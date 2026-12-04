@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { createSSRApp, h, type Component } from 'vue'
 import { renderToString, type SSRContext } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { i18n } from '../i18n'
+import { text as getText } from '../copy'
 import { ApiError } from '../shared'
 import ServiceFormDialog from './components/ServiceFormDialog.vue'
 import ServicesPage from './pages/ServicesPage.vue'
@@ -79,7 +79,7 @@ function dataResponse(path: string): Promise<unknown> {
 async function renderComponent<T>(component: Component, props: Record<string, unknown> = {}, load = false) {
   let vm: T | null = null
   const app = createSSRApp({ render: () => h(component, props) })
-  app.use(i18n)
+
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -109,7 +109,6 @@ beforeEach(() => {
   pageHttp.get.mockImplementation(dataResponse)
   pageHttp.post.mockReset()
   pageHttp.put.mockReset()
-  i18n.global.locale.value = 'zh-CN'
 })
 
 describe('P5 服务通知和触发字段', () => {
@@ -195,16 +194,15 @@ describe('P5 服务通知和触发字段', () => {
     expect(changed).toHaveBeenCalledWith(false)
   })
 
-  test.each(['zh-CN', 'en'] as const)('服务表单 %s 呈现新增字段，列表增加正式要求的 4 列', async (locale) => {
-    i18n.global.locale.value = locale
+  test('服务表单 呈现新增字段，列表增加正式要求的 4 列', async () => {
     const form = await renderComponent(ServiceFormDialog, {
       open: true, service: serviceWithNotifications(), groups: [group], servers: [], defaults, onSubmitService: vi.fn(),
     })
     for (const id of ['service-notification-group', 'service-max_latency_ms', 'service-min_latency_ms', 'service-failure_task_ids', 'service-recover_task_ids']) expect(form.html).toContain(`id="${id}"`)
-    for (const key of ['notifyFailure', 'notifyLatency', 'enableTriggerTasks']) expect(form.html).toContain(i18n.global.t(`services.fields.${key}`))
+    for (const key of ['notifyFailure', 'notifyLatency', 'enableTriggerTasks']) expect(form.html).toContain(getText(`services.fields.${key}`))
     expect(form.html).toContain('value="4, 5"')
     const page = await renderComponent(ServicesPage, {}, true)
-    for (const key of ['notificationGroup', 'trigger', 'failureTasks', 'recoverTasks']) expect(page.html).toContain(i18n.global.t(`services.columns.${key}`))
+    for (const key of ['notificationGroup', 'trigger', 'failureTasks', 'recoverTasks']) expect(page.html).toContain(getText(`services.columns.${key}`))
     expect(page.html.match(/<th(?:\s|>)/g)).toHaveLength(15)
     expect(page.html).toContain('4,5')
     expect(page.html).toContain('Example HTTPS')

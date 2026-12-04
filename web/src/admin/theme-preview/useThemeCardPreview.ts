@@ -11,7 +11,6 @@ import {
   type Ref,
   type ShallowRef,
 } from 'vue'
-import { locale as i18nLocale } from '../../i18n'
 import BaseNodeCard from '../../public/slots/BaseNodeCard.vue'
 import { loadInstalledTheme } from '../../public/themeLoader'
 import type { NodeView, ThemeSettings } from '../../theme-sdk'
@@ -103,9 +102,7 @@ export function useThemeCardPreview(props: UseThemeCardPreviewProps): UseThemeCa
   )
 
   const sample = computed(() =>
-    generatePreviewSample(resolvedSettings.value, {
-      locale: i18nLocale.value,
-    }),
+    generatePreviewSample(resolvedSettings.value),
   )
 
   const sampleNodes = computed(() => sample.value.nodes)

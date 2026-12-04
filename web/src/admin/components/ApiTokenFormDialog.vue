@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../../copy'
 import { PkButton, PkCheckbox, PkDialog, PkInput, PkTextarea } from '../../ui'
 import { API_TOKEN_SCOPES, buildApiTokenPayload, createApiTokenForm, validateApiTokenForm, type ApiTokenCreatePayload, type CreatedApiToken } from '../apiTokens'
 import { formatApiError } from '../errors'
@@ -16,7 +16,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   created: []
 }>()
-const { t } = useI18n()
 const form = reactive(createApiTokenForm())
 const submitting = ref(false)
 const formError = ref('')

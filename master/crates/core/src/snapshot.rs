@@ -11,7 +11,6 @@ use std::collections::{hash_map::Entry, HashMap, HashSet};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicSiteSettings {
     pub site_name: String,
-    pub language: String,
     pub custom_code: String,
     pub hide_footer: bool,
     pub theme_fallback_enabled: bool,
@@ -53,7 +52,6 @@ pub struct PublicSnapshotSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthSiteSettings {
     pub site_name: String,
-    pub language: String,
     pub custom_code: String,
     pub hide_footer: bool,
     pub dashboard_custom_code: String,
@@ -214,7 +212,6 @@ pub async fn load_public_snapshot_source(database: &Database) -> Result<PublicSn
         .read(|connection| {
             let site = PublicSiteSettings {
                 site_name: read_setting_string(connection, "site_name")?,
-                language: read_setting_string(connection, "language")?,
                 custom_code: read_setting_string(connection, "custom_code")?,
                 hide_footer: read_setting_bool(connection, "hide_footer")?,
                 theme_fallback_enabled: read_setting_bool(connection, "theme_fallback_enabled")?,
@@ -253,7 +250,6 @@ pub async fn load_auth_snapshot_source(database: &Database) -> Result<AuthSnapsh
         .read(move |connection| {
             let site = AuthSiteSettings {
                 site_name: read_setting_string(connection, "site_name")?,
-                language: read_setting_string(connection, "language")?,
                 custom_code: read_setting_string(connection, "custom_code")?,
                 hide_footer: read_setting_bool(connection, "hide_footer")?,
                 dashboard_custom_code: read_setting_string(connection, "dashboard_custom_code")?,

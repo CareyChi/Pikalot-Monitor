@@ -155,7 +155,6 @@ function createFakeDomRenderer() {
 describe('DetailExtra 与根节点设计变量同步', () => {
   test('DetailExtra 在主题上下文中正常渲染挂载位', async () => {
     const ctx = {
-      locale: ref<'zh-CN' | 'en'>('zh-CN'),
       settings: ref<ThemeSettings>({ cardRadius: 8, lightCard: '#f8fafc' }),
       nodes: ref([]),
       ensureNodesLoaded: () => {},
@@ -185,7 +184,6 @@ describe('DetailExtra 与根节点设计变量同步', () => {
     const showSecond = ref(false)
 
     const ctx = {
-      locale: ref<'zh-CN' | 'en'>('zh-CN'),
       settings,
       nodes: ref([]),
       ensureNodesLoaded: () => {},

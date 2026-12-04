@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { text as t } from '../copy'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { ChevronDown, Menu, X } from '@lucide/vue'
 import { useSessionStore } from '../shared'
@@ -22,7 +22,6 @@ import {
   type AdminSection,
 } from './navigation'
 
-const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
