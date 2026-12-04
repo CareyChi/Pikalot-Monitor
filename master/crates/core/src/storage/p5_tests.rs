@@ -105,7 +105,7 @@ fn p5_upgrade_preserves_v3_data_and_changes_migration_check() {
     connection.execute(TEST_NODE, []).unwrap();
     connection
         .execute(
-            "INSERT INTO settings (key, value) VALUES ('fixture', 'true')",
+            "INSERT INTO settings (key, value) VALUES ('fixture', 'true'), ('language', '\"en\"')",
             [],
         )
         .unwrap();
@@ -125,8 +125,14 @@ fn p5_upgrade_preserves_v3_data_and_changes_migration_check() {
                 |row| { row.get::<_, i64>(0) }
             )
             .unwrap(),
-        8
+        9
     );
+    assert!(texts(
+        &connection,
+        "SELECT value FROM settings WHERE key = 'language'",
+        &[]
+    )
+    .is_empty());
     let after = texts(
         &connection,
         "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",

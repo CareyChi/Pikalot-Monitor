@@ -67,7 +67,7 @@ fn p5_cli_check_lists_each_pending_database_without_creating_it() {
             .query_row("SELECT max(version) FROM schema_migrations_core", [], |r| r
                 .get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert_eq!(
         connection
@@ -166,7 +166,7 @@ fn implicit_history_creation_is_compatible_with_legacy_upgrade_manager() {
     {
         let connection = open_writable(&main).unwrap();
         connection
-            .execute("DELETE FROM schema_migrations_core WHERE version = 8", [])
+            .execute("DELETE FROM schema_migrations_core WHERE version >= 8", [])
             .unwrap();
     }
 
