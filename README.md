@@ -18,41 +18,43 @@ Alpine 若当前是 `ash`，先输入 `bash`。
 
 #### 主控
 
-**GitHub 原链**
+**安装**
 
-安装
+GitHub 原链
 
 ```bash
 s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install master
 ```
 
-更新
-
-```bash
-s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master
-```
-
-卸载
-
-```bash
-s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall master --yes
-```
-
-**GitHub 镜像**
-
-安装
+GitHub 镜像
 
 ```bash
 s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install master
 ```
 
-更新
+**更新**
+
+GitHub 原链
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master
+```
+
+GitHub 镜像
 
 ```bash
 s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master
 ```
 
-卸载
+**卸载**
+
+GitHub 原链
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall master --yes
+```
+
+GitHub 镜像
 
 ```bash
 s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall master --yes
@@ -60,41 +62,43 @@ s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/P
 
 #### 节点端
 
-**GitHub 原链**
+**安装**
 
-安装
+GitHub 原链
 
 ```bash
 s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install agent
 ```
 
-更新
-
-```bash
-s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent
-```
-
-卸载
-
-```bash
-s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall agent --yes
-```
-
-**GitHub 镜像**
-
-安装
+GitHub 镜像
 
 ```bash
 s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") --interactive-install agent
 ```
 
-更新
+**更新**
+
+GitHub 原链
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent
+```
+
+GitHub 镜像
 
 ```bash
 s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent
 ```
 
-卸载
+**卸载**
+
+GitHub 原链
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall agent --yes
+```
+
+GitHub 镜像
 
 ```bash
 s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") uninstall agent --yes
@@ -104,41 +108,43 @@ s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/P
 
 在管理员 PowerShell 中执行。
 
-**GitHub 原链**
+**安装**
 
-安装
+GitHub 原链
 
 ```powershell
 & { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('--interactive-install','agent') }
 ```
 
-更新
-
-```powershell
-& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent') }
-```
-
-卸载
-
-```powershell
-& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('uninstall','agent','--yes') }
-```
-
-**GitHub 镜像**
-
-安装
+GitHub 镜像
 
 ```powershell
 & { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('--interactive-install','agent') }
 ```
 
-更新
+**更新**
+
+GitHub 原链
+
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent') }
+```
+
+GitHub 镜像
 
 ```powershell
 & { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent') }
 ```
 
-卸载
+**卸载**
+
+GitHub 原链
+
+```powershell
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('uninstall','agent','--yes') }
+```
+
+GitHub 镜像
 
 ```powershell
 & { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('uninstall','agent','--yes') }

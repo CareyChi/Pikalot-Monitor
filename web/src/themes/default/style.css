@@ -99,6 +99,10 @@
   grid-template-columns: minmax(0, 1fr) auto minmax(132px, 0.95fr);
 }
 
+.pk-theme .pk-default-card__row--cols-mn > .pk-default-card__metrics {
+  margin-inline-end: 14px;
+}
+
 .pk-theme .pk-default-card__row--cols-nm {
   grid-template-columns: minmax(0, 1fr) minmax(132px, 1.1fr) auto;
 }
@@ -644,6 +648,10 @@
   .pk-theme .pk-default-card__row--cols-mn,
   .pk-theme .pk-default-card__row--cols-nm {
     grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .pk-theme .pk-default-card__row--cols-mn > .pk-default-card__metrics {
+    margin-inline-end: 12px;
   }
 
   .pk-theme .pk-default-card__row--with-billing .pk-default-card__row-block {
