@@ -843,6 +843,23 @@
   }
 }
 
+.pk-theme[data-pk-theme='default'],
 .pk-theme:has(.pk-default-overview) {
   --pk-container-public: 1080px;
+}
+
+.pk-theme[data-pk-theme='default'] .pk-node-detail {
+  padding-inline: var(--pk-space-4);
+}
+
+@media (min-width: 1024px) {
+  .pk-theme[data-pk-theme='default'] .pk-detail-charts .pk-chart-card {
+    padding-inline: calc(var(--pk-space-4) - clamp(0px, calc(100vw - var(--pk-container-public)), 40px) / 6);
+  }
+}
+
+@media (max-width: 639px) {
+  .pk-theme[data-pk-theme='default'] .pk-detail-charts .pk-chart-card {
+    padding-inline: var(--pk-space-3);
+  }
 }

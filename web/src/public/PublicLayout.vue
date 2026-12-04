@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import { useSessionStore } from '../shared'
 import { provideThemeContext } from '../theme-sdk/context'
+import defaultTheme from '../themes/default'
 import ThemeErrorPage from './components/ThemeErrorPage.vue'
 import {
   applyDocumentTitle,
@@ -106,6 +107,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     :class="[{ 'pk-theme': host.themeStatus.value !== 'error' }, 'pk-public-shell']"
+    :data-pk-theme="host.activeTheme.value === defaultTheme ? 'default' : undefined"
   >
     <ThemeErrorPage v-if="host.themeStatus.value === 'error'" />
     <template v-else>
