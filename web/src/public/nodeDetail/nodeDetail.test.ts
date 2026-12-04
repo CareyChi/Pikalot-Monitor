@@ -435,7 +435,8 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     for (const label of ['区域', '启动时间', '内存', '磁盘', '版本']) {
       expect(guestHeader).not.toContain(label)
     }
-    expect(html).toContain('pk-tabs--sliding')
+    expect(html.match(/pk-tabs--sliding/g)).toHaveLength(1)
+    expect(html).not.toContain('pk-resource-history-toolbar')
     expect(html.slice(html.indexOf('pk-detail-charts'))).toContain('上传')
     expect(html.slice(html.indexOf('pk-detail-charts'))).toContain('下载')
     expect(html).toContain('debian')

@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { computed, createSSRApp, effectScope, h, ref, shallowRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import type { NodeView, ResourceHistoryData, ResourceHistoryState } from '../../theme-sdk'
+import type { NodeView, ResourceHistoryData, ResourceHistoryState, ThemeSettings } from '../../theme-sdk'
 import type { HistoryRange, SessionMode } from '../../theme-sdk/parse'
 import { RESOURCE_METRICS } from '../../theme-sdk/resourceHistory'
 import NodeDetailPage from '../pages/NodeDetailPage.vue'
@@ -57,6 +57,8 @@ async function renderPage(options: {
   range?: string
   tab?: 'detail' | 'network'
   state?: ResourceHistoryState
+  themeId?: string
+  settings?: ThemeSettings
 }) {
   const state = ref<ResourceHistoryState>(options.state ?? { status: 'ready', data: historyData() })
   const getHistory = vi.fn(() => state)
@@ -67,7 +69,11 @@ async function renderPage(options: {
     site: ref({ name: 'Fixture Monitor', resourceHistory: options.enabled }),
     nodes: ref([node()]),
     slots: shallowRef({ DetailExtra: { render: () => null } }),
-    themeContext: { getResourceHistory: getHistory },
+    themeContext: {
+      getResourceHistory: getHistory,
+      hostTheme: ref({ id: options.themeId ?? 'default' }),
+      settings: ref(options.settings ?? {}),
+    },
   } as unknown as PublicThemeHost
   const router = createRouter({
     history: createMemoryHistory(),
@@ -218,16 +224,18 @@ describe('P5 resource history chart data', () => {
 describe('P5 node resource history UI', () => {
   test.each([
     ['guest', true],
+    ['guest', false],
     ['auth', false],
   ] as const)('%s with enabled=%s can only select realtime', async (mode, enabled) => {
     const result = await renderPage({ mode, enabled, range: '7d' })
     expect(result.vm.resourceRange).toBe('realtime')
     if (enabled) expect(result.getHistory).toHaveBeenLastCalledWith(1, '1d')
     else expect(result.getHistory).not.toHaveBeenCalled()
-    expect(result.html).toContain('资源时间范围')
+    expect(result.html.includes('资源时间范围')).toBe(mode === 'auth')
+    expect(result.html.includes('pk-resource-history-toolbar')).toBe(mode === 'auth')
     const historyButtons = [...result.html.matchAll(/<button[^>]*role="tab"[^>]*>[\s\S]*?<\/button>/g)]
       .map((match) => match[0]).filter((button) => /7 天|30 天/.test(button))
-    expect(historyButtons).toHaveLength(2)
+    expect(historyButtons).toHaveLength(mode === 'auth' ? 2 : 0)
     expect(result.html).not.toContain('1 天')
     expect(historyButtons.every((button) => button.includes('disabled'))).toBe(true)
     expect(result.charts).toHaveLength(6)
@@ -238,13 +246,39 @@ describe('P5 node resource history UI', () => {
     const guest = await renderPage({ mode: 'guest', enabled: false, tab: 'network', range: '7d' })
     expect(guest.vm.resourceRange).toBe('realtime')
     expect(guest.vm.networkRange).toBe('1d')
-    expect(guest.html).toContain('实时')
+    expect(guest.html).not.toContain('资源时间范围')
+    expect(guest.html).not.toContain('7 天')
+    expect(guest.html).not.toContain('30 天')
     expect(guest.html).not.toContain('1 天')
     expect(guest.html).toContain('削峰')
     const auth = await renderPage({ mode: 'auth', enabled: false, tab: 'network', range: '30d' })
     expect(auth.vm.networkRange).toBe('30d')
+    expect(auth.html).toContain('资源时间范围')
     expect(auth.html).toContain('30 天')
     expect(auth.charts).toHaveLength(0)
+  })
+
+  test.each([
+    ['guest', false],
+    ['auth', false],
+    ['guest', true],
+    ['auth', true],
+  ] as const)('default theme %s peak shaving visibility=%s', async (mode, visible) => {
+    const result = await renderPage({
+      mode, enabled: true, tab: 'network', settings: { showPeakShavingSwitch: visible },
+    })
+    expect(result.html.includes('削峰')).toBe(visible)
+    expect(result.html.includes('pk-resource-history-toolbar')).toBe(visible || mode === 'auth')
+    expect(result.html.includes('资源时间范围')).toBe(mode === 'auth')
+    expect(result.vm.networkRange).toBe('1d')
+  })
+
+  test('other themes retain the network peak shaving switch', async () => {
+    const result = await renderPage({
+      mode: 'guest', enabled: true, tab: 'network', themeId: 'custom',
+      settings: { showPeakShavingSwitch: false },
+    })
+    expect(result.html).toContain('削峰')
   })
 
   test('authenticated history renders six charts with byte capacity and current-value headers', async () => {
@@ -271,6 +305,10 @@ describe('P5 node resource history UI', () => {
     [{ status: 'ready', data: historyData(true) }, '暂无资源历史数据'],
     [{ status: 'absent', data: null }, '资源历史不可用'],
   ] as const)('renders independent state %j without showing real-time data as history', async (state, text) => {
+    const guest = await renderPage({ mode: 'guest', enabled: true, state: state as ResourceHistoryState })
+    expect(guest.html).toContain(text)
+    expect(guest.html).not.toContain('资源时间范围')
+    expect(guest.charts[0]!.data).toEqual([[], []])
     const result = await renderPage({ mode: 'auth', enabled: true, range: 'realtime', state: state as ResourceHistoryState })
     expect(result.html).toContain(text)
     expect(result.charts[0]!.data).toEqual([[], []])

@@ -9,6 +9,7 @@
   "settingsSchema": [
     { "key": "showOverviewTrafficTotals", "label": "显示顶部网络累计流量", "type": "boolean", "default": true },
     { "key": "overviewTrafficTotalsAdminOnly", "label": "仅向管理员展示累计流量", "type": "boolean", "default": false },
+    { "key": "showPeakShavingSwitch", "label": "显示削峰开关", "type": "boolean", "default": true },
     {
       "key": "cardBlocks",
       "label": "卡片区块",

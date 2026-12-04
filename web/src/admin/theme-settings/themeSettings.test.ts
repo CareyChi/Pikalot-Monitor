@@ -541,6 +541,18 @@ describe('ThemeSettingsForm 渲染与 serverErrors 定位', () => {
     expect(validateThemeSettings(defaultSchema, disabledSettings, true)).toEqual([])
   })
 
+  it('默认主题削峰开关默认显示且可独立配置', async () => {
+    const defaults = buildDefaultThemeSettings()
+    expect(defaults.showPeakShavingSwitch).toBe(true)
+    for (const showPeakShavingSwitch of [true, false]) {
+      const settings = { ...defaults, showPeakShavingSwitch }
+      const html = await renderForm({ schema: defaultSchema, modelValue: settings, isBuiltinDefault: true })
+      expect(html).toContain('data-field-key="showPeakShavingSwitch"')
+      expect(html).toContain('显示削峰开关')
+      expect(validateThemeSettings(defaultSchema, settings, true)).toEqual([])
+    }
+  })
+
   it('issuesToErrorMap 将校验问题转换为当前语言文案映射', () => {
     const map = issuesToErrorMap(
       [

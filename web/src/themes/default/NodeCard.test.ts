@@ -112,6 +112,7 @@ describe('默认主题清单与槽位注册', () => {
     expect(settingsSchema.map((item) => item.key)).toEqual([
       'showOverviewTrafficTotals',
       'overviewTrafficTotalsAdminOnly',
+      'showPeakShavingSwitch',
       'cardBlocks',
       'lightBackground',
       'lightForeground',

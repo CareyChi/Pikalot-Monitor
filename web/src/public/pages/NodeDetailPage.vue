@@ -118,6 +118,18 @@ const resourceRangeItems = computed<TabItem[]>(() => [
   { value: '30d', label: t('resourceHistory.range30d'), disabled: !canViewHistory.value },
 ])
 const isResourceHistory = computed(() => host.site.value?.resourceHistory === true)
+const showResourceHistoryStatus = computed(() =>
+  activeTab.value === 'detail' && isResourceHistory.value &&
+  (resourceHistoryState.value.status !== 'ready' || !hasResourceHistory.value),
+)
+const showPeakShavingControl = computed(() =>
+  activeTab.value === 'network' &&
+  (host.themeContext.hostTheme.value?.id !== 'default' ||
+    host.themeContext.settings.value.showPeakShavingSwitch !== false),
+)
+const showHistoryToolbar = computed(() =>
+  isAuthenticated.value || showPeakShavingControl.value || showResourceHistoryStatus.value,
+)
 let historyRefresh: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   historyRefresh = setInterval(() => {
@@ -319,7 +331,10 @@ function goHome(): void {
         </div>
       </section>
 
-      <div class="pk-detail-tabs-divider">
+      <div
+        class="pk-detail-tabs-divider"
+        :class="{ 'pk-detail-tabs-divider--with-toolbar': showHistoryToolbar }"
+      >
         <span
           class="pk-detail-tabs-line"
           aria-hidden="true"
@@ -337,8 +352,12 @@ function goHome(): void {
         />
       </div>
 
-      <div class="pk-resource-history-toolbar">
+      <div
+        v-if="showHistoryToolbar"
+        class="pk-resource-history-toolbar"
+      >
         <PkTabs
+          v-if="isAuthenticated"
           sliding
           :model-value="resourceRange"
           :items="resourceRangeItems"
@@ -346,11 +365,11 @@ function goHome(): void {
           @update:model-value="selectResourceRange"
         />
         <PkSwitch
-          v-if="activeTab === 'network'"
+          v-if="showPeakShavingControl"
           v-model="peakShaving"
           :label="t('nodeDetail.network.peakShaving')"
         />
-        <template v-else-if="isResourceHistory">
+        <template v-else-if="showResourceHistoryStatus">
           <span
             v-if="resourceHistoryState.status === 'loading'"
             class="pk-resource-history-status"
@@ -566,7 +585,7 @@ function goHome(): void {
         :node-id="currentNode.id"
         :node-name="currentNode.name"
         :range="networkRange"
-        :peak-shaving="peakShaving"
+        :peak-shaving="showPeakShavingControl && peakShaving"
       />
 
       <section class="pk-detail-extra">
@@ -736,11 +755,14 @@ function goHome(): void {
 }
 
 .pk-detail-tabs-divider {
-  margin-bottom: calc(0.5px - var(--pk-tabs-height) / 2);
   display: flex;
   align-items: center;
   gap: var(--pk-space-4);
   min-width: 0;
+}
+
+.pk-detail-tabs-divider--with-toolbar {
+  margin-bottom: calc(0.5px - var(--pk-tabs-height) / 2);
 }
 
 .pk-detail-tabs-line {
