@@ -427,6 +427,17 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     expect(html).toContain('Example Alpha')
     expect(html).toContain('离线')
     expect(html).not.toContain('版本')
+    const guestHeader = html.slice(html.indexOf('pk-detail-header'), html.indexOf('pk-detail-tabs-divider'))
+    expect(guestHeader).toContain('pk-detail-uptime')
+    expect(guestHeader).not.toContain('pk-region-flag')
+    expect(guestHeader).not.toContain('上传')
+    expect(guestHeader).not.toContain('下载')
+    for (const label of ['区域', '启动时间', '内存', '磁盘', '版本']) {
+      expect(guestHeader).not.toContain(label)
+    }
+    expect(html).toContain('pk-tabs--sliding')
+    expect(html.slice(html.indexOf('pk-detail-charts'))).toContain('上传')
+    expect(html.slice(html.indexOf('pk-detail-charts'))).toContain('下载')
     expect(html).toContain('debian')
     expect(html).not.toContain('DemoTag')
     expect(html).toContain('详情')
@@ -437,7 +448,7 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     // DetailExtra 挂载在图表区之后
     expect(html.indexOf('pk-detail-charts')).toBeLessThan(html.indexOf('test-detail-extra-slot'))
 
-    // 登录视图：运行时间与架构之间增加“版本”，系统附带版本号
+    // 登录视图：标题旁显示国旗与运行时间，累计流量仅管理员可见
     const authNode = createFakeNode({
       id: 1,
       name: 'Example Alpha',
@@ -459,22 +470,24 @@ describe('NodeDetailPage 渲染、DetailExtra 挂载与不可见节点跳转', (
     const authHtml = await renderToString(authApp)
 
     expect(authHtml).toContain('在线')
-    expect(authHtml).toContain('版本')
-    expect(authHtml).toContain('0.1.0')
     expect(authHtml).toContain('debian 12')
-    expect(authHtml).toContain('JP')
-    // 第一行字段顺序：状态 -> 启动时间 -> 最后上报时间 -> 运行时间 -> 版本 -> 架构 -> 内存 -> 磁盘 -> 区域
-    const row1Order = ['状态', '启动时间', '最后上报时间', '运行时间', '版本', '架构', '内存', '磁盘', '区域']
-    for (let i = 1; i < row1Order.length; i += 1) {
-      expect(authHtml.indexOf(row1Order[i - 1]!)).toBeLessThan(authHtml.indexOf(row1Order[i]!))
+    const header = authHtml.slice(authHtml.indexOf('pk-detail-header'), authHtml.indexOf('pk-detail-meta'))
+    expect(header).toContain('fi-jp')
+    expect(header.indexOf('Example Alpha')).toBeLessThan(header.indexOf('fi-jp'))
+    expect(header.indexOf('fi-jp')).toBeLessThan(header.indexOf('pk-detail-uptime'))
+    expect(header).toContain(formatUptime(authNode.live.uptime))
+    const meta = authHtml.slice(authHtml.indexOf('pk-detail-meta'), authHtml.indexOf('pk-detail-tabs-divider'))
+    for (const label of ['区域', '启动时间', '运行时间', '内存', '磁盘', '版本', '0.1.0']) {
+      expect(meta).not.toContain(label)
     }
-    // 第二行字段顺序：系统 -> CPU -> Load -> 上传 -> 下载
-    const row2Order = ['系统', 'CPU', 'Load', '上传', '下载']
-    for (let i = 1; i < row2Order.length; i += 1) {
-      expect(authHtml.indexOf(row2Order[i - 1]!)).toBeLessThan(authHtml.indexOf(row2Order[i]!))
+    const rows = meta.split('class="pk-detail-meta-row"').slice(1)
+    expect(rows).toHaveLength(2)
+    for (const [index, labels] of [['状态', '最后上报时间', '架构'], ['系统', 'CPU', 'Load', '上传', '下载']].entries()) {
+      const positions = labels.map((label) => rows[index]!.indexOf(label))
+      expect(positions.every((position) => position >= 0)).toBe(true)
+      expect(positions).toEqual([...positions].sort((a, b) => a - b))
     }
-    // 启动时间、最后上报时间在运行时间左边；Load、上传、下载在 CPU 右边且与系统同行（两行布局）
-    expect(authHtml.match(/class="pk-detail-meta-row"/g)).toHaveLength(2)
+    expect(authHtml.match(/pk-tabs--sliding/g)).toHaveLength(2)
   })
 
   test('首次加载中显示加载指示且不跳转；节点不存在、无效 ID 或退出后隐藏节点不可见时跳回首页', async () => {

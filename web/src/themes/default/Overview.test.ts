@@ -3,6 +3,7 @@ import { createSSRApp, h, ref } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { THEME_CONTEXT_KEY, type ThemeHostContext } from '../../theme-sdk/context'
 import type { ListFilter, Summary } from '../../theme-sdk'
+import { PUBLIC_PAGE_KEY, type PublicPageContext } from '../../theme-sdk/page'
 import Overview from './Overview.vue'
 
 function createHostContext(settings: Record<string, boolean> = {}): { ctx: ThemeHostContext } {
@@ -31,11 +32,12 @@ function createSummary(overrides: Partial<Summary> = {}): Summary {
   }
 }
 
-async function renderOverviewHtml(summary: Summary, settings: Record<string, boolean> = {}): Promise<string> {
+async function renderOverviewHtml(summary: Summary, settings: Record<string, boolean> = {}, mode: 'guest' | 'auth' = 'guest'): Promise<string> {
   const { ctx } = createHostContext(settings)
   const app = createSSRApp({
     provide: {
       [THEME_CONTEXT_KEY as symbol]: ctx,
+      [PUBLIC_PAGE_KEY as symbol]: { mode: ref(mode) } as PublicPageContext,
     },
     render() {
       return h(Overview, { summary })
@@ -58,6 +60,7 @@ async function mountOverview(summary: Summary): Promise<OverviewHandle> {
   const app = createSSRApp({
     provide: {
       [THEME_CONTEXT_KEY as symbol]: ctx,
+      [PUBLIC_PAGE_KEY as symbol]: { mode: ref('guest') } as PublicPageContext,
     },
     render() {
       return h(Overview, { summary })
@@ -93,6 +96,27 @@ describe('默认主题 Overview', () => {
     const html = await renderOverviewHtml(createSummary(), { showOverviewTrafficTotals: false })
     expect(html).not.toContain('pk-default-overview__net-totals')
     expect(html).not.toContain('↑2.00 TiB')
+    expect(html).toContain('1.50 MiB/s')
+    expect(html).toContain('512.00 KiB/s')
+  })
+
+  test.each([
+    [true, false, 'guest', true],
+    [true, false, 'auth', true],
+    [true, true, 'guest', false],
+    [true, true, 'auth', true],
+    [false, true, 'guest', false],
+    [false, true, 'auth', false],
+    [false, false, 'guest', false],
+    [false, false, 'auth', false],
+  ] as const)('累计流量显示=%s、仅管理员=%s、身份=%s', async (show, adminOnly, mode, visible) => {
+    const html = await renderOverviewHtml(createSummary(), {
+      showOverviewTrafficTotals: show,
+      overviewTrafficTotalsAdminOnly: adminOnly,
+    }, mode)
+    expect(html.includes('pk-default-overview__net-totals')).toBe(visible)
+    expect(html.includes('↑2.00 TiB')).toBe(visible)
+    expect(html.includes('↓500.00 GiB')).toBe(visible)
     expect(html).toContain('1.50 MiB/s')
     expect(html).toContain('512.00 KiB/s')
   })

@@ -289,7 +289,6 @@ defineExpose({
   border-radius: var(--pk-radius-pill);
   background-color: var(--pk-card);
   color: var(--pk-foreground);
-  transition: border-color var(--pk-transition-fast) ease, box-shadow var(--pk-transition-fast) ease;
 }
 
 .pk-search-input {
@@ -327,16 +326,16 @@ defineExpose({
   padding: 0;
   border: 0;
   border-radius: var(--pk-radius-pill);
-  background: transparent;
-  color: var(--pk-muted-foreground);
+  --pk-default-control-hover: 0%;
+  background: color-mix(in srgb, transparent, var(--pk-hover-bg) var(--pk-default-control-hover));
+  color: color-mix(in srgb, var(--pk-muted-foreground), var(--pk-foreground) var(--pk-default-control-hover));
   cursor: pointer;
-  transition: color var(--pk-transition-fast) ease, background-color var(--pk-transition-fast) ease;
+  transition: --pk-default-control-hover 150ms ease-out;
 }
 
 .pk-search-clear:hover,
 .pk-search-button:hover {
-  color: var(--pk-foreground);
-  background-color: var(--pk-hover-bg);
+  --pk-default-control-hover: 100%;
 }
 
 .pk-search-clear:focus-visible,
@@ -386,25 +385,27 @@ defineExpose({
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border: 0;
   border-radius: var(--pk-radius-pill);
   background: transparent;
-  color: var(--pk-muted-foreground);
+  --pk-region-active: 0%;
+  --pk-region-hover: 0%;
+  color: color-mix(in srgb, var(--pk-muted-foreground), var(--pk-foreground) var(--pk-region-active));
   font-size: 13px;
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 200ms ease-in-out;
+  transition: --pk-region-active 200ms ease-in-out, --pk-region-hover 150ms ease-out;
 }
 
-.pk-region-tab:hover:not(.pk-region-tab--active) {
-  color: var(--pk-foreground);
+.pk-region-tab:hover {
+  --pk-region-hover: 100%;
 }
 
 .pk-region-tab--active {
-  color: var(--pk-foreground);
+  --pk-region-active: 100%;
 }
 
 .pk-region-tab:focus-visible {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import { TabsIndicator, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import type { TabItem } from './types'
 
 /* 分段标签切换（docs/ui.md §3.4、§4.1、§4.3，基于 Reka UI Tabs） */
@@ -8,10 +8,12 @@ withDefaults(
     modelValue: string
     items: TabItem[]
     fullWidth?: boolean
+    sliding?: boolean
     ariaLabel?: string
   }>(),
   {
     fullWidth: false,
+    sliding: false,
     ariaLabel: '',
   },
 )
@@ -34,7 +36,7 @@ function onUpdateModelValue(value: string | number) {
   >
     <TabsList
       class="pk-tabs"
-      :class="{ 'pk-tabs--full': fullWidth }"
+      :class="{ 'pk-tabs--full': fullWidth, 'pk-tabs--sliding': sliding }"
       :aria-label="ariaLabel || undefined"
     >
       <TabsTrigger
@@ -46,6 +48,11 @@ function onUpdateModelValue(value: string | number) {
       >
         {{ item.label }}
       </TabsTrigger>
+      <TabsIndicator
+        v-if="sliding"
+        class="pk-tabs__indicator"
+        aria-hidden="true"
+      />
     </TabsList>
   </TabsRoot>
 </template>
@@ -97,6 +104,32 @@ function onUpdateModelValue(value: string | number) {
     box-shadow var(--pk-transition-fast) ease;
 }
 
+.pk-tabs--sliding {
+  position: relative;
+}
+
+.pk-tabs--sliding .pk-tabs__item {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  transition: none;
+}
+
+.pk-tabs__indicator {
+  position: absolute;
+  z-index: 0;
+  top: 3px;
+  left: 0;
+  width: var(--reka-tabs-indicator-size);
+  height: var(--reka-tabs-indicator-thickness);
+  transform: translateX(var(--reka-tabs-indicator-position));
+  border-radius: var(--pk-radius-sm);
+  background-color: var(--pk-tab-active-bg);
+  box-shadow: var(--pk-tab-active-shadow);
+  pointer-events: none;
+  transition: transform 150ms ease-out 0ms, width 150ms ease-out 0ms;
+}
+
 .pk-tabs__item:hover:not(:disabled):not([data-state='active']) {
   color: var(--pk-foreground);
 }
@@ -107,7 +140,13 @@ function onUpdateModelValue(value: string | number) {
   box-shadow: var(--pk-tab-active-shadow);
 }
 
-.pk-tabs__item:focus-visible {
+.pk-tabs--sliding:has(.pk-tabs__indicator) .pk-tabs__item[data-state='active'] {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.pk-tabs__item:focus-visible,
+.pk-tabs--sliding:has(.pk-tabs__indicator) .pk-tabs__item:focus-visible {
   outline: none;
   box-shadow: var(--pk-focus-ring);
 }
@@ -115,5 +154,10 @@ function onUpdateModelValue(value: string | number) {
 .pk-tabs__item:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pk-tabs__indicator {
+    transition: none;
+  }
 }
 </style>

@@ -658,7 +658,8 @@ describe('F12 首页地区与搜索偏好记忆及滑动胶囊指示层', () => 
     // 地区胶囊过渡时长为 200ms 且保留 prefers-reduced-motion 降级
     const filterBarSource = readFileSync(new URL('../themes/default/HomeFilterBar.vue', import.meta.url), 'utf8')
     expect(filterBarSource).toContain('transition: transform 200ms ease-in-out, width 200ms ease-in-out;')
-    expect(filterBarSource).toContain('transition: color 200ms ease-in-out;')
+    expect(filterBarSource).toContain('transition: --pk-region-active 200ms ease-in-out, --pk-region-hover 150ms ease-out;')
+    expect(filterBarSource).not.toContain('transition: color')
     expect(filterBarSource).not.toContain('500ms')
     expect(filterBarSource).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.pk-region-tabs__indicator[\s\S]*?transition:\s*none;/)
 

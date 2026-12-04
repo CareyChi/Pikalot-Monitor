@@ -29,8 +29,8 @@ export function initPublicTheme(): void {
 
 export function setPublicThemeMode(next: ThemeMode): void {
   mode.value = next
-  writeStoredThemeMode(next)
   syncTheme()
+  writeStoredThemeMode(next)
 }
 
 export function resetPublicThemeForTest(): void {

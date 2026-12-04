@@ -519,6 +519,28 @@ describe('ThemeSettingsForm 渲染与 serverErrors 定位', () => {
 
   })
 
+  it('默认主题的管理员累计流量开关仅在启用累计流量时显示，并保留设置值', async () => {
+    const defaults = buildDefaultThemeSettings()
+    expect(defaults.showOverviewTrafficTotals).toBe(true)
+    expect(defaults.overviewTrafficTotalsAdminOnly).toBe(false)
+    const enabled = await renderForm({
+      schema: defaultSchema,
+      modelValue: { ...defaults, overviewTrafficTotalsAdminOnly: true },
+      isBuiltinDefault: true,
+    })
+    expect(enabled).toContain('data-field-key="showOverviewTrafficTotals"')
+    expect(enabled).toContain('data-field-key="overviewTrafficTotalsAdminOnly"')
+    const disabledSettings = { ...defaults, showOverviewTrafficTotals: false, overviewTrafficTotalsAdminOnly: true }
+    const disabled = await renderForm({
+      schema: defaultSchema,
+      modelValue: disabledSettings,
+      isBuiltinDefault: true,
+    })
+    expect(disabled).toContain('data-field-key="showOverviewTrafficTotals"')
+    expect(disabled).not.toContain('data-field-key="overviewTrafficTotalsAdminOnly"')
+    expect(validateThemeSettings(defaultSchema, disabledSettings, true)).toEqual([])
+  })
+
   it('issuesToErrorMap 将校验问题转换为当前语言文案映射', () => {
     const map = issuesToErrorMap(
       [

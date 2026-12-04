@@ -3,60 +3,23 @@
 .pk-theme,
 .pk-theme .pk-default-card,
 .pk-theme .pk-default-overview {
-  --pk-background: var(--pk-default-light-background, hsl(var(--pk-background-hsl)));
-  --pk-foreground: var(--pk-default-light-foreground, hsl(var(--pk-foreground-hsl)));
-  --pk-default-foreground-hsl: var(--pk-default-light-foreground-hsl, var(--pk-foreground-hsl));
-  --pk-card: var(--pk-default-light-card, hsl(var(--pk-card-hsl)));
-  --pk-muted: var(--pk-default-light-muted, hsl(var(--pk-muted-hsl)));
-  --pk-muted-foreground: var(
-    --pk-default-light-muted-foreground,
-    hsl(var(--pk-muted-foreground-hsl))
-  );
-  --pk-border: var(--pk-default-light-border, hsl(var(--pk-border-hsl)));
-  --pk-card-ring: var(--pk-default-light-border, #e7e5e4);
-  --pk-primary: var(--pk-default-light-primary, hsl(var(--pk-primary-hsl)));
-  --pk-divider: hsl(var(--pk-default-foreground-hsl) / 0.14);
-}
-
-[data-theme='dark'] .pk-theme,
-.dark .pk-theme,
-[data-theme='dark'] .pk-theme .pk-default-card,
-.dark .pk-theme .pk-default-card,
-[data-theme='dark'] .pk-theme .pk-default-overview,
-.dark .pk-theme .pk-default-overview {
-  --pk-background: var(--pk-default-dark-background, hsl(var(--pk-background-hsl)));
-  --pk-foreground: var(--pk-default-dark-foreground, hsl(var(--pk-foreground-hsl)));
-  --pk-default-foreground-hsl: var(--pk-default-dark-foreground-hsl, var(--pk-foreground-hsl));
-  --pk-card: var(--pk-default-dark-card, hsl(var(--pk-card-hsl)));
-  --pk-muted: var(--pk-default-dark-muted, hsl(var(--pk-muted-hsl)));
-  --pk-muted-foreground: var(
-    --pk-default-dark-muted-foreground,
-    hsl(var(--pk-muted-foreground-hsl))
-  );
-  --pk-border: var(--pk-default-dark-border, hsl(var(--pk-border-hsl)));
-  --pk-card-ring: var(--pk-default-dark-border, #292524);
-  --pk-primary: var(--pk-default-dark-primary, hsl(var(--pk-primary-hsl)));
-  --pk-divider: hsl(var(--pk-default-foreground-hsl) / 0.14);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme,
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-card,
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-overview {
-    --pk-background: var(--pk-default-dark-background, hsl(var(--pk-background-hsl)));
-    --pk-foreground: var(--pk-default-dark-foreground, hsl(var(--pk-foreground-hsl)));
-    --pk-default-foreground-hsl: var(--pk-default-dark-foreground-hsl, var(--pk-foreground-hsl));
-    --pk-card: var(--pk-default-dark-card, hsl(var(--pk-card-hsl)));
-    --pk-muted: var(--pk-default-dark-muted, hsl(var(--pk-muted-hsl)));
-    --pk-muted-foreground: var(
-      --pk-default-dark-muted-foreground,
-      hsl(var(--pk-muted-foreground-hsl))
-    );
-    --pk-border: var(--pk-default-dark-border, hsl(var(--pk-border-hsl)));
-    --pk-card-ring: var(--pk-default-dark-border, #292524);
-    --pk-primary: var(--pk-default-dark-primary, hsl(var(--pk-primary-hsl)));
-    --pk-divider: hsl(var(--pk-default-foreground-hsl) / 0.14);
-  }
+  --pk-background: color-mix(in srgb, var(--pk-default-light-background, #fafafa), var(--pk-default-dark-background, #171411) var(--pk-theme-darkness));
+  --pk-foreground: color-mix(in srgb, var(--pk-default-light-foreground, #0c0a09), var(--pk-default-dark-foreground, #fafaf9) var(--pk-theme-darkness));
+  --pk-card: color-mix(in srgb, var(--pk-default-light-card, #ffffff), var(--pk-default-dark-card, #0c0a09) var(--pk-theme-darkness));
+  --pk-muted: color-mix(in srgb, var(--pk-default-light-muted, #f5f5f4), var(--pk-default-dark-muted, #292524) var(--pk-theme-darkness));
+  --pk-muted-foreground: color-mix(in srgb, var(--pk-default-light-muted-foreground, #78716c), var(--pk-default-dark-muted-foreground, #a8a29e) var(--pk-theme-darkness));
+  --pk-border: color-mix(in srgb, var(--pk-default-light-border, #e7e5e4), var(--pk-default-dark-border, #292524) var(--pk-theme-darkness));
+  --pk-primary: color-mix(in srgb, var(--pk-default-light-primary, #1c1917), var(--pk-default-dark-primary, #fafaf9) var(--pk-theme-darkness));
+  --pk-primary-fg: color-mix(in srgb, #ffffff, #0c0a09 var(--pk-theme-darkness));
+  --pk-card-ring: var(--pk-border);
+  --pk-card-shadow-color: color-mix(in srgb, rgba(231, 229, 228, 0.5), transparent var(--pk-theme-darkness));
+  --pk-card-shadow: 0 4px 6px -1px var(--pk-card-shadow-color), 0 2px 4px -2px var(--pk-card-shadow-color);
+  --pk-divider: color-mix(in srgb, var(--pk-foreground) 14%, transparent);
+  --pk-hover-bg: color-mix(in srgb, rgba(12, 10, 9, 0.05), rgba(250, 250, 249, 0.08) var(--pk-theme-darkness));
+  --pk-overlay: color-mix(in srgb, rgba(12, 10, 9, 0.45), rgba(0, 0, 0, 0.65) var(--pk-theme-darkness));
+  --pk-tab-active-bg: var(--pk-card);
+  --pk-tab-active-shadow: 0 1px 2px 0 color-mix(in srgb, rgba(12, 10, 9, 0.08), rgba(0, 0, 0, 0.35) var(--pk-theme-darkness));
+  --pk-focus-ring: 0 0 0 2px var(--pk-background), 0 0 0 4px var(--pk-primary);
 }
 
 .pk-theme .pk-default-card {
@@ -426,7 +389,7 @@
   flex-wrap: wrap;
   font-size: 11px;
   line-height: 1.4;
-  color: hsl(var(--pk-default-foreground-hsl, var(--pk-foreground-hsl)) / 0.75);
+  color: color-mix(in srgb, var(--pk-foreground) 75%, transparent);
 }
 
 .pk-theme .pk-default-traffic__usage {
@@ -555,74 +518,28 @@
 }
 
 .pk-theme .pk-default-plan__tag--blue {
-  color: #2563eb;
-  background-color: rgba(37, 99, 235, 0.14);
+  color: color-mix(in srgb, #2563eb, #60a5fa var(--pk-theme-darkness));
+  background-color: color-mix(in srgb, rgba(37, 99, 235, 0.14), rgba(96, 165, 250, 0.18) var(--pk-theme-darkness));
 }
 
 .pk-theme .pk-default-plan__tag--green {
-  color: #16a34a;
-  background-color: rgba(34, 197, 94, 0.14);
+  color: color-mix(in srgb, #16a34a, #4ade80 var(--pk-theme-darkness));
+  background-color: color-mix(in srgb, rgba(34, 197, 94, 0.14), rgba(74, 222, 128, 0.18) var(--pk-theme-darkness));
 }
 
 .pk-theme .pk-default-plan__tag--purple {
-  color: #7c3aed;
-  background-color: rgba(124, 58, 237, 0.14);
+  color: color-mix(in srgb, #7c3aed, #c084fc var(--pk-theme-darkness));
+  background-color: color-mix(in srgb, rgba(124, 58, 237, 0.14), rgba(192, 132, 252, 0.18) var(--pk-theme-darkness));
 }
 
 .pk-theme .pk-default-plan__tag--pink {
-  color: #db2777;
-  background-color: rgba(219, 39, 119, 0.14);
+  color: color-mix(in srgb, #db2777, #f472b6 var(--pk-theme-darkness));
+  background-color: color-mix(in srgb, rgba(219, 39, 119, 0.14), rgba(244, 114, 182, 0.18) var(--pk-theme-darkness));
 }
 
 .pk-theme .pk-default-plan__tag--gray {
   color: var(--pk-muted-foreground);
   background-color: rgba(128, 128, 128, 0.16);
-}
-
-[data-theme='dark'] .pk-theme .pk-default-plan__tag--blue,
-.dark .pk-theme .pk-default-plan__tag--blue {
-  color: #60a5fa;
-  background-color: rgba(96, 165, 250, 0.18);
-}
-
-[data-theme='dark'] .pk-theme .pk-default-plan__tag--green,
-.dark .pk-theme .pk-default-plan__tag--green {
-  color: #4ade80;
-  background-color: rgba(74, 222, 128, 0.18);
-}
-
-[data-theme='dark'] .pk-theme .pk-default-plan__tag--purple,
-.dark .pk-theme .pk-default-plan__tag--purple {
-  color: #c084fc;
-  background-color: rgba(192, 132, 252, 0.18);
-}
-
-[data-theme='dark'] .pk-theme .pk-default-plan__tag--pink,
-.dark .pk-theme .pk-default-plan__tag--pink {
-  color: #f472b6;
-  background-color: rgba(244, 114, 182, 0.18);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--blue {
-    color: #60a5fa;
-    background-color: rgba(96, 165, 250, 0.18);
-  }
-
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--green {
-    color: #4ade80;
-    background-color: rgba(74, 222, 128, 0.18);
-  }
-
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--purple {
-    color: #c084fc;
-    background-color: rgba(192, 132, 252, 0.18);
-  }
-
-  :root:not([data-theme='light']):not([data-theme='dark']) .pk-theme .pk-default-plan__tag--pink {
-    color: #f472b6;
-    background-color: rgba(244, 114, 182, 0.18);
-  }
 }
 
 @media (max-width: 1023px) {
@@ -717,9 +634,20 @@
   box-sizing: border-box;
 }
 
+@property --pk-overview-active {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
 .pk-theme .pk-default-overview__card--interactive {
+  --pk-overview-active: 0;
+  --pk-overview-active-color: var(--pk-muted-foreground);
   cursor: pointer;
-  transition: background-color 260ms ease-in-out, color 260ms ease-in-out, box-shadow 260ms ease-in-out;
+  box-shadow: 0 0 0 calc(1px + 1px * var(--pk-overview-active))
+    color-mix(in srgb, var(--pk-card-ring), var(--pk-overview-active-color) calc(var(--pk-overview-active) * 100%)),
+    var(--pk-card-shadow);
+  transition: --pk-overview-active 110ms ease-out 0ms;
 }
 
 .pk-theme .pk-default-overview__card--interactive:focus-visible {
@@ -727,16 +655,18 @@
   box-shadow: var(--pk-focus-ring);
 }
 
-.pk-theme .pk-default-overview__card--active-total {
-  box-shadow: 0 0 0 2px var(--pk-muted-foreground), var(--pk-card-shadow);
-}
-
-.pk-theme .pk-default-overview__card--active-online {
-  box-shadow: 0 0 0 2px var(--pk-online), var(--pk-card-shadow);
-}
-
+.pk-theme .pk-default-overview__card--active-total,
+.pk-theme .pk-default-overview__card--active-online,
 .pk-theme .pk-default-overview__card--active-offline {
-  box-shadow: 0 0 0 2px var(--pk-offline), var(--pk-card-shadow);
+  --pk-overview-active: 1;
+}
+
+.pk-theme .pk-default-overview__card--online {
+  --pk-overview-active-color: var(--pk-online);
+}
+
+.pk-theme .pk-default-overview__card--offline {
+  --pk-overview-active-color: var(--pk-offline);
 }
 
 .pk-theme .pk-default-overview__title {
@@ -840,26 +770,34 @@
   }
 }
 
-/* 默认主题：首页国家/地区标签与搜索框（docs/ui.md §3.2、docs/themes.md §1） */
-.pk-theme {
-  --pk-default-region-bg: #f5f5f4;
-  --pk-default-region-active-bg: #ffffff;
-  --pk-default-region-active-fg: #000000;
-  --pk-default-region-active-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05),
-    0 4px 6px -4px rgba(0, 0, 0, 0.05);
-  --pk-default-region-fg: #a6a09b;
-  --pk-default-region-hover-fg: #0c0a09;
+@property --pk-region-active {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
 }
 
-[data-theme='dark'] .pk-theme,
-.dark .pk-theme {
-  --pk-default-region-bg: #292524;
-  --pk-default-region-active-bg: #44403b;
-  --pk-default-region-active-fg: #ffffff;
-  --pk-default-region-active-shadow: 0 10px 15px -3px rgba(255, 255, 255, 0.05),
-    0 4px 6px -4px rgba(255, 255, 255, 0.05);
-  --pk-default-region-fg: #79716b;
-  --pk-default-region-hover-fg: #fafaf9;
+@property --pk-region-hover {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --pk-default-control-hover {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+/* 默认主题：首页国家/地区标签与搜索框（docs/ui.md §3.2、docs/themes.md §1） */
+.pk-theme {
+  --pk-default-region-bg: color-mix(in srgb, #f5f5f4, #292524 var(--pk-theme-darkness));
+  --pk-default-region-active-bg: color-mix(in srgb, #ffffff, #44403b var(--pk-theme-darkness));
+  --pk-default-region-active-fg: color-mix(in srgb, #000000, #ffffff var(--pk-theme-darkness));
+  --pk-default-region-shadow-color: color-mix(in srgb, rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.05) var(--pk-theme-darkness));
+  --pk-default-region-active-shadow: 0 10px 15px -3px var(--pk-default-region-shadow-color),
+    0 4px 6px -4px var(--pk-default-region-shadow-color);
+  --pk-default-region-fg: color-mix(in srgb, #a6a09b, #79716b var(--pk-theme-darkness));
+  --pk-default-region-hover-fg: color-mix(in srgb, #0c0a09, #fafaf9 var(--pk-theme-darkness));
 }
 
 .pk-theme .pk-search {
@@ -875,7 +813,6 @@
   border-radius: 50px;
   background-color: var(--pk-default-region-bg);
   box-shadow: 0 0 0 1px var(--pk-card-ring), var(--pk-card-shadow);
-  transition: background-color 260ms ease-in-out, box-shadow 260ms ease-in-out;
 }
 
 .pk-theme .pk-region-tabs__indicator {
@@ -889,16 +826,9 @@
   font-size: 13px;
   font-weight: 600;
   line-height: 1.5;
-  color: var(--pk-default-region-fg);
-  transition: color 500ms ease-in-out;
-}
-
-.pk-theme .pk-region-tab:hover:not(.pk-region-tab--active) {
-  color: var(--pk-default-region-hover-fg);
-}
-
-.pk-theme .pk-region-tab--active {
-  color: var(--pk-default-region-active-fg);
+  color: color-mix(in srgb,
+    color-mix(in srgb, var(--pk-default-region-fg), var(--pk-default-region-hover-fg) var(--pk-region-hover)),
+    var(--pk-default-region-active-fg) var(--pk-region-active));
 }
 
 @media (prefers-reduced-motion: reduce) {

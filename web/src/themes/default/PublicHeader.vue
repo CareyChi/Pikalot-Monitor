@@ -186,6 +186,16 @@ defineExpose({
   box-shadow: var(--pk-focus-ring);
 }
 
+.pk-public-header__actions :deep(.pk-button--outline) {
+  --pk-default-control-hover: 0%;
+  background-color: color-mix(in srgb, var(--pk-card), var(--pk-hover-bg) var(--pk-default-control-hover));
+  transition: --pk-default-control-hover 150ms ease-out, opacity var(--pk-transition-fast) ease;
+}
+
+.pk-public-header__actions :deep(.pk-button--outline:hover:not(:disabled)) {
+  --pk-default-control-hover: 100%;
+}
+
 .pk-public-header__actions {
   display: inline-flex;
   align-items: center;

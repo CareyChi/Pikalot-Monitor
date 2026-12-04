@@ -1,7 +1,14 @@
 /* Pikalot Monitor 设计变量（依据 docs/ui.md §2、§3、§4 与 docs/themes.md §1） */
 
+@property --pk-theme-darkness {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+
 :root,
 [data-theme='light'] {
+  --pk-theme-darkness: 0%;
   /* 基础颜色通道（HSL，支持主题覆盖与透明度组合） */
   --pk-background-hsl: 0 0% 98%;
   --pk-foreground-hsl: 20 14.3% 4.1%;
@@ -101,6 +108,7 @@
 
 [data-theme='dark'],
 .dark {
+  --pk-theme-darkness: 100%;
   --pk-background-hsl: 30 15% 8%;
   --pk-foreground-hsl: 60 9.1% 97.8%;
   --pk-card-hsl: 20 14.3% 4.1%;
@@ -125,6 +133,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']):not([data-theme='dark']) {
+    --pk-theme-darkness: 100%;
     --pk-background-hsl: 30 15% 8%;
     --pk-foreground-hsl: 60 9.1% 97.8%;
     --pk-card-hsl: 20 14.3% 4.1%;

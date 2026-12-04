@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useThemeSettings, type ListFilter, type Summary } from '../../theme-sdk'
+import { usePublicPage, useThemeSettings, type ListFilter, type Summary } from '../../theme-sdk'
 import { formatByteRate, formatBytes, formatCount } from './format'
 import { getThemeMessages } from './copy'
 import { buildThemeVarsStyle, useSyncThemeRootVars } from './settings'
@@ -15,6 +15,11 @@ const props = defineProps<{
 
 const overviewEl = ref<HTMLElement | null>(null)
 const themeSettings = useThemeSettings()
+const { mode } = usePublicPage()
+const showTrafficTotals = computed(() =>
+  themeSettings.value.showOverviewTrafficTotals !== false &&
+  (themeSettings.value.overviewTrafficTotalsAdminOnly !== true || mode.value === 'auth'),
+)
 const themeVarsStyle = computed(() => buildThemeVarsStyle(themeSettings.value))
 useSyncThemeRootVars(overviewEl, themeVarsStyle)
 
@@ -63,7 +68,7 @@ defineExpose({ toggleFilter })
 
     <button
       type="button"
-      class="pk-default-overview__card pk-default-overview__card--interactive"
+      class="pk-default-overview__card pk-default-overview__card--interactive pk-default-overview__card--online"
       :class="{ 'pk-default-overview__card--active-online': isOnlineActive }"
       :aria-pressed="isOnlineActive"
       @click="toggleFilter('online')"
@@ -77,7 +82,7 @@ defineExpose({ toggleFilter })
 
     <button
       type="button"
-      class="pk-default-overview__card pk-default-overview__card--interactive"
+      class="pk-default-overview__card pk-default-overview__card--interactive pk-default-overview__card--offline"
       :class="{ 'pk-default-overview__card--active-offline': isOfflineActive }"
       :aria-pressed="isOfflineActive"
       @click="toggleFilter('offline')"
@@ -91,7 +96,7 @@ defineExpose({ toggleFilter })
 
     <div class="pk-default-overview__card pk-default-overview__card--network">
       <div class="pk-default-overview__title">{{ messages.overviewNetwork }}</div>
-      <div v-if="themeSettings.showOverviewTrafficTotals !== false" class="pk-default-overview__net-totals">
+      <div v-if="showTrafficTotals" class="pk-default-overview__net-totals">
         <span class="pk-default-overview__net-up">↑{{ netUpTotalText }}</span>
         <span class="pk-default-overview__net-down">↓{{ netDownTotalText }}</span>
       </div>

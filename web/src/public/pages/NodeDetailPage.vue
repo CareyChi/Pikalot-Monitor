@@ -21,7 +21,6 @@ import {
   formatText,
   formatUptime,
   formatUsagePair,
-  MISSING_VALUE,
 } from '../nodeDetail/format'
 import NetworkTabPanel from '../nodeDetail/NetworkTabPanel.vue'
 import RealtimeChartCard, { type RealtimeSeriesSpec } from '../nodeDetail/RealtimeChartCard.vue'
@@ -230,9 +229,24 @@ function goHome(): void {
         >
           <ArrowLeft :size="15" />
         </button>
-        <h1 class="pk-detail-title">
-          {{ currentNode.name }}
-        </h1>
+        <div class="pk-detail-heading">
+          <h1 class="pk-detail-title">
+            {{ currentNode.name }}
+          </h1>
+          <div class="pk-detail-title-tags">
+            <RegionFlagIcon
+              v-if="regionCode"
+              class="pk-region-flag"
+              :region="regionCode"
+            />
+            <span
+              class="pk-detail-uptime pk-tabular-nums"
+              :aria-label="`${t('nodeDetail.fields.uptime')}：${formatUptime(currentNode.live.uptime)}`"
+            >
+              {{ formatUptime(currentNode.live.uptime) }}
+            </span>
+          </div>
+        </div>
       </header>
 
       <section
@@ -251,33 +265,9 @@ function goHome(): void {
           </div>
 
           <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.bootTime') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatLocalDateTime(currentNode.host.bootTime) }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
             <span class="pk-meta-label">{{ t('nodeDetail.fields.lastReport') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
               {{ formatLocalDateTime(currentNode.lastActive) }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.uptime') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatUptime(currentNode.live.uptime) }}
-            </span>
-          </div>
-
-          <div
-            v-if="isAuthenticated"
-            class="pk-meta-item"
-          >
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.version') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatText(currentNode.agentVersion) }}
             </span>
           </div>
 
@@ -288,33 +278,6 @@ function goHome(): void {
             </span>
           </div>
 
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.memory') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatBinaryBytes(currentNode.host.memTotal) }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.disk') }}</span>
-            <span class="pk-meta-value pk-tabular-nums">
-              {{ formatBinaryBytes(currentNode.host.diskTotal) }}
-            </span>
-          </div>
-
-          <div class="pk-meta-item">
-            <span class="pk-meta-label">{{ t('nodeDetail.fields.region') }}</span>
-            <span class="pk-meta-value pk-meta-region">
-              <template v-if="regionCode">
-                <span>{{ regionCode }}</span>
-                <RegionFlagIcon
-                  class="pk-region-flag"
-                  :region="regionCode"
-                />
-              </template>
-              <template v-else>{{ MISSING_VALUE }}</template>
-            </span>
-          </div>
         </div>
 
         <div class="pk-detail-meta-row">
@@ -339,14 +302,20 @@ function goHome(): void {
             </span>
           </div>
 
-          <div class="pk-meta-item">
+          <div
+            v-if="isAuthenticated"
+            class="pk-meta-item"
+          >
             <span class="pk-meta-label">{{ t('nodeDetail.fields.upload') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
               {{ formatBinaryBytes(currentNode.live.netUpTotal) }}
             </span>
           </div>
 
-          <div class="pk-meta-item">
+          <div
+            v-if="isAuthenticated"
+            class="pk-meta-item"
+          >
             <span class="pk-meta-label">{{ t('nodeDetail.fields.download') }}</span>
             <span class="pk-meta-value pk-tabular-nums">
               {{ formatBinaryBytes(currentNode.live.netDownTotal) }}
@@ -361,6 +330,7 @@ function goHome(): void {
           aria-hidden="true"
         />
         <PkTabs
+          sliding
           :model-value="activeTab"
           :items="detailTabs"
           :aria-label="t('nodeDetail.tabs.label')"
@@ -374,6 +344,7 @@ function goHome(): void {
 
       <div class="pk-resource-history-toolbar">
         <PkTabs
+          sliding
           :model-value="resourceRange"
           :items="resourceRangeItems"
           :aria-label="t('resourceHistory.rangeLabel')"
@@ -625,6 +596,7 @@ function goHome(): void {
   --pk-chart-net-down: var(--pk-badge-purple);
   --pk-chart-tcp: var(--pk-badge-blue);
   --pk-chart-udp: var(--pk-badge-purple);
+  --pk-tabs-height: calc(var(--pk-text-base) * 1.4 + 18px);
 
   width: 100%;
   max-width: var(--pk-container-public);
@@ -672,6 +644,32 @@ function goHome(): void {
 .pk-detail-back:focus-visible {
   outline: none;
   box-shadow: var(--pk-focus-ring);
+}
+
+.pk-detail-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pk-space-1) var(--pk-space-2);
+  min-width: 0;
+}
+
+.pk-detail-title-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pk-space-2);
+  flex-shrink: 0;
+}
+
+.pk-detail-uptime {
+  padding: 2px 8px;
+  border-radius: var(--pk-radius-pill);
+  background-color: var(--pk-muted);
+  color: var(--pk-muted-foreground);
+  font-size: var(--pk-text-sm);
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .pk-detail-title {
@@ -722,15 +720,10 @@ function goHome(): void {
   word-break: break-word;
 }
 
-.pk-meta-region {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--pk-space-1);
-}
-
 .pk-region-flag {
-  font-size: 13px;
+  font-size: var(--pk-text-md);
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .pk-status-pill {
@@ -754,6 +747,7 @@ function goHome(): void {
 }
 
 .pk-detail-tabs-divider {
+  margin-bottom: calc(0.5px - var(--pk-tabs-height) / 2);
   display: flex;
   align-items: center;
   gap: var(--pk-space-4);

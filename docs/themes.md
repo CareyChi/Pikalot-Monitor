@@ -43,6 +43,7 @@
 | 键 | 类型 | 子字段与取值 |
 | --- | --- | --- |
 | `showOverviewTrafficTotals` | `boolean` | 显示顶部网络累计流量，默认 `true`；关闭时保留实时速率 |
+| `overviewTrafficTotalsAdminOnly` | `boolean` | 仅向管理员展示顶部累计流量，默认 `false`；启用累计流量时显示此设置项，关闭累计流量时保留已设值但不显示累计流量 |
 | `cardBlocks` | `list` | `block`（`enum`：`metrics`、`network`、`traffic`）、`visible`（`boolean`）。列表顺序即显示顺序；默认依次为指标、网络信息、流量与到期，全部显示 |
 | `lightBackground`、`lightForeground`、`lightCard`、`lightMuted`、`lightMutedForeground`、`lightBorder`、`lightPrimary` | `color` | 亮色设计变量，对应 [ui.md](ui.md) §2.1 的同名变量，默认值为其十六进制换算 |
 | `darkBackground`、`darkForeground`、`darkCard`、`darkMuted`、`darkMutedForeground`、`darkBorder`、`darkPrimary` | `color` | 暗色设计变量，同上 |

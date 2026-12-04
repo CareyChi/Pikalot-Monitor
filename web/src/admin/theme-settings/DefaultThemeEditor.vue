@@ -106,7 +106,10 @@ const lossRestColor = computed<string>(() => {
 })
 
 const extraSchemaFields = computed<SettingsSchemaItem[]>(() =>
-  props.schema.filter((item) => !BUILTIN_DEFAULT_MANAGED_KEYS.has(item.key)),
+  props.schema.filter((item) =>
+    !BUILTIN_DEFAULT_MANAGED_KEYS.has(item.key) &&
+    (item.key !== 'overviewTrafficTotalsAdminOnly' || props.settings.showOverviewTrafficTotals !== false),
+  ),
 )
 
 interface IndexedLatencyBound {

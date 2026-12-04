@@ -96,7 +96,7 @@ const emptyText = computed(() => {
   width: 100%;
   max-width: var(--pk-container-public);
   margin: 0 auto;
-  padding: var(--pk-space-3) var(--pk-space-4) var(--pk-space-6);
+  padding: var(--pk-space-5) var(--pk-space-4) var(--pk-space-6);
   display: flex;
   flex-direction: column;
   gap: var(--pk-space-5);
@@ -139,6 +139,7 @@ const emptyText = computed(() => {
 
 @media (max-width: 1023px) {
   .pk-home {
+    padding-top: var(--pk-space-4);
     gap: var(--pk-space-4);
   }
 
