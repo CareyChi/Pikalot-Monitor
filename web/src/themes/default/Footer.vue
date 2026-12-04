@@ -1,0 +1,62 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { usePublicPage } from '../../theme-sdk'
+
+defineOptions({ name: 'DefaultFooter' })
+
+const host = usePublicPage()
+
+const panelVersion = computed(() => {
+  const value = host.panelVersion.value?.trim() ?? ''
+  return value.length > 0 ? value : null
+})
+
+const themeInfo = host.themeInfo
+</script>
+
+<template>
+  <footer class="pk-footer-mount pk-footer">
+    <div class="pk-footer__left">
+      <span class="pk-footer__copyright">© Pikalot Monitor</span>
+      <span
+        v-if="panelVersion"
+        class="pk-footer__version"
+      >
+        {{ panelVersion }}
+      </span>
+    </div>
+
+    <div
+      v-if="themeInfo"
+      class="pk-footer__right"
+    >
+      <span class="pk-footer__theme">{{ themeInfo.name }}</span>
+      <span class="pk-footer__theme-version">{{ themeInfo.version }}</span>
+    </div>
+  </footer>
+</template>
+
+<style scoped>
+.pk-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--pk-space-2) var(--pk-space-4);
+  padding: var(--pk-space-4) 0 var(--pk-space-2);
+  font-size: var(--pk-text-sm);
+  line-height: 1.5;
+  color: var(--pk-muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-footer__left,
+.pk-footer__right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pk-space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+</style>

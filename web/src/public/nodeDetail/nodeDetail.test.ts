@@ -135,6 +135,8 @@ function createMockHost(initial: {
   })
 
   const slots = shallowRef<ResolvedThemeSlots>({
+    Home: defineComponent({ render: () => h('div') }),
+    Header: defineComponent({ render: () => h('div') }),
     NodeCard: defineComponent({ render: () => h('div') }),
     Overview: defineComponent({ render: () => h('div') }),
     DetailExtra: DetailExtraStub,

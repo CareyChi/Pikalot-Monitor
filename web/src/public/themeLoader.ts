@@ -39,7 +39,7 @@ export interface LoadInstalledThemeOptions {
   doc?: Document
 }
 
-const VALID_SLOT_KEYS = ['NodeCard', 'Overview', 'DetailExtra', 'Footer'] as const
+const VALID_SLOT_KEYS = ['Home', 'Header', 'NodeCard', 'Overview', 'DetailExtra', 'Footer'] as const
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

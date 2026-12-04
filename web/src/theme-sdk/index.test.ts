@@ -64,6 +64,8 @@ describe('H01 条目 1 与 2：公开导出、函数签名与类型契约', () =
     expectTypeOf(defineTheme).toEqualTypeOf<
       (theme: {
         slots?: {
+          Home?: Component
+          Header?: Component
           NodeCard?: Component
           Overview?: Component
           DetailExtra?: Component
@@ -98,6 +100,8 @@ describe('H01 条目 1 与 2：公开导出、函数签名与类型契约', () =
     expectTypeOf<ThemeSettings>().toEqualTypeOf<Record<string, SettingValue>>()
     expectTypeOf<ThemeDefinition>().toEqualTypeOf<{
       readonly slots: {
+        Home?: Component
+        Header?: Component
         NodeCard?: Component
         Overview?: Component
         DetailExtra?: Component

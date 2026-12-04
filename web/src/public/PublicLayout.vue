@@ -3,7 +3,6 @@ import { nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import { useSessionStore } from '../shared'
 import { provideThemeContext } from '../theme-sdk/context'
-import PublicHeader from './components/PublicHeader.vue'
 import ThemeErrorPage from './components/ThemeErrorPage.vue'
 import {
   applyDocumentTitle,
@@ -118,7 +117,7 @@ onBeforeUnmount(() => {
   >
     <ThemeErrorPage v-if="host.themeStatus.value === 'error'" />
     <template v-else>
-      <PublicHeader />
+      <component :is="host.slots.value.Header" />
       <RouterView />
     </template>
   </div>

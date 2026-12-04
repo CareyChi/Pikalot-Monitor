@@ -2,7 +2,7 @@ import { createSSRApp, h, ref } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, test } from 'vitest'
 import defaultThemeManifest from '../../themes/default/theme.json'
-import { PUBLIC_HOST_KEY, type PublicThemeHost, type PublicThemeStatus } from '../themeHost'
+import { providePublicHost, type PublicThemeHost, type PublicThemeStatus } from '../themeHost'
 import BaseFooterSlot from './BaseFooterSlot.vue'
 
 function makeHostStub(options: {
@@ -36,10 +36,10 @@ function makeHostStub(options: {
 
 async function renderFooter(host: PublicThemeHost): Promise<string> {
   const app = createSSRApp({
-    provide: {
-      [PUBLIC_HOST_KEY as symbol]: host,
+    setup() {
+      providePublicHost(host)
+      return () => h(BaseFooterSlot)
     },
-    render: () => h(BaseFooterSlot),
   })
   return renderToString(app)
 }

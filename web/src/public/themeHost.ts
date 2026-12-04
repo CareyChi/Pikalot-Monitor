@@ -18,6 +18,9 @@ import {
   type ThemeHostContext,
 } from '../theme-sdk/context'
 import type { ExtensionModule, SessionMode } from '../theme-sdk/parse'
+import { PUBLIC_PAGE_KEY } from '../theme-sdk/page'
+import DefaultHome from '../themes/default/HomePage.vue'
+import DefaultHeader from '../themes/default/PublicHeader.vue'
 import defaultTheme from '../themes/default'
 import defaultThemeManifest from '../themes/default/theme.json'
 import {
@@ -37,6 +40,8 @@ import { loadInstalledTheme, type LoadInstalledThemeOptions } from './themeLoade
 export type PublicThemeStatus = 'loading' | 'ready' | 'fallback' | 'error'
 
 export interface ResolvedThemeSlots {
+  readonly Home: Component
+  readonly Header: Component
   readonly NodeCard: Component
   readonly Overview: Component
   readonly DetailExtra: Component
@@ -119,6 +124,15 @@ export const PUBLIC_HOST_KEY: InjectionKey<PublicThemeHost> = Symbol('pikalot-pu
 
 export function providePublicHost(host: PublicThemeHost): void {
   provide(PUBLIC_HOST_KEY, host)
+  provide(PUBLIC_PAGE_KEY, {
+    ...host,
+    siteName: computed(() => host.site.value?.name ?? ''),
+    hideFooter: computed(() => host.site.value?.hideFooter ?? false),
+    themeInfo: computed(() => {
+      const meta = host.themeStatus.value === 'fallback' ? defaultThemeManifest : host.themeContext.hostTheme.value
+      return meta ? { name: meta.name, version: meta.version } : null
+    }),
+  })
 }
 
 export function usePublicHost(): PublicThemeHost {
@@ -455,6 +469,8 @@ export function createPublicThemeHost(options: PublicThemeHostOptions): PublicTh
   })
 
   const slots = computed<ResolvedThemeSlots>(() => ({
+    Home: activeThemeRef.value.slots.Home ?? DefaultHome,
+    Header: activeThemeRef.value.slots.Header ?? DefaultHeader,
     NodeCard: activeThemeRef.value.slots.NodeCard ?? BaseNodeCard,
     Overview: activeThemeRef.value.slots.Overview ?? BaseOverviewSlot,
     DetailExtra: activeThemeRef.value.slots.DetailExtra ?? BaseDetailExtraSlot,

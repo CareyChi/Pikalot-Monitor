@@ -96,7 +96,7 @@
 }
 
 .pk-theme .pk-default-card__row--cols-mn {
-  grid-template-columns: minmax(0, 1fr) auto minmax(132px, 1.1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(132px, 0.9fr);
 }
 
 .pk-theme .pk-default-card__row--cols-nm {
@@ -891,4 +891,8 @@
   .pk-theme .pk-region-tab {
     transition: none;
   }
+}
+
+.pk-theme:has(.pk-default-overview) {
+  --pk-container-public: 1080px;
 }

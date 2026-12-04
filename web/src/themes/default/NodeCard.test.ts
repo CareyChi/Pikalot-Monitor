@@ -141,7 +141,9 @@ describe('默认主题清单与槽位注册', () => {
     expect(defaultTheme.slots.NodeCard).toBe(NodeCard)
     expect(defaultTheme.slots.Overview).toBe(Overview)
     expect(defaultTheme.slots.DetailExtra).toBe(DetailExtra)
-    expect(defaultTheme.slots.Footer).toBeUndefined()
+    expect(defaultTheme.slots.Footer).toBeDefined()
+    expect(defaultTheme.slots.Home).toBeDefined()
+    expect(defaultTheme.slots.Header).toBeDefined()
   })
 
   test('DetailExtra 提供空挂载位', async () => {

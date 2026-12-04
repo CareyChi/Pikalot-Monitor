@@ -49,6 +49,8 @@ function requireHostContext(): ThemeHostContext {
 /** 注册主题槽位组件 */
 export function defineTheme(theme: {
   slots?: {
+    Home?: Component
+    Header?: Component
     NodeCard?: Component
     Overview?: Component
     DetailExtra?: Component
@@ -124,3 +126,13 @@ export const RegionFlag: Component = defineComponent({
     }
   },
 })
+
+export { usePublicPage, type PublicPageContext } from './page'
+export { filterHomeNodes, extractRegionTabs } from '../public/components/nodeFilter'
+export { usePublicTheme } from '../public/theme'
+export { locale, setLocale, type Locale } from '../i18n'
+export { useI18n } from 'vue-i18n'
+export { RouterLink, useRouter } from 'vue-router'
+export { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+export { PkButton, PkDropdownMenu, PkEmpty, PkSpinner, type DropdownMenuItem } from '../ui'
+export { isFromInteractiveDescendant } from '../ui/interaction'

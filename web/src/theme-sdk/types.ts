@@ -13,6 +13,8 @@ export type ThemeSettings = Record<string, SettingValue>
 /** 主题定义结构 */
 export interface ThemeDefinition {
   readonly slots: {
+    Home?: Component
+    Header?: Component
     NodeCard?: Component
     Overview?: Component
     DetailExtra?: Component

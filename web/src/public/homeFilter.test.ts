@@ -8,8 +8,8 @@ import { i18n, setLocale } from '../i18n'
 import { useSessionStore } from '../shared'
 import type { NodeView } from '../theme-sdk'
 import { provideThemeContext } from '../theme-sdk/context'
-import HomeFilterBar, { type IndicatorRect } from './components/HomeFilterBar.vue'
-import PublicHeader from './components/PublicHeader.vue'
+import HomeFilterBar, { type IndicatorRect } from '../themes/default/HomeFilterBar.vue'
+import PublicHeader from '../themes/default/PublicHeader.vue'
 import { extractRegionTabs, filterHomeNodes, matchesNodeSearch } from './components/nodeFilter'
 import HomePage from './pages/HomePage.vue'
 import {
@@ -662,7 +662,7 @@ describe('F12 首页地区与搜索偏好记忆及滑动胶囊指示层', () => 
     expect(handle.indicatorStyle.value.width).toBe('74px')
 
     // 地区胶囊过渡时长为 200ms 且保留 prefers-reduced-motion 降级
-    const filterBarSource = readFileSync(new URL('./components/HomeFilterBar.vue', import.meta.url), 'utf8')
+    const filterBarSource = readFileSync(new URL('../themes/default/HomeFilterBar.vue', import.meta.url), 'utf8')
     expect(filterBarSource).toContain('transition: transform 200ms ease-in-out, width 200ms ease-in-out;')
     expect(filterBarSource).toContain('transition: color 200ms ease-in-out;')
     expect(filterBarSource).not.toContain('500ms')
