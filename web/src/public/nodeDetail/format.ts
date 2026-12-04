@@ -2,7 +2,7 @@ import type { NodeView } from '../../theme-sdk'
 
 export const MISSING_VALUE = '—'
 
-const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const
 
 /** 按 1024 进制格式化字节容量（非 B 单位固定两位小数），缺值返回“—” */
 export function formatBinaryBytes(bytes: number | null | undefined): string {
@@ -25,19 +25,24 @@ export function formatBinaryRate(bytesPerSec: number | null | undefined): string
   return formatted === MISSING_VALUE ? MISSING_VALUE : `${formatted}/s`
 }
 
-/** 格式化纵轴紧凑速率刻度（1024 进制，带 /s） */
-export function formatAxisRate(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
-    return '0 B/s'
+/** 纵轴紧凑容量刻度（1024 进制） */
+export function formatAxisBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B'
   }
-  let value = bytesPerSec
+  let value = bytes
   let unitIndex = 0
   while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
     value /= 1024
     unitIndex += 1
   }
   const text = unitIndex === 0 ? String(Math.round(value)) : Number(value.toFixed(1)).toString()
-  return `${text} ${BYTE_UNITS[unitIndex]}/s`
+  return `${text} ${BYTE_UNITS[unitIndex]}`
+}
+
+/** 纵轴紧凑速率刻度（1024 进制） */
+export function formatAxisRate(bytesPerSec: number): string {
+  return `${formatAxisBytes(bytesPerSec)}/s`
 }
 
 /** 用画布实际绘制的字体测量右对齐标签，换回 CSS 像素后加上轴线间距。 */

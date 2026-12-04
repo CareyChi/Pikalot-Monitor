@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { ArrowLeft } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { text as t } from '../../copy'
 import { useRoute, useRouter } from 'vue-router'
 import { RegionFlagIcon } from '../../shared'
 import type { NodeView } from '../../theme-sdk'
-import { PkButton, PkSpinner, PkTabs, type TabItem } from '../../ui'
+import { PkButton, PkSpinner, PkSwitch, PkTabs, type TabItem } from '../../ui'
 import {
   calcRatioPercent,
   formatAxisRate,
+  formatAxisBytes,
   formatBinaryBytes,
   formatBinaryRate,
   formatCpuInfo,
@@ -79,6 +80,17 @@ watch(
   { immediate: true },
 )
 
+type DetailTab = 'detail' | 'network'
+
+function parseDetailTab(raw: unknown): DetailTab {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return value === 'network' ? 'network' : 'detail'
+}
+
+const activeTab = computed<DetailTab>(() => parseDetailTab(route.query.tab))
+
+const chartSyncKey = useId()
+const peakShaving = ref(false)
 const { datasets } = useRealtimeSamples({
   mode: host.mode,
   nodeId: parsedNodeId,
@@ -96,9 +108,11 @@ const {
   mode: host.mode,
   nodeId: parsedNodeId,
   enabled: computed(() => host.site.value?.resourceHistory === true),
+  networkActive: computed(() => activeTab.value === 'network'),
   getHistory: (nodeId, range) => host.themeContext.getResourceHistory(nodeId, range),
 })
 
+const networkRange = computed(() => resourceRange.value === 'realtime' ? '1d' : resourceRange.value)
 const resourceRangeItems = computed<TabItem[]>(() => [
   { value: 'realtime', label: t('resourceHistory.realtime') },
   { value: '7d', label: t('resourceHistory.range7d'), disabled: !canViewHistory.value },
@@ -147,40 +161,31 @@ const regionCode = computed<string | null>(() => {
 })
 
 const cpuSeries: ReadonlyArray<RealtimeSeriesSpec> = [
-  { colorVar: '--pk-chart-cpu', filled: true, fillOpacity: 0.22 },
+  { label: t('nodeDetail.charts.cpu'), colorVar: '--pk-chart-cpu', filled: true, fillOpacity: 0.22 },
 ]
 
 const memorySeries: ReadonlyArray<RealtimeSeriesSpec> = [
-  { colorVar: '--pk-chart-mem', filled: true, fillOpacity: 0.22 },
-  { colorVar: '--pk-chart-swap', filled: true, fillOpacity: 0.22 },
+  { label: t('nodeDetail.charts.memory'), colorVar: '--pk-chart-mem', filled: true, fillOpacity: 0.22 },
+  { label: t('nodeDetail.charts.swap'), colorVar: '--pk-chart-swap', filled: true, fillOpacity: 0.22 },
 ]
 
 const diskSeries: ReadonlyArray<RealtimeSeriesSpec> = [
-  { colorVar: '--pk-chart-disk', filled: true, fillOpacity: 0.22 },
+  { label: t('nodeDetail.charts.disk'), colorVar: '--pk-chart-disk', filled: true, fillOpacity: 0.22 },
 ]
 
 const processSeries: ReadonlyArray<RealtimeSeriesSpec> = [
-  { colorVar: '--pk-chart-proc', filled: true, fillOpacity: 0.22 },
+  { label: t('nodeDetail.charts.processes'), colorVar: '--pk-chart-proc', filled: true, fillOpacity: 0.22 },
 ]
 
 const networkSeries: ReadonlyArray<RealtimeSeriesSpec> = [
-  { colorVar: '--pk-chart-net-up', filled: false },
-  { colorVar: '--pk-chart-net-down', filled: false },
+  { label: t('nodeDetail.charts.upload'), colorVar: '--pk-chart-net-up', filled: false },
+  { label: t('nodeDetail.charts.download'), colorVar: '--pk-chart-net-down', filled: false },
 ]
 
 const connectionSeries: ReadonlyArray<RealtimeSeriesSpec> = [
-  { colorVar: '--pk-chart-tcp', filled: false },
-  { colorVar: '--pk-chart-udp', filled: false },
+  { label: t('nodeDetail.charts.tcp'), colorVar: '--pk-chart-tcp', filled: false },
+  { label: t('nodeDetail.charts.udp'), colorVar: '--pk-chart-udp', filled: false },
 ]
-
-type DetailTab = 'detail' | 'network'
-
-function parseDetailTab(raw: unknown): DetailTab {
-  const value = Array.isArray(raw) ? raw[0] : raw
-  return value === 'network' ? 'network' : 'detail'
-}
-
-const activeTab = computed<DetailTab>(() => parseDetailTab(route.query.tab))
 
 const detailTabs = computed<TabItem[]>(() => [
   { value: 'detail', label: t('nodeDetail.tabs.detail') },
@@ -367,17 +372,19 @@ function goHome(): void {
         />
       </div>
 
-      <div
-        v-if="activeTab === 'detail'"
-        class="pk-resource-history-toolbar"
-      >
+      <div class="pk-resource-history-toolbar">
         <PkTabs
           :model-value="resourceRange"
           :items="resourceRangeItems"
           :aria-label="t('resourceHistory.rangeLabel')"
           @update:model-value="selectResourceRange"
         />
-        <template v-if="isResourceHistory">
+        <PkSwitch
+          v-if="activeTab === 'network'"
+          v-model="peakShaving"
+          :label="t('nodeDetail.network.peakShaving')"
+        />
+        <template v-else-if="isResourceHistory">
           <span
             v-if="resourceHistoryState.status === 'loading'"
             class="pk-resource-history-status"
@@ -421,6 +428,7 @@ function goHome(): void {
       >
         <!-- 1. CPU -->
         <RealtimeChartCard
+          :sync-key="chartSyncKey"
           :absolute-time="isResourceHistory"
           :data="chartDatasets.cpu"
           :series="cpuSeries"
@@ -440,11 +448,13 @@ function goHome(): void {
 
         <!-- 2. 内存与虚拟内存 -->
         <RealtimeChartCard
+          :sync-key="chartSyncKey"
           :absolute-time="isResourceHistory"
           :data="chartDatasets.memory"
           :series="memorySeries"
           :y-mode="isResourceHistory ? 'adaptive' : 'percent'"
-          :format-y-axis="isResourceHistory ? formatBinaryBytes : undefined"
+          :format-y-axis="isResourceHistory ? formatAxisBytes : undefined"
+          :format-tooltip="isResourceHistory ? formatBinaryBytes : undefined"
         >
           <template #header>
             <div class="pk-chart-legend-group">
@@ -483,6 +493,7 @@ function goHome(): void {
 
         <!-- 3. 磁盘 -->
         <RealtimeChartCard
+          :sync-key="chartSyncKey"
           :absolute-time="isResourceHistory"
           :data="chartDatasets.disk"
           :series="diskSeries"
@@ -508,6 +519,7 @@ function goHome(): void {
 
         <!-- 4. 进程数 -->
         <RealtimeChartCard
+          :sync-key="chartSyncKey"
           :absolute-time="isResourceHistory"
           :data="chartDatasets.processes"
           :series="processSeries"
@@ -524,12 +536,14 @@ function goHome(): void {
 
         <!-- 5. 上传与下载 -->
         <RealtimeChartCard
+          :sync-key="chartSyncKey"
           :absolute-time="isResourceHistory"
           :data="chartDatasets.network"
           :series="networkSeries"
           y-mode="adaptive"
           :min-adaptive-max="1024"
           :format-y-axis="formatAxisRate"
+          :format-tooltip="formatBinaryRate"
         >
           <template #header>
             <div class="pk-chart-legend-group">
@@ -553,6 +567,7 @@ function goHome(): void {
 
         <!-- 6. TCP 与 UDP -->
         <RealtimeChartCard
+          :sync-key="chartSyncKey"
           :absolute-time="isResourceHistory"
           :data="chartDatasets.connections"
           :series="connectionSeries"
@@ -584,7 +599,8 @@ function goHome(): void {
         v-else
         :node-id="currentNode.id"
         :node-name="currentNode.name"
-        :is-authenticated="isAuthenticated"
+        :range="networkRange"
+        :peak-shaving="peakShaving"
       />
 
       <section class="pk-detail-extra">

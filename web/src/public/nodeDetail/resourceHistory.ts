@@ -35,13 +35,14 @@ export interface ResourceHistorySelectionOptions {
   mode: Readonly<Ref<SessionMode>>
   nodeId: Readonly<Ref<number | null>>
   enabled: Readonly<Ref<boolean>>
+  networkActive?: Readonly<Ref<boolean>>
   getHistory(nodeId: number, range: HistoryRange): Readonly<Ref<ResourceHistoryState>>
 }
 
 export function useResourceHistorySelection(options: ResourceHistorySelectionOptions) {
   const range = ref<ResourceRange>('realtime')
   const historyRef: ShallowRef<Readonly<Ref<ResourceHistoryState>> | null> = shallowRef(null)
-  const canViewHistory = computed(() => options.mode.value === 'auth' && options.enabled.value)
+  const canViewHistory = computed(() => options.mode.value === 'auth' && (options.enabled.value || options.networkActive?.value === true))
   const historyState = computed<ResourceHistoryState>(() =>
     historyRef.value?.value ?? { status: 'absent', data: null },
   )
@@ -54,6 +55,10 @@ export function useResourceHistorySelection(options: ResourceHistorySelectionOpt
     },
     { flush: 'sync', immediate: true },
   )
+
+  watch(canViewHistory, (allowed) => {
+    if (!allowed && range.value !== 'realtime') selectRange('realtime')
+  }, { flush: 'sync' })
 
   function loadRange(): void {
     const nodeId = options.nodeId.value

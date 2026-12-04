@@ -1,59 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
 import { text as t } from '../../copy'
 import type { HistoryRange } from '../../theme-sdk/parse'
-import { PkSwitch, PkTabs, type TabItem } from '../../ui'
 import NetworkHistoryContent from './NetworkHistoryContent.vue'
 
-const props = defineProps<{
+defineProps<{
   nodeId: number
   nodeName: string
-  isAuthenticated: boolean
+  range: HistoryRange
+  peakShaving: boolean
 }>()
-
-
-const activeRange = ref<HistoryRange>('1d')
-const peakShaving = ref(false)
-
-const rangeItems = computed<TabItem[]>(() => [
-  {
-    value: '1d',
-    label: t('nodeDetail.network.range1d'),
-  },
-  {
-    value: '7d',
-    label: t('nodeDetail.network.range7d'),
-    disabled: !props.isAuthenticated,
-  },
-  {
-    value: '30d',
-    label: t('nodeDetail.network.range30d'),
-    disabled: !props.isAuthenticated,
-  },
-])
-
-// 游客仅允许查看 1 天范围；退出登录时自动退回 1 天
-watch(
-  () => props.isAuthenticated,
-  (authed) => {
-    if (!authed && activeRange.value !== '1d') {
-      activeRange.value = '1d'
-    }
-  },
-  { immediate: true },
-)
-
-function onRangeChange(value: string): void {
-  if (value !== '1d' && value !== '7d' && value !== '30d') return
-  if (!props.isAuthenticated && value !== '1d') return
-  activeRange.value = value
-}
-
-defineExpose({
-  activeRange,
-  peakShaving,
-  onRangeChange,
-})
 </script>
 
 <template>
@@ -61,24 +16,11 @@ defineExpose({
     class="pk-net-panel"
     :aria-label="t('nodeDetail.tabs.network')"
   >
-    <div class="pk-net-toolbar">
-      <PkTabs
-        :model-value="activeRange"
-        :items="rangeItems"
-        :aria-label="t('nodeDetail.network.rangeLabel')"
-        @update:model-value="onRangeChange"
-      />
-      <PkSwitch
-        v-model="peakShaving"
-        :label="t('nodeDetail.network.peakShaving')"
-      />
-    </div>
-
     <NetworkHistoryContent
-      :key="`${nodeId}:${activeRange}`"
+      :key="`${nodeId}:${range}`"
       :node-id="nodeId"
       :node-name="nodeName"
-      :range="activeRange"
+      :range="range"
       :peak-shaving="peakShaving"
     />
   </section>
@@ -103,12 +45,5 @@ defineExpose({
   flex-direction: column;
   gap: var(--pk-space-3);
   min-width: 0;
-}
-
-.pk-net-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--pk-space-4);
 }
 </style>

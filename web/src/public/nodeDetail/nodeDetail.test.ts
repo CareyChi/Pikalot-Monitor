@@ -239,11 +239,11 @@ describe('节点详情页字段格式化与缺值处理', () => {
 
   test('容量、速率、百分比、Load、系统、CPU 与本地时间按规范格式化并处理缺值', () => {
     expect(formatBinaryBytes(512)).toBe('512 B')
-    expect(formatBinaryBytes(2 * 1024 * 1024 * 1024)).toBe('2.00 GiB')
+    expect(formatBinaryBytes(2 * 1024 * 1024 * 1024)).toBe('2.00 GB')
     expect(formatBinaryBytes(null)).toBe(MISSING_VALUE)
-    expect(formatBinaryRate(1024 * 1024)).toBe('1.00 MiB/s')
+    expect(formatBinaryRate(1024 * 1024)).toBe('1.00 MB/s')
     expect(formatBinaryRate(null)).toBe(MISSING_VALUE)
-    expect(formatUsagePair(1024 * 1024, 2 * 1024 * 1024)).toBe('1.00 MiB / 2.00 MiB')
+    expect(formatUsagePair(1024 * 1024, 2 * 1024 * 1024)).toBe('1.00 MB / 2.00 MB')
     expect(formatUsagePair(1024, null)).toBe(MISSING_VALUE)
 
     expect(formatPercent(21.814, 2)).toBe('21.81%')
@@ -285,10 +285,10 @@ describe('实时图纵轴刻度', () => {
     [Number.NaN, '0 B/s'],
     [Number.POSITIVE_INFINITY, '0 B/s'],
     [1023.75, '1024 B/s'],
-    [1.25 * 1024, '1.3 KiB/s'],
-    [9 * 1024 ** 2, '9 MiB/s'],
-    [18 * 1024 ** 2, '18 MiB/s'],
-    [1.5 * 1024 ** 3, '1.5 GiB/s'],
+    [1.25 * 1024, '1.3 KB/s'],
+    [9 * 1024 ** 2, '9 MB/s'],
+    [18 * 1024 ** 2, '18 MB/s'],
+    [1.5 * 1024 ** 3, '1.5 GB/s'],
   ])('速率 %s 按现有单位与精度显示为 %s', (value, expected) => {
     expect(formatAxisRate(value)).toBe(expected)
   })
@@ -297,10 +297,10 @@ describe('实时图纵轴刻度', () => {
     const canvasFont = '22px Inter'
     const labelWidths = new Map<string, number>([
       ['0 B/s', 47],
-      ['9 MiB/s', 78],
-      ['18 MiB/s', 86],
-      ['512.25 MiB/s', 137],
-      ['1 GiB/s', 72],
+      ['9 MB/s', 78],
+      ['18 MB/s', 86],
+      ['512.25 MB/s', 137],
+      ['1 GB/s', 72],
       ['0%', 25],
       ['50%', 39],
       ['100%', 51],
@@ -319,15 +319,15 @@ describe('实时图纵轴刻度', () => {
         const width = labelWidths.get(label)!
         return {
           width,
-          actualBoundingBoxLeft: label === '512.25 MiB/s' ? 140 : width,
+          actualBoundingBoxLeft: label === '512.25 MB/s' ? 140 : width,
         } as TextMetrics
       }),
     }
     const size = (labels: readonly string[] | null) => measureYAxisSize(ctx, labels, canvasFont, 2, 6)
     expect(size(null)).toBe(46)
     expect(ctx.measureText).not.toHaveBeenCalled()
-    expect(size(['0 B/s', '9 MiB/s', '18 MiB/s'])).toBe(50)
-    expect(size(['0 B/s', '512.25 MiB/s', '1 GiB/s'])).toBe(77)
+    expect(size(['0 B/s', '9 MB/s', '18 MB/s'])).toBe(50)
+    expect(size(['0 B/s', '512.25 MB/s', '1 GB/s'])).toBe(77)
     expect(size(['0%', '50%', '100%'])).toBe(46)
     expect(size(['0', '2000', '4000'])).toBe(46)
     expect(ctx.save).toHaveBeenCalledTimes(4)

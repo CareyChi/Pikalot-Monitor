@@ -424,7 +424,7 @@ describe('网络历史数据整理与图表构建（空、缺测、单选叠加�
 })
 
 describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
-  test('游客只能看 1 天，7 天与 30 天置灰禁用且不发请求；登出后自动退回 1 天；支持中英文与空状态', async () => {
+  test('网络内容使用外部范围并通过游客接口读取每日数据，正确渲染空状态', async () => {
     const requestedUrls: string[] = []
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -438,7 +438,6 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
       return url.startsWith('/api/') ? jsonResponse({ data: body }) : jsonResponse(body)
     })
 
-    // 1. 游客 SSR 检查：7 天、30 天按钮带 disabled，且不发 7d/30d 请求
     const guestCtx = createThemeHostContext({ mode: 'guest', fetcher, autoFetch: false })
     const guestApp = createSSRApp(
       defineComponent({
@@ -448,21 +447,20 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
             h(NetworkTabPanel, {
               nodeId: 1,
               nodeName: 'Demo Node',
-              isAuthenticated: false,
+              range: '1d',
+              peakShaving: false,
             })
         },
       }),
     )
 
     const zhHtml = await renderToString(guestApp)
-    expect(zhHtml).toContain('1 天')
-    expect(zhHtml).toContain('7 天')
-    expect(zhHtml).toContain('30 天')
-    expect(zhHtml).toContain('削峰')
-    expect(zhHtml).toContain('disabled')
+    expect(zhHtml).not.toContain('1 天')
+    expect(zhHtml).not.toContain('7 天')
+    expect(zhHtml).not.toContain('30 天')
     expect(requestedUrls).toEqual(['/data/v1/node/1/net-1d.json'])
 
-    // 等待响应到达后再次 SSR 渲染：正确显示无监测服务空状态（中英文）
+    // 等待响应到达后再次 SSR 渲染空状态
     await vi.waitFor(() => {
       expect(guestCtx.getNodeHistory(1, '1d').value.status).toBe('ready')
     })
@@ -470,50 +468,7 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
     expect(emptyZhHtml).toContain('暂无监控服务')
 
 
-    // 2. NetworkTabPanel 范围限制：游客调用 onRangeChange('7d') 被拒绝；登录后可切 7d，登出后自动退回 1d
-    const panelRef = ref<InstanceType<typeof NetworkTabPanel> | null>(null)
-    const isAuthenticated = ref(false)
-    const renderer = createNoopDomRenderer()
-    const authCtx = createThemeHostContext({ mode: 'guest', fetcher, autoFetch: false })
 
-    const app = renderer.createApp(
-      defineComponent({
-        setup() {
-          provideThemeContext(authCtx)
-          return () =>
-            h(NetworkTabPanel, {
-              ref: panelRef,
-              nodeId: 1,
-              nodeName: 'Demo Node',
-              isAuthenticated: isAuthenticated.value,
-            })
-        },
-      }),
-    )
-
-    app.provide(ssrContextKey, { modules: new Set() })
-    app.mount({ type: 'root', children: [], parent: null })
-    await nextTick()
-
-    expect(panelRef.value?.activeRange).toBe('1d')
-    panelRef.value?.onRangeChange('7d')
-    panelRef.value?.onRangeChange('30d')
-    await nextTick()
-    expect(panelRef.value?.activeRange).toBe('1d')
-
-    // 登录后切到 30d
-    isAuthenticated.value = true
-    await nextTick()
-    panelRef.value?.onRangeChange('30d')
-    await nextTick()
-    expect(panelRef.value?.activeRange).toBe('30d')
-
-    // 退出登录后自动退回 1d
-    isAuthenticated.value = false
-    await nextTick()
-    expect(panelRef.value?.activeRange).toBe('1d')
-
-    app.unmount()
   })
 
   test('快速切换范围与节点时，旧慢响应晚到不得覆盖当前视图结果', async () => {

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import 'uplot/dist/uPlot.min.css'
 import uPlot from 'uplot'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import { PkCard } from '../../ui'
-import { computeAdaptiveMax, measureYAxisSize } from './format'
+import { computeAdaptiveMax, formatLocalDateTime, formatPercent, formatInteger } from './format'
 import { formatResourceTime } from './resourceHistory'
 
 export interface RealtimeSeriesSpec {
+  readonly label: string
   /** CSS 变量名（例如 --pk-chart-cpu），由计算样式解析供 Canvas 绘制 */
   readonly colorVar: string
   /** 是否绘制面积填充 */
@@ -24,16 +25,50 @@ const props = withDefaults(
     formatYAxis?: (val: number) => string
     height?: number
     absoluteTime?: boolean
+    syncKey?: string
+    formatTooltip?: (val: number) => string
   }>(),
   {
     minAdaptiveMax: 10,
     formatYAxis: undefined,
     height: 112,
     absoluteTime: false,
+    syncKey: undefined,
+    formatTooltip: undefined,
   },
 )
 
 const containerRef = ref<HTMLElement | null>(null)
+const hover = ref<{ idx: number; left: number; width: number; top: number } | null>(null)
+const tooltip = computed(() => {
+  const point = hover.value
+  if (!point) return null
+  const time = props.data[0][point.idx]
+  if (time === undefined) return null
+  return {
+    time: formatLocalDateTime(time * 1000),
+    entries: props.series.map((series, index) => {
+      const value = props.data[index + 1]?.[point.idx]
+      return {
+        label: series.label,
+        value: value == null ? '—' : props.formatTooltip
+          ? props.formatTooltip(value)
+          : props.yMode === 'percent' ? formatPercent(value, 1) : formatInteger(value),
+      }
+    }),
+  }
+})
+const tooltipStyle = computed<CSSProperties>(() => {
+  const point = hover.value
+  if (!point) return {}
+  const left = point.left > point.width / 2
+  return {
+    left: `${point.left + (left ? -10 : 10)}px`,
+    top: `${point.top + 5}px`,
+    transform: left ? 'translateX(-100%)' : undefined,
+  }
+})
+
 let chart: uPlot | null = null
 let resizeObserver: ResizeObserver | null = null
 let themeObserver: MutationObserver | null = null
@@ -87,9 +122,11 @@ function buildOptions(el: HTMLElement, width: number): uPlot.Options {
   const axisTextColor = resolveCssColor(el, '--pk-muted-foreground')
   const gridColor = resolveCssColor(el, '--pk-divider')
   const fontFamily = resolveCssColor(el, '--pk-font-sans') || 'system-ui, sans-serif'
-  const axisFontSize = 11
-  const axisFont = `${axisFontSize}px ${fontFamily}`
-  const yAxisGap = 6
+  const axisFontSize = 12
+  const yTicks = (u: uPlot) => {
+    const [min, max] = getYRange(u.data)
+    return [min, min + (max - min) / 2, max]
+  }
 
   const seriesOpts: uPlot.Series[] = [
     {},
@@ -109,24 +146,16 @@ function buildOptions(el: HTMLElement, width: number): uPlot.Options {
   return {
     width: Math.max(width, 160),
     height: props.height,
-    padding: [
-      8,
-      (u) => {
-        if (!props.absoluteTime) return 8
-        const times = props.data[0]
-        const last = times[times.length - 1]
-        if (last === undefined) return 8
-        u.ctx.save()
-        u.ctx.font = axisFont
-        const halfWidth = u.ctx.measureText(formatResourceTime(last)).width / 2
-        u.ctx.restore()
-        return Math.ceil(halfWidth) + 8
-      },
-      0,
-      0,
-    ],
+    padding: [10, 8, 23, 8],
     legend: { show: false },
-    cursor: { show: false },
+    cursor: {
+      show: true,
+      x: true,
+      y: false,
+      drag: { x: false, y: false },
+      points: { show: true, size: 7 },
+      ...(props.syncKey ? { sync: { key: props.syncKey, scales: ['x', null], setSeries: false } } : {}),
+    },
     select: { show: false, left: 0, top: 0, width: 0, height: 0 },
     scales: {
       x: {
@@ -145,46 +174,69 @@ function buildOptions(el: HTMLElement, width: number): uPlot.Options {
         range: (u) => getYRange(u.data),
       },
     },
-    axes: [
-      {
-        stroke: axisTextColor,
-        font: axisFont,
-        size: 22,
-        gap: 4,
-        grid: { show: false },
-        ticks: { show: false },
-        splits: (u) => {
-          const xs = u.data[0]
-          if (!xs || xs.length === 0) return []
-          if (xs.length === 1) return [xs[0]!]
-          return [xs[0]!, xs[xs.length - 1]!]
+    axes: [{ show: false }, { show: false }],
+    hooks: {
+      drawAxes: [
+        (u) => {
+          const { ctx, bbox } = u
+          const ratio = uPlot.pxRatio
+          ctx.save()
+          ctx.strokeStyle = gridColor
+          ctx.lineWidth = ratio
+          ctx.beginPath()
+          for (const value of yTicks(u)) {
+            const y = Math.round(u.valToPos(value, 'y', true)) + (Math.round(ratio) % 2 ? 0.5 : 0)
+            ctx.moveTo(bbox.left, y)
+            ctx.lineTo(bbox.left + bbox.width, y)
+          }
+          ctx.stroke()
+          ctx.restore()
         },
-        values: (u, vals) => {
-          if (props.absoluteTime) return vals.map(formatResourceTime)
-          const xs = u.data[0]
-          const latest = xs && xs.length > 0 ? xs[xs.length - 1]! : 0
-          return vals.map((v) => `${Math.max(0, Math.round(latest - v))}s`)
+      ],
+      draw: [
+        (u) => {
+          const { ctx, bbox } = u
+          const ratio = uPlot.pxRatio
+          ctx.save()
+          ctx.fillStyle = axisTextColor
+          ctx.font = `${axisFontSize * ratio}px ${fontFamily}`
+          ctx.textBaseline = 'middle'
+          ctx.textAlign = 'left'
+          for (const value of yTicks(u)) {
+            ctx.fillText(formatYTick(value), bbox.left, u.valToPos(value, 'y', true))
+          }
+          const times = u.data[0]
+          const first = times[0]
+          const last = times[times.length - 1]
+          if (first !== undefined && last !== undefined) {
+            const y = bbox.top + bbox.height + 14 * ratio
+            ctx.fillText(props.absoluteTime ? formatResourceTime(first) : `${Math.round(last - first)}s`, bbox.left, y)
+            if (times.length > 1) {
+              ctx.textAlign = 'right'
+              ctx.fillText(props.absoluteTime ? formatResourceTime(last) : '0s', bbox.left + bbox.width, y)
+            }
+          }
+          ctx.restore()
         },
-      },
-      {
-        stroke: axisTextColor,
-        font: axisFont,
-        size: (u, values) => {
-          const pixelRatio = uPlot.pxRatio
-          const canvasFont = `${Math.round(axisFontSize * pixelRatio)}px ${fontFamily}`
-          return measureYAxisSize(u.ctx, values, canvasFont, pixelRatio, yAxisGap)
+      ],
+      setCursor: [
+        (u) => {
+          const idx = u.cursor.idx
+          const time = idx == null ? undefined : u.data[0][idx]
+          if (idx == null || time === undefined || (u.cursor.left ?? -1) < 0) {
+            hover.value = null
+            return
+          }
+          const ratio = uPlot.pxRatio
+          hover.value = {
+            idx,
+            left: u.bbox.left / ratio + u.valToPos(time, 'x'),
+            width: u.width,
+            top: u.bbox.top / ratio,
+          }
         },
-        gap: yAxisGap,
-        grid: {
-          show: true,
-          stroke: gridColor,
-          width: 1,
-        },
-        ticks: { show: false },
-        splits: (_u, _axisIdx, min, max) => [min, min + (max - min) / 2, max],
-        values: (_u, vals) => vals.map((v) => formatYTick(v)),
-      },
-    ],
+      ],
+    },
     series: seriesOpts,
   }
 }
@@ -198,6 +250,7 @@ function mountChart(): void {
 }
 
 function destroyChart(): void {
+  hover.value = null
   if (chart) {
     chart.destroy()
     chart = null
@@ -270,10 +323,18 @@ onBeforeUnmount(() => {
     <div class="pk-chart-header">
       <slot name="header" />
     </div>
-    <div
-      ref="containerRef"
-      class="pk-chart-canvas"
-    />
+    <div class="pk-chart-wrap">
+      <div ref="containerRef" class="pk-chart-canvas" />
+      <div v-if="tooltip" class="pk-chart-tooltip" :style="tooltipStyle" aria-live="off">
+        <div class="pk-chart-tooltip-time pk-tabular-nums">{{ tooltip.time }}</div>
+        <div class="pk-chart-tooltip-list">
+          <div v-for="entry in tooltip.entries" :key="entry.label" class="pk-chart-tooltip-row">
+            <span>{{ entry.label }}</span>
+            <span class="pk-tabular-nums">{{ entry.value }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </PkCard>
 </template>
 
@@ -291,6 +352,51 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: var(--pk-space-2);
   min-height: 36px;
+}
+
+.pk-chart-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.pk-chart-tooltip {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border: 1px solid var(--pk-border);
+  border-radius: var(--pk-radius-md);
+  background: var(--pk-card);
+  color: var(--pk-foreground);
+  font-size: var(--pk-text-xs);
+  overflow: hidden;
+  min-width: 120px;
+}
+
+.pk-chart-tooltip-time {
+  background: var(--pk-muted);
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.pk-chart-tooltip-list {
+  padding: 4px 8px;
+}
+
+.pk-chart-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
+  color: var(--pk-muted-foreground);
+}
+
+.pk-chart-tooltip-row > :last-child {
+  color: var(--pk-foreground);
+}
+
+.pk-chart-canvas :deep(.u-cursor-x) {
+  border-color: var(--pk-divider);
+  border-style: solid;
 }
 
 .pk-chart-canvas {

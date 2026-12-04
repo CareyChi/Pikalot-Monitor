@@ -7,6 +7,7 @@ import type { HistoryRange, SessionMode } from '../../theme-sdk/parse'
 import { RESOURCE_METRICS } from '../../theme-sdk/resourceHistory'
 import NodeDetailPage from '../pages/NodeDetailPage.vue'
 import { providePublicHost, type PublicThemeHost } from '../themeHost'
+import { createThemeHostContext, provideThemeContext } from '../../theme-sdk/context'
 import RealtimeChartCard from './RealtimeChartCard.vue'
 import { buildResourceChartDatasets, formatResourceTime, useResourceHistorySelection } from './resourceHistory'
 
@@ -39,6 +40,7 @@ interface PageVm {
   resourceRange: string
   selectResourceRange(value: string): void
   resourceHistoryState: ResourceHistoryState
+  networkRange: HistoryRange
 }
 
 interface ChartProps {
@@ -46,12 +48,14 @@ interface ChartProps {
   yMode: string
   absoluteTime: boolean
   formatYAxis?: (value: number) => string
+  syncKey?: string
 }
 
 async function renderPage(options: {
   mode: SessionMode
   enabled: boolean
   range?: string
+  tab?: 'detail' | 'network'
   state?: ResourceHistoryState
 }) {
   const state = ref<ResourceHistoryState>(options.state ?? { status: 'ready', data: historyData() })
@@ -72,13 +76,14 @@ async function renderPage(options: {
       { path: '/node/:id', name: 'node-detail', component: NodeDetailPage },
     ],
   })
-  await router.push('/node/1')
+  await router.push(options.tab ? `/node/1?tab=${options.tab}` : '/node/1')
   await router.isReady()
   let vm!: PageVm
   const charts: ChartProps[] = []
   const app = createSSRApp({
     setup() {
       providePublicHost(host)
+      provideThemeContext(createThemeHostContext({ mode: options.mode, autoFetch: false, fetcher: vi.fn(async () => new Response(JSON.stringify({ v: 1, node_id: 1, services: [], series: [] }), { headers: { 'content-type': 'application/json' } })) }))
       return () => h(NodeDetailPage)
     },
   })
@@ -151,6 +156,39 @@ describe('P5 resource history chart data', () => {
     scope.stop()
   })
 
+  test('network and detail share a selection while retaining history access restrictions', () => {
+    const scope = effectScope()
+    const networkActive = ref(false)
+    const mode = ref<SessionMode>('auth')
+    const enabled = ref(true)
+    const getHistory = vi.fn(() => ref<ResourceHistoryState>({ status: 'ready', data: historyData() }))
+    const selection = scope.run(() => useResourceHistorySelection({
+      mode, nodeId: ref(1), enabled, networkActive, getHistory,
+    }))!
+    selection.selectRange('7d')
+    networkActive.value = true
+    expect(selection.range.value).toBe('7d')
+    selection.selectRange('30d')
+    networkActive.value = false
+    expect(selection.range.value).toBe('30d')
+    expect(getHistory).toHaveBeenLastCalledWith(1, '30d')
+    enabled.value = false
+    expect(selection.range.value).toBe('realtime')
+    selection.selectRange('7d')
+    expect(selection.range.value).toBe('realtime')
+    networkActive.value = true
+    selection.selectRange('7d')
+    expect(selection.range.value).toBe('7d')
+    expect(selection.historyState.value.status).toBe('absent')
+    networkActive.value = false
+    expect(selection.range.value).toBe('realtime')
+    networkActive.value = true
+    selection.selectRange('30d')
+    mode.value = 'guest'
+    expect(selection.range.value).toBe('realtime')
+    scope.stop()
+  })
+
   test('tracks the selected history source and returns to persisted 24-hour data', () => {
     const scope = effectScope()
     const daily = shallowRef<ResourceHistoryState>({ status: 'loading', data: null })
@@ -196,19 +234,34 @@ describe('P5 node resource history UI', () => {
     expect(result.charts.every((chart) => chart.absoluteTime === enabled)).toBe(true)
   })
 
+  test('network uses the shared realtime label and translates its range to the network API', async () => {
+    const guest = await renderPage({ mode: 'guest', enabled: false, tab: 'network', range: '7d' })
+    expect(guest.vm.resourceRange).toBe('realtime')
+    expect(guest.vm.networkRange).toBe('1d')
+    expect(guest.html).toContain('实时')
+    expect(guest.html).not.toContain('1 天')
+    expect(guest.html).toContain('削峰')
+    const auth = await renderPage({ mode: 'auth', enabled: false, tab: 'network', range: '30d' })
+    expect(auth.vm.networkRange).toBe('30d')
+    expect(auth.html).toContain('30 天')
+    expect(auth.charts).toHaveLength(0)
+  })
+
   test('authenticated history renders six charts with byte capacity and current-value headers', async () => {
     const result = await renderPage({ mode: 'auth', enabled: true, range: '30d' })
     expect(result.getHistory).toHaveBeenCalledWith(1, '30d')
     expect(result.charts).toHaveLength(6)
     expect(result.charts.every((chart) => chart.absoluteTime)).toBe(true)
+    expect(new Set(result.charts.map((chart) => chart.syncKey)).size).toBe(1)
+    expect(result.charts[0]!.syncKey).toBeTruthy()
     expect(result.charts[0]!.yMode).toBe('percent')
     expect(result.charts[1]!.yMode).toBe('adaptive')
     expect(result.charts[1]!.data[1]).toEqual([100, null])
-    expect(result.charts[1]!.formatYAxis!(1024)).toBe('1.00 KiB')
+    expect(result.charts[1]!.formatYAxis!(1024)).toBe('1 KB')
     expect(result.charts[2]!.yMode).toBe('adaptive')
-    expect(result.charts[4]!.formatYAxis!(1024)).toBe('1 KiB/s')
+    expect(result.charts[4]!.formatYAxis!(1024)).toBe('1 KB/s')
     expect(result.html).toContain('25.00%')
-    expect(result.html).toContain('1.00 KiB / 4.00 KiB')
+    expect(result.html).toContain('1.00 KB / 4.00 KB')
     expect(result.html).toContain('30 天')
   })
 
