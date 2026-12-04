@@ -19,6 +19,21 @@ export function formatBinaryBytes(bytes: number | null | undefined): string {
   return `${text} ${BYTE_UNITS[unitIndex]}`
 }
 
+/** 按 1024 进制计算速率数值与单位，若按显示精度舍入后达到 1024 则进位到下一单位（最高 PB） */
+function resolveRateUnit(bytesPerSec: number, decimals: number) {
+  let value = bytesPerSec / 1024
+  let unitIndex = 1
+  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  if (unitIndex < BYTE_UNITS.length - 1 && Number(value.toFixed(decimals)) >= 1024) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return { value, unit: BYTE_UNITS[unitIndex] }
+}
+
 /** 按 1024 进制格式化速率（最小单位 KB/s，固定两位小数，0 显示为 0 KB/s，带 /s），缺值返回“—” */
 export function formatBinaryRate(bytesPerSec: number | null | undefined): string {
   if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec) || bytesPerSec < 0) {
@@ -27,13 +42,8 @@ export function formatBinaryRate(bytesPerSec: number | null | undefined): string
   if (bytesPerSec === 0) {
     return '0 KB/s'
   }
-  let value = bytesPerSec / 1024
-  let unitIndex = 1
-  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
-    value /= 1024
-    unitIndex += 1
-  }
-  return `${value.toFixed(2)} ${BYTE_UNITS[unitIndex]}/s`
+  const { value, unit } = resolveRateUnit(bytesPerSec, 2)
+  return `${value.toFixed(2)} ${unit}/s`
 }
 
 /** 纵轴紧凑容量刻度（1024 进制） */
@@ -56,13 +66,8 @@ export function formatAxisRate(bytesPerSec: number): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
     return '0 KB/s'
   }
-  let value = bytesPerSec / 1024
-  let unitIndex = 1
-  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
-    value /= 1024
-    unitIndex += 1
-  }
-  return `${Number(value.toFixed(1)).toString()} ${BYTE_UNITS[unitIndex]}/s`
+  const { value, unit } = resolveRateUnit(bytesPerSec, 1)
+  return `${Number(value.toFixed(1)).toString()} ${unit}/s`
 }
 
 /** 用画布实际绘制的字体测量右对齐标签，换回 CSS 像素后加上轴线间距。 */

@@ -12,7 +12,11 @@ use pikalot_core::{
     storage::{migrations, open_read_only},
 };
 use serde_json::{json, Value};
-use std::net::SocketAddr;
+use std::{
+    io::Read,
+    net::SocketAddr,
+    sync::atomic::{AtomicI64, Ordering},
+};
 use tower::ServiceExt;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -22,6 +26,7 @@ struct Fixture {
     db: Arc<Database>,
     history: ResourceHistory,
     router: Router,
+    clock: Arc<AtomicI64>,
 }
 
 impl Fixture {
@@ -47,9 +52,17 @@ impl Fixture {
         })
         .await
         .unwrap();
-        let history =
-            ResourceHistory::open(enabled.then(|| dir.path().join("history.db"))).unwrap();
-        let context = AuthContext::with_clock(db.clone(), Arc::new(|| NOW));
+        let clock = Arc::new(AtomicI64::new(NOW));
+        let shared_clock: Clock = {
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        };
+        let history = ResourceHistory::open_with_clock(
+            enabled.then(|| dir.path().join("history.db")),
+            Arc::clone(&shared_clock),
+        )
+        .unwrap();
+        let context = AuthContext::with_clock(db.clone(), shared_clock);
         let router = http::finish(
             mount(http::routes()),
             ClientIps::new(
@@ -65,6 +78,7 @@ impl Fixture {
             db,
             history,
             router,
+            clock,
         }
     }
 
@@ -113,12 +127,337 @@ impl Fixture {
             db,
             history,
             router,
+            clock: _,
         } = self;
         drop(router);
         history.close().await.unwrap();
         Arc::try_unwrap(db).ok().unwrap().close().await.unwrap();
         drop(dir);
     }
+}
+
+#[tokio::test]
+async fn public_history_cache_removal_and_periodic_expiration() {
+    let env = Fixture::new(true).await;
+    for id in [1, 2] {
+        assert_eq!(
+            env.request(&format!("/data/v1/node/{id}/metrics-1d.json"), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    let inner = env.history.inner.as_ref().unwrap();
+    assert_eq!(inner.public_cache.len(), 2);
+    env.history.sink().unwrap().on_node_removed(1);
+    assert_eq!(inner.public_cache.len(), 1);
+    assert_eq!(
+        env.request("/data/v1/node/2/metrics-1d.json", None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(inner.public_loads.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        env.request("/data/v1/node/1/metrics-1d.json", None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(inner.public_loads.load(Ordering::SeqCst), 3);
+    env.clock.store(NOW + 60_000, Ordering::SeqCst);
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(
+        env.history
+            .clone()
+            .run(AgentHub::new(env.db.clone()), stop.clone()),
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while inner.public_cache.len() != 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.cancel();
+    task.await.unwrap();
+    env.close().await;
+}
+
+#[tokio::test]
+async fn public_history_has_same_public_fields_with_or_without_credentials() {
+    let env = Fixture::new(true).await;
+    env.db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE nodes SET private_note = 'fixture-private-note' WHERE id = 1",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE users SET agent_secret = 'fixture-agent-secret' WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    env.history
+        .storage()
+        .unwrap()
+        .write(vec![Record {
+            node_id: 1,
+            ts: NOW - 30_000,
+            cpu: Some(12.0),
+            net_up_speed: Some(100.0),
+            ..Record::default()
+        }])
+        .await
+        .unwrap();
+    let token = env.token("pikalot:server:read", vec![1]).await;
+    let mut expected = None;
+    for (index, credential) in [None, Some("session"), Some(token.as_str())]
+        .into_iter()
+        .enumerate()
+    {
+        env.clock
+            .store(NOW + index as i64 * HISTORY_CACHE_TTL_MS, Ordering::SeqCst);
+        let mut request = Request::builder()
+            .uri("/data/v1/node/1/metrics-1d.json")
+            .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()));
+        if let Some(credential) = credential {
+            request = if credential == "session" {
+                request.header("cookie", "pikalot_session=fixture-session")
+            } else {
+                request.header("authorization", format!("Bearer {credential}"))
+            };
+        }
+        let response = env
+            .router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            env.history
+                .inner
+                .as_ref()
+                .unwrap()
+                .public_loads
+                .load(Ordering::SeqCst),
+            index + 1
+        );
+        assert!(!response.headers().contains_key("set-cookie"));
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(previous) = &expected {
+            assert_eq!(&body, previous);
+        }
+        let top = body.as_object().unwrap();
+        assert_eq!(top.len(), 1);
+        let data = top["data"].as_object().unwrap();
+        assert_eq!(data.len(), 1);
+        let series = data["series"].as_object().unwrap();
+        assert_eq!(series.len(), history::SERIES_NAMES.len());
+        for name in history::SERIES_NAMES {
+            let metric = series[name].as_object().unwrap();
+            assert_eq!(metric.len(), 2);
+            assert!(metric.contains_key("t") && metric.contains_key("d"));
+        }
+        assert!(!String::from_utf8_lossy(&bytes).contains("fixture-private-note"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("fixture-agent-secret"));
+        expected = Some(body);
+    }
+    env.close().await;
+}
+
+#[tokio::test]
+async fn public_history_cache_coalesces_expires_and_rechecks_visibility() {
+    let env = Fixture::new(true).await;
+    let inner = env.history.inner.as_ref().unwrap();
+    inner
+        .store
+        .write(vec![Record {
+            node_id: 1,
+            ts: NOW - 30_000,
+            cpu: Some(10.0),
+            ..Record::default()
+        }])
+        .await
+        .unwrap();
+    let barrier = Arc::new(tokio::sync::Barrier::new(101));
+    let mut tasks = Vec::new();
+    for _ in 0..100 {
+        let router = env.router.clone();
+        let barrier = Arc::clone(&barrier);
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            router
+                .oneshot(
+                    Request::builder()
+                        .uri("/data/v1/node/1/metrics-1d.json")
+                        .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    barrier.wait().await;
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), StatusCode::OK);
+    }
+    assert_eq!(inner.public_loads.load(Ordering::SeqCst), 1);
+    assert_eq!(inner.public_cache.len(), 1);
+    inner
+        .store
+        .write(vec![Record {
+            node_id: 1,
+            ts: NOW - 30_000,
+            cpu: Some(30.0),
+            ..Record::default()
+        }])
+        .await
+        .unwrap();
+    env.clock.store(NOW + 59_999, Ordering::SeqCst);
+    assert_eq!(
+        env.request("/data/v1/node/1/metrics-1d.json", None).await.1["data"]["series"]["cpu"]["d"],
+        json!([10.0])
+    );
+    env.clock.store(NOW + 60_000, Ordering::SeqCst);
+    assert_eq!(
+        env.request("/data/v1/node/1/metrics-1d.json", None).await.1["data"]["series"]["cpu"]["d"],
+        json!([30.0])
+    );
+    assert_eq!(inner.public_loads.load(Ordering::SeqCst), 2);
+    env.db
+        .write(|tx| {
+            tx.execute("UPDATE nodes SET hidden_for_guest = 1 WHERE id = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        env.request("/data/v1/node/1/metrics-1d.json", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(inner.public_loads.load(Ordering::SeqCst), 2);
+    env.close().await;
+}
+
+#[tokio::test]
+async fn public_history_etag_and_encodings_reuse_the_same_payload() {
+    let env = Fixture::new(true).await;
+    let mut etag = None;
+    let mut plain = None;
+    for encoding in ["identity", "gzip", "br"] {
+        let response = env
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/data/v1/node/1/metrics-1d.json")
+                    .header("accept-encoding", encoding)
+                    .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["vary"], "Accept-Encoding");
+        let current = response.headers()["etag"].clone();
+        if let Some(previous) = &etag {
+            assert_eq!(&current, previous);
+        }
+        etag = Some(current);
+        if encoding != "identity" {
+            assert_eq!(response.headers()["content-encoding"], encoding);
+        }
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let mut decoded = Vec::new();
+        match encoding {
+            "gzip" => flate2::read::GzDecoder::new(bytes.as_ref())
+                .read_to_end(&mut decoded)
+                .unwrap(),
+            "br" => brotli::Decompressor::new(bytes.as_ref(), 4096)
+                .read_to_end(&mut decoded)
+                .unwrap(),
+            _ => {
+                decoded.extend_from_slice(&bytes);
+                decoded.len()
+            }
+        };
+        if let Some(previous) = &plain {
+            assert_eq!(&decoded, previous);
+        }
+        plain = Some(decoded);
+    }
+    let response = env
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/data/v1/node/1/metrics-1d.json")
+                .header("if-none-match", etag.unwrap())
+                .header("accept-encoding", "gzip")
+                .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        response.headers()["cache-control"],
+        "public, max-age=0, s-maxage=300"
+    );
+    assert_eq!(response.headers()["vary"], "Accept-Encoding");
+    assert!(to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap()
+        .is_empty());
+    env.close().await;
+}
+
+#[tokio::test]
+async fn public_history_does_not_cache_failed_queries() {
+    let env = Fixture::new(true).await;
+    let connection = rusqlite::Connection::open(env.dir.path().join("history.db")).unwrap();
+    connection
+        .execute_batch("ALTER TABLE node_metrics RENAME TO unavailable_metrics")
+        .unwrap();
+    let response = env
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/data/v1/node/1/metrics-1d.json")
+                .extension(ConnectInfo("127.0.0.1:5000".parse::<SocketAddr>().unwrap()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(env.history.inner.as_ref().unwrap().public_cache.len(), 0);
+    connection
+        .execute_batch("ALTER TABLE unavailable_metrics RENAME TO node_metrics")
+        .unwrap();
+    drop(connection);
+    assert_eq!(
+        env.request("/data/v1/node/1/metrics-1d.json", None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        env.history
+            .inner
+            .as_ref()
+            .unwrap()
+            .public_loads
+            .load(Ordering::SeqCst),
+        2
+    );
+    env.close().await;
 }
 
 fn metrics(cpu: f64) -> NodeMetrics {

@@ -1,10 +1,16 @@
 use super::{
-    account::{ApiAuth, AuthContext, TokenAccess},
+    account::{ApiAuth, AuthContext, Clock, TokenAccess},
     agent::{AgentHub, FlushReason, MetricsSample, MetricsSink},
+    history_cache::SingleflightCache,
     http::{ok_data, ApiError, ErrorCode},
+    snapshot::{
+        respond_encoded, EncodedBody, HistoryLoadError, HISTORY_CACHE_TTL_MS,
+        MAX_HISTORY_CACHE_ENTRIES,
+    },
 };
 use axum::{
     extract::{rejection::QueryRejection, Path, Query},
+    http::{HeaderMap, HeaderValue},
     response::Response,
     routing::get,
     Extension, Router,
@@ -14,7 +20,7 @@ use pikalot_core::{
     snapshot,
     storage::{Database, Result},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
@@ -32,6 +38,9 @@ struct Pending {
 
 struct Inner {
     store: Arc<Store>,
+    public_cache: SingleflightCache<i64, Arc<EncodedBody>, HistoryLoadError>,
+    #[cfg(test)]
+    public_loads: std::sync::atomic::AtomicUsize,
     pending: Mutex<Pending>,
     changed: Notify,
 }
@@ -43,11 +52,22 @@ pub(super) struct ResourceHistory {
 
 impl ResourceHistory {
     pub(super) fn open(path: Option<PathBuf>) -> Result<Self> {
+        Self::open_with_clock(path, Arc::new(|| chrono::Utc::now().timestamp_millis()))
+    }
+
+    fn open_with_clock(path: Option<PathBuf>, clock: Clock) -> Result<Self> {
         Ok(Self {
             inner: path
                 .map(|path| {
                     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Arc::new(Inner {
                         store: Arc::new(Store::open(path)?),
+                        public_cache: SingleflightCache::new(
+                            HISTORY_CACHE_TTL_MS,
+                            MAX_HISTORY_CACHE_ENTRIES,
+                            clock,
+                        ),
+                        #[cfg(test)]
+                        public_loads: std::sync::atomic::AtomicUsize::new(0),
                         pending: Mutex::default(),
                         changed: Notify::new(),
                     }))
@@ -81,6 +101,7 @@ impl ResourceHistory {
                 () = stop.cancelled() => break,
                 () = inner.changed.notified() => {}
                 _ = interval.tick() => {
+                    inner.public_cache.purge_expired();
                     self.cleanup_removed(&stop).await;
                     if let Err(error) = self.flush(&hub, hub.now_ms()).await {
                         tracing::warn!(%error, "写入资源历史失败");
@@ -183,6 +204,7 @@ impl MetricsSink for Inner {
     fn on_flush_committed(&self, _now: i64, _reason: FlushReason) {}
 
     fn on_node_removed(&self, id: i64) {
+        self.public_cache.evict_where(|key| *key == id);
         let mut pending = self.pending.lock().unwrap();
         pending.samples.remove(&id);
         pending.removed.insert(id);
@@ -204,6 +226,7 @@ async fn read_public_day(
     Extension(context): Extension<AuthContext>,
     Extension(history): Extension<ResourceHistory>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> std::result::Result<Response, ApiError> {
     let not_found = || ApiError::new(ErrorCode::NotFound, "节点不存在或资源历史未启用");
     let inner = history.inner.as_ref().ok_or_else(not_found)?;
@@ -218,17 +241,46 @@ async fn read_public_day(
     {
         return Err(not_found());
     }
-    let payload = inner
-        .store
-        .query_public_day(id, context.now_ms())
+    #[derive(Serialize)]
+    struct Envelope {
+        data: history::History,
+    }
+    let inner = Arc::clone(inner);
+    let loader_inner = Arc::clone(&inner);
+    let now = context.now_ms();
+    let body = inner
+        .public_cache
+        .get_or_load(
+            id,
+            move || async move {
+                #[cfg(test)]
+                loader_inner
+                    .public_loads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let payload =
+                    loader_inner
+                        .store
+                        .query_public_day(id, now)
+                        .await
+                        .map_err(|error| {
+                            tracing::error!(node_id = id, %error, "资源历史读取失败");
+                            HistoryLoadError::Internal
+                        })?;
+                let bytes = serde_json::to_vec(&Envelope { data: payload }).map_err(|error| {
+                    tracing::error!(node_id = id, %error, "资源历史序列化失败");
+                    HistoryLoadError::Internal
+                })?;
+                Ok(Arc::new(EncodedBody::from_json_bytes(bytes)))
+            },
+            || HistoryLoadError::Internal,
+        )
         .await
-        .map_err(internal)?;
-    let mut response = ok_data(payload);
-    response.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("public, max-age=0, s-maxage=300"),
-    );
-    Ok(response)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "资源历史读取失败"))?;
+    Ok(respond_encoded(
+        &headers,
+        &body,
+        HeaderValue::from_static("public, max-age=0, s-maxage=300"),
+    ))
 }
 
 #[derive(Deserialize)]

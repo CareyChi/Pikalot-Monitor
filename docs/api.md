@@ -410,7 +410,7 @@
 | 任务来源 | M03、F09 |
 | 完成状态 | 未开始 |
 
-公开节点的实时资源曲线使用 `GET /data/v1/node/<id>/metrics-1d.json`，响应为同一 `data.series` 结构，固定返回最近 24 小时并按 5 分钟聚合，取值规则见 [architecture.md](architecture.md) §5。隐藏或不存在的节点返回 404，不允许游客查询更长范围；成功响应的 `Cache-Control` 为 `public, max-age=0, s-maxage=300`，错误响应不缓存。
+公开节点的实时资源曲线使用 `GET /data/v1/node/<id>/metrics-1d.json`，响应为同一 `data.series` 结构，固定返回最近 24 小时并按 5 分钟聚合，取值规则见 [architecture.md](architecture.md) §5。隐藏或不存在的节点返回 404，不允许游客查询更长范围；主控缓存成功结果 60 秒并合并同节点的并发请求，返回 `ETag` 并支持条件请求。成功响应的 `Cache-Control` 为 `public, max-age=0, s-maxage=300`，错误响应不缓存。
 
 ### API23 节点管理列表
 
