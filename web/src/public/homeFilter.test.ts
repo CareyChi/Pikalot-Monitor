@@ -267,11 +267,12 @@ describe('F07 国家/地区分组标签提取与顺序', () => {
       makeNode({ id: 4, name: 'Node D', region: 'HK' }),
       makeNode({ id: 5, name: 'Node E', region: 'GB' }),
       makeNode({ id: 6, name: 'Node F', region: 'ZZ' }),
+      makeNode({ id: 7, name: 'Node G', region: 'CN' }),
     ]
 
     const zhTabs = extractRegionTabs(nodes)
-    expect(zhTabs.map((item) => item.code)).toEqual(['HK', 'US', 'GB'])
-    expect(zhTabs.map((item) => item.label)).toEqual(['香港', '美国', '英国'])
+    expect(zhTabs.map((item) => item.code)).toEqual(['HK', 'US', 'GB', 'CN'])
+    expect(zhTabs.map((item) => item.label)).toEqual(['香港', '美国', '英国', '中国大陆'])
 
   })
 })
@@ -286,6 +287,10 @@ describe('F08 节点搜索匹配规则与组合筛选', () => {
   const allNodes = [jpNode, ruNode, auNode, usNode, namedUsNode, unknownNode]
 
   test('支持节点名称、地区中英文短名（与界面语言无关）及两位地区代码完全匹配', () => {
+    const cnNode = makeNode({ id: 7, name: 'Node G', region: 'CN' })
+    expect(matchesNodeSearch(cnNode, '中国')).toBe(true)
+    expect(matchesNodeSearch(cnNode, '中国大陆')).toBe(true)
+    expect(matchesNodeSearch(cnNode, 'CN')).toBe(true)
     expect(matchesNodeSearch(jpNode, 'tokyo')).toBe(true)
     expect(matchesNodeSearch(jpNode, '日本')).toBe(true)
     expect(matchesNodeSearch(jpNode, 'japan')).toBe(true)

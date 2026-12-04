@@ -46,7 +46,7 @@ function resolveCldrShortName(
 }
 
 const REGION_NAMES_ZH: Record<string, string> = Object.fromEntries(
-  REGION_CODES.map((code) => [code, resolveCldrShortName(zhTerritories, code, false) ?? code]),
+  REGION_CODES.map((code) => [code, code === 'CN' ? '中国大陆' : resolveCldrShortName(zhTerritories, code, false) ?? code]),
 )
 
 const REGION_NAMES_EN: Record<string, string> = Object.fromEntries(
@@ -70,7 +70,7 @@ export function isValidRegionCode(code: string | null | undefined): boolean {
 
 /**
  * 按 docs/architecture.md §4 从 CLDR 数据获取地区常用短名：
- * 有简称取简称，否则取全称。
+ * CN 显示为中国大陆；其余有简称取简称，否则取全称。
  */
 export function getRegionDisplayName(code: string): string {
   const upper = code.trim().toUpperCase()

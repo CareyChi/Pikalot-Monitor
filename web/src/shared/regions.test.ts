@@ -16,6 +16,8 @@ import {
 
 describe('CLDR 地区数据与 flag-icons 国旗共享模块', () => {
   test('按 architecture.md §4 从 CLDR 返回常用短名及 US/GB 英文全称特例', () => {
+    expect(getRegionDisplayName('CN')).toBe('中国大陆')
+    expect(getRegionEnglishName('CN')).toBe('China')
     expect(getRegionDisplayName('HK')).toBe('香港')
     expect(getRegionEnglishName('HK')).toBe('Hong Kong')
     expect(getRegionDisplayName('MO')).toBe('澳门')
@@ -46,6 +48,7 @@ describe('CLDR 地区数据与 flag-icons 国旗共享模块', () => {
     expect(zhOptions).toHaveLength(expectedIsoCodes.length)
     expect(zhOptions.some((item) => item.value === '')).toBe(false)
     expect(zhOptions.find((item) => item.value === 'HK')?.label).toBe('香港')
+    expect(zhOptions.find((item) => item.value === 'CN')?.label).toBe('中国大陆')
 
   })
 
