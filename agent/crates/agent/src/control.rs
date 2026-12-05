@@ -86,7 +86,10 @@ impl Session {
     }
 
     pub(crate) fn automatic_update_enabled(&self) -> bool {
-        self.update_policy.borrow().as_ref().and_then(|policy| policy.automatic)
+        self.update_policy
+            .borrow()
+            .as_ref()
+            .and_then(|policy| policy.automatic)
             .unwrap_or_else(|| !self.settings.borrow().disable_auto_update)
     }
 
@@ -96,7 +99,8 @@ impl Session {
             self.send(Payload::UpdateState(pikalot_protocol::UpdateState {
                 channel: policy.channel,
                 automatic: self.automatic_update_enabled(),
-            })).await?;
+            }))
+            .await?;
         }
         Ok(())
     }

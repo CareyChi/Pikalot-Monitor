@@ -5,7 +5,6 @@ import {
   PkButton,
   PkDialog,
   PkInput,
-  PkSelect,
   PkSpinner,
   PkSwitch,
   PkTextarea,

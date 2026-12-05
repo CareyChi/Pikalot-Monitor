@@ -49,10 +49,17 @@ pub fn valid_auto_update_mode(mode: &str) -> bool {
 }
 
 pub fn read_default_automatic(connection: &Connection) -> Result<bool> {
-    let raw: Option<String> = connection.query_row(
-        "SELECT value FROM settings WHERE key='default_agent_automatic'", [], |row| row.get(0),
-    ).optional()?;
-    Ok(raw.map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or(true))
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='default_agent_automatic'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?
+        .unwrap_or(true))
 }
 
 fn read_setting(connection: &Connection, key: &str, fallback: &str) -> Result<String> {

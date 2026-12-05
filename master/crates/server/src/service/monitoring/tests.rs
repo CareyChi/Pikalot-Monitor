@@ -460,7 +460,12 @@ async fn monitoring_crud_owner_validation_and_certificate() {
 #[tokio::test]
 async fn new_services_inherit_probe_defaults_unless_interval_is_explicit() {
     let app = App::new().await;
-    let inherited = app.create(&app.admin, json!({"name":"default", "type":"tcp", "target":"example.com:443"})).await;
+    let inherited = app
+        .create(
+            &app.admin,
+            json!({"name":"default", "type":"tcp", "target":"example.com:443"}),
+        )
+        .await;
     assert_eq!(inherited["probe_mode"], "default");
     assert_eq!(inherited["use_default_interval"], true);
     assert_eq!(inherited["effective_interval_secs"], 6);

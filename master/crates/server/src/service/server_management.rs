@@ -167,10 +167,18 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
         private_note: field(&mut body, "private_note", &mut fields),
         public_note: field(&mut body, "public_note", &mut fields),
     };
-    if patch.update_channel.as_deref().is_some_and(|value| !settings::update_channels::valid_selection(value)) {
+    if patch
+        .update_channel
+        .as_deref()
+        .is_some_and(|value| !settings::update_channels::valid_selection(value))
+    {
         fields.insert("update_channel".into(), "invalid".into());
     }
-    if patch.auto_update_mode.as_deref().is_some_and(|value| !settings::update_channels::valid_auto_update_mode(value)) {
+    if patch
+        .auto_update_mode
+        .as_deref()
+        .is_some_and(|value| !settings::update_channels::valid_auto_update_mode(value))
+    {
         fields.insert("auto_update_mode".into(), "invalid".into());
     }
     if patch

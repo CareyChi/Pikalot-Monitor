@@ -468,7 +468,13 @@ impl AgentHub {
     }
 
     pub(super) fn reported_update_state(&self, id: i64) -> Option<pikalot_protocol::UpdateState> {
-        self.inner.hub_state.read().unwrap().connections.get(&id).and_then(|connection| connection.update_state.clone())
+        self.inner
+            .hub_state
+            .read()
+            .unwrap()
+            .connections
+            .get(&id)
+            .and_then(|connection| connection.update_state.clone())
     }
 
     pub(super) async fn save_node_update_channel(
@@ -2152,7 +2158,11 @@ async fn handle_uplink_payload(
         Payload::UpdateState(state) => {
             if update_channels::valid_channel(&state.channel) {
                 let mut guard = hub.inner.hub_state.write().unwrap();
-                if let Some(connection) = guard.connections.get_mut(&node_id).filter(|connection| connection.conn_id == conn_id) {
+                if let Some(connection) = guard
+                    .connections
+                    .get_mut(&node_id)
+                    .filter(|connection| connection.conn_id == conn_id)
+                {
                     connection.update_state = Some(state);
                 }
             }

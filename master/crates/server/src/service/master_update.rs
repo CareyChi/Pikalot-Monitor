@@ -276,7 +276,9 @@ async fn set_channels(
     {
         return Err(auto_busy());
     }
-    let notify = body.default_agent_channel.is_some() || mirrors.is_some() || body.default_agent_automatic.is_some();
+    let notify = body.default_agent_channel.is_some()
+        || mirrors.is_some()
+        || body.default_agent_automatic.is_some();
     update_channels::save(
         &channel.1,
         body.channel,
