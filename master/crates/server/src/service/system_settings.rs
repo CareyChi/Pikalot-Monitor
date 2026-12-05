@@ -265,7 +265,7 @@ mod tests {
             "reserved_hosts": [],
             "default_packet_size": 1200,
             "default_probe_mode": "small",
-            "default_probe_interval_secs": 30,
+            "default_probe_interval_secs": 6,
             "dispatch_timeout_secs": 60,
             "ddns_dns_servers": [],
             "web_real_ip_header": "",

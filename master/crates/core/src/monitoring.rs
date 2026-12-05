@@ -119,8 +119,8 @@ impl Default for ServiceConfig {
             target: String::new(),
             operator: "other".into(),
             ip_family: "ipv4".into(),
-            interval_secs: 30,
-            use_default_interval: false,
+            interval_secs: 6,
+            use_default_interval: true,
             probe_mode: None,
             packet_size: None,
             cover: "exclude".into(),
@@ -501,9 +501,9 @@ pub async fn save_with_completion(
         }
         let nodes = owner_nodes(tx, service_owner_scope(tx, owner_id)?)?;
         config.validate(tx, &nodes, &access)?;
-        let (default_size, default_mode) = load_monitor_defaults(tx)?;
+        let (default_size, _) = load_monitor_defaults(tx)?;
         if config.kind == "tcp" && config.probe_mode.is_none() {
-            config.probe_mode = Some(previous.as_ref().and_then(|config| config.probe_mode).unwrap_or(default_mode));
+            config.probe_mode = Some(previous.as_ref().and_then(|config| config.probe_mode).unwrap_or(ProbeMode::Default));
         }
         let values = named_params! {
             ":id": id, ":owner": owner_id, ":name": config.name, ":weight": config.weight,

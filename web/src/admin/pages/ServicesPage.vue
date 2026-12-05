@@ -128,6 +128,7 @@ defineExpose({
         <PkButton
           variant="primary"
           icon-only
+          :disabled="controller.loading.value || controller.defaults.value.default_probe_interval_secs === null"
           :aria-label="t('services.actions.add')"
           @click="openCreate"
         >

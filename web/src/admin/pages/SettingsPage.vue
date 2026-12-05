@@ -68,8 +68,8 @@ const {
 } = controller
 
 const probeModeOptions = computed<SelectOption[]>(() => [
-  { value: 'large', label: t('settings.probeModes.large') },
   { value: 'small', label: t('settings.probeModes.small') },
+  { value: 'large', label: t('settings.probeModes.large') },
 ])
 
 const themeMap = computed(() => {
@@ -101,7 +101,7 @@ function onThemeChange(value: string): void {
 }
 
 function onProbeModeChange(value: string): void {
-  form.default_probe_mode = value === 'small' ? 'small' : ('large' as ProbeMode)
+  form.default_probe_mode = value === 'large' ? 'large' : ('small' as ProbeMode)
 }
 
 function p5FieldError(field: string): string | undefined {

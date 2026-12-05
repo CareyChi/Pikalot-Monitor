@@ -104,6 +104,8 @@ impl Fixture {
         let config = ServiceConfig {
             name: "website".into(),
             target: "https://example.invalid/".into(),
+            interval_secs: 30,
+            use_default_interval: false,
             cover: "include".into(),
             server_ids: vec![1],
             notification_group_id: Some(1),

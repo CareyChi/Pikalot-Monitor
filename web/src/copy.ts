@@ -913,8 +913,8 @@ const copy: TextTree = {
       useDirectIp: '使用直连 IP',
     },
     probeModes: {
-      large: '大包（默认）',
-      small: '小包',
+      large: '大包',
+      small: '小包（默认）',
     },
     validation: {
       panelPortRange: '面板服务端口必须为 1–65535 的整数',

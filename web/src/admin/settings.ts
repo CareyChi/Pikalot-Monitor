@@ -388,7 +388,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     agent_tls: false,
     default_packet_size: String(DEFAULT_PACKET_SIZE),
     default_probe_mode: 'small',
-    default_probe_interval_secs: '30',
+    default_probe_interval_secs: '6',
     dispatch_timeout_secs: '60',
     web_real_ip_header: '',
     web_use_direct_ip: true,

@@ -123,6 +123,18 @@ const EMPTY_DEFAULTS = {
 }
 
 describe('服务表单纯函数：请求体构造、校验与大包联动', () => {
+  it('新建服务默认继承系统探测间隔和探测方式，编辑保留独立配置', () => {
+    const defaults = { default_packet_size: 1200, default_probe_mode: 'small' as const, default_probe_interval_secs: 6 }
+    const form = createDefaultServiceForm(defaults)
+    expect(form.use_default_interval).toBe(true)
+    expect(form.interval_secs).toBe('6')
+    expect(form.probe_mode).toBe('default')
+    const edited = createEditServiceForm(makeService({ interval_secs: 12, use_default_interval: false, type: 'tcp', probe_mode: 'large' }), defaults)
+    expect(edited.use_default_interval).toBe(false)
+    expect(edited.interval_secs).toBe('12')
+    expect(edited.probe_mode).toBe('large')
+  })
+
   it('按类型构造请求体：HTTP/ICMP 不带 probe_mode/packet_size，TCP 大包留空传 null', () => {
     const httpForm = createDefaultServiceForm(ADMIN_DEFAULTS)
     httpForm.name = '  Web Check  '

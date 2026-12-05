@@ -375,7 +375,9 @@ async fn monitoring_crud_owner_validation_and_certificate() {
         )
         .await;
     assert_eq!(member["owner_id"], app.admin.session.user.id);
-    assert_eq!(member["interval_secs"], 30);
+    assert_eq!(member["interval_secs"], 6);
+    assert_eq!(member["use_default_interval"], true);
+    assert_eq!(member["effective_interval_secs"], 6);
     assert_eq!(member["probe_mode"], Value::Null);
     assert_eq!(member["unsupported_server_ids"], json!([1, 2]));
     assert!(member.get("certificate").is_none());
@@ -453,6 +455,19 @@ async fn monitoring_crud_owner_validation_and_certificate() {
         app.changes.try_recv().unwrap(),
         MonitoringEvent::Deleted(vec![member_id])
     );
+}
+
+#[tokio::test]
+async fn new_services_inherit_probe_defaults_unless_interval_is_explicit() {
+    let app = App::new().await;
+    let inherited = app.create(&app.admin, json!({"name":"default", "type":"tcp", "target":"example.com:443"})).await;
+    assert_eq!(inherited["probe_mode"], "default");
+    assert_eq!(inherited["use_default_interval"], true);
+    assert_eq!(inherited["effective_interval_secs"], 6);
+    let explicit = app.create(&app.admin, json!({"name":"custom", "type":"tcp", "target":"example.com:443", "interval_secs":12, "probe_mode":"large"})).await;
+    assert_eq!(explicit["probe_mode"], "large");
+    assert_eq!(explicit["use_default_interval"], false);
+    assert_eq!(explicit["effective_interval_secs"], 12);
 }
 
 #[tokio::test]

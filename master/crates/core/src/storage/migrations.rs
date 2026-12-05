@@ -131,6 +131,7 @@ mod tests {
                 (10, "default_probe_mode"),
                 (11, "default_probe_interval"),
                 (12, "update_channels"),
+                (13, "probe_defaults"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -170,6 +171,7 @@ mod tests {
                 (10, "default_probe_mode".to_owned()),
                 (11, "default_probe_interval".to_owned()),
                 (12, "update_channels".to_owned()),
+                (13, "probe_defaults".to_owned()),
             ]
         );
 
@@ -396,7 +398,7 @@ mod tests {
                     |row| row.get::<_, String>(0)
                 )
                 .unwrap(),
-            "\"large\""
+            "\"small\""
         );
         connection.execute("INSERT INTO services(owner_id,name,type,target,probe_mode,created_at,updated_at) VALUES(1,'inherit','tcp','example.com:443','default',0,0)", []).unwrap();
         assert_eq!(connection.last_insert_rowid(), 10);
@@ -420,6 +422,45 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn probe_defaults_migration_updates_legacy_defaults_and_keeps_independent_intervals() {
+        for (old_interval, expected_interval, expected_inherit) in [(30, 6, 1), (9, 9, 0)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut connection = open_writable(&directory.path().join(MAIN_DB_FILENAME)).unwrap();
+            let current = core();
+            let previous = MigrationGroup::new(
+                CORE_HISTORY_TABLE,
+                Runner::new(&current.runner.get_migrations()[..12]),
+            );
+            apply(&mut connection, &[previous]).unwrap();
+            connection.execute_batch(
+                "INSERT INTO users (id, username, password_hash, role, agent_secret)
+                 VALUES (1, 'admin', 'fixture', 'admin', 'fixture');
+                 INSERT INTO settings (key, value) VALUES ('default_probe_mode', '\"large\"');
+                 INSERT INTO services (owner_id, name, type, target, interval_secs, probe_mode, use_default_interval, created_at, updated_at)
+                 VALUES (1, 'legacy', 'tcp', 'example.com:443', 30, 'large', 0, 0, 0),
+                        (1, 'custom', 'tcp', 'example.com:443', 12, 'small', 0, 0, 0),
+                        (1, 'inherited', 'tcp', 'example.com:443', 45, 'default', 1, 0, 0);",
+            ).unwrap();
+            connection.execute(
+                "INSERT INTO settings (key, value) VALUES ('default_probe_interval_secs', ?1)",
+                [old_interval.to_string()],
+            ).unwrap();
+            apply(&mut connection, &[current]).unwrap();
+            let settings: (String, String) = connection.query_row(
+                "SELECT (SELECT value FROM settings WHERE key='default_probe_mode'),
+                        (SELECT value FROM settings WHERE key='default_probe_interval_secs')",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(settings, ("\"small\"".into(), expected_interval.to_string()));
+            let services = connection.prepare(
+                "SELECT interval_secs, use_default_interval, probe_mode FROM services ORDER BY id",
+            ).unwrap().query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))
+                .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(services, [(30, expected_inherit, "large".into()), (12, 0, "small".into()), (45, 1, "default".into())]);
+        }
     }
 
     #[test]

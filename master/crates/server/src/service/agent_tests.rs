@@ -310,6 +310,7 @@ async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
         kind: "tcp".into(),
         target: "example.com:443".into(),
         interval_secs: 1,
+        use_default_interval: false,
         probe_mode: Some(ProbeMode::Large),
         ..ServiceConfig::default()
     };
@@ -439,6 +440,7 @@ async fn monitor_probe_retries_the_same_slot_when_the_queue_is_full() {
             name: "队列暂满监测".into(),
             target: "https://example.com".into(),
             interval_secs: 30,
+            use_default_interval: false,
             ..ServiceConfig::default()
         },
         server.hub.now_ms(),
@@ -527,6 +529,7 @@ async fn monitor_probe_spreads_dispatch_across_covered_nodes() {
             name: "错峰监测".into(),
             target: "https://example.com".into(),
             interval_secs: 1,
+            use_default_interval: false,
             ..ServiceConfig::default()
         },
         server.hub.now_ms(),
@@ -583,6 +586,7 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
             name: "证书监测".into(),
             target: "https://example.com".into(),
             interval_secs: 1,
+            use_default_interval: false,
             cover: "include".into(),
             server_ids: vec![node_id],
             ..ServiceConfig::default()

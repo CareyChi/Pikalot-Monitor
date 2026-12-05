@@ -87,6 +87,9 @@ fn parse_config(body: Value) -> Result<ServiceConfig, ApiError> {
     let mut body = object(body)?;
     let mut fields = Fields::new();
     let mut config = ServiceConfig::default();
+    if body.contains_key("interval_secs") && !body.contains_key("use_default_interval") {
+        config.use_default_interval = false;
+    }
     for required in ["name", "target"] {
         if !body.contains_key(required) {
             fields.insert(required.into(), "required".into());
