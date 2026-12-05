@@ -245,6 +245,7 @@ test_agent_config_display() (
         "$script_dir/pikalot.sh" > "$test_dir/config/pikalot.sh"
     # shellcheck disable=SC1091
     source "$test_dir/config/pikalot.sh"
+    # shellcheck disable=SC2317,SC2329
     check_root() { :; }
     printf 'server = "example.com:443"\nsecret = "example-secret"\n' > "$AGENT_CONFIG"
     printf 'dev\nhttps://mirror.example.com/\nautomatic=true\n' > "$test_dir/config/update-policy"
