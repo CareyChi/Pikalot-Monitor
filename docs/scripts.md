@@ -74,7 +74,7 @@ Linux 主控安装按下列顺序执行。`init` 以 `pikalot` 用户运行，�
 6. 管理员密码：`--admin-password-file` 指定的文件由脚本以 `root` 读取，内容写入数据目录内的临时文件（属主 `pikalot`，`0600`），只供 `init` 读取；原文件的内容与权限不改动。`init` 结束（成功或失败）后删除该临时文件。未提供密码时由 `init` 随机生成并打印一次。
 7. 以 `pikalot` 用户执行 `pikalot-master init --config <配置文件>` 及其参数（建库、迁移、写入设置与首个管理员）。
 8. 注册并启动服务 `pikalot-master`（`User=pikalot`，授予 `CAP_NET_BIND_SERVICE`）。
-9. 输出面板端口、节点对接地址、TLS 设置，以及反向代理或 CDN 的要点。
+9. 输出面板端口、节点对接地址、TLS 设置，以及反向代理的要点。
 
 ### 节点端安装
 
@@ -119,13 +119,13 @@ Linux 主控安装按下列顺序执行。`init` 以 `pikalot` 用户运行，�
 - 主控的 `install` 与 `upgrade` 同时安装官方 nexttrace 完整版（[architecture.md](architecture.md) §4.5）：从其官方 GitHub Release 下载脚本指定版本中与架构对应的资产（`nexttrace_linux_amd64`、`nexttrace_linux_arm64`，不用精简版），按脚本内记录的 SHA-256 校验通过后放入主控安装目录。该文件只供主控调用，不加入 `PATH`，不改动系统中已有的 nexttrace；`uninstall master` 一并删除。
 - 主控与节点端分别发版，标签为 `master-v<版本>` 与 `agent-v<版本>`（[api.md](api.md) §11）。开发版标签含 `+`，拼接下载地址时编码为 `%2B`。
 - 渠道版本在所操作组件的标签前缀下按 [api.md](api.md) §11.2 选取；不使用仓库级的“最新发布”判断节点端版本。`install` 取所选渠道的目标版本，不与已装版本比较。
-- `upgrade` 带 `--channel` 即切换渠道。未给 `--version` 时按 §11.2 的版本顺序只向新版本更新；没有可更新版本时提示已是最新，退出码为 0，并写入所选渠道。
+- `upgrade` 带 `--channel` 即切换渠道。未给 `--version` 时按 api.md §11.2 的版本顺序只向新版本更新；没有可更新版本时提示已是最新，退出码为 0，并写入所选渠道。
 - 安装与升级时记录所用渠道，写入该组件的配置文件。重装沿用现有配置且未给出 `--channel` 时，使用配置中记录的渠道；主控重装沿用配置时若显式给出不同的 `--channel`，只改写渠道键。
 - Linux 节点端服务以 root 运行，与原版一致；Windows 节点端服务以 LocalSystem 运行。主控服务以专用低权限用户运行，并能监听 1024 以下端口。
 - 主控安装和升级设置固定的更新请求入口：systemd 使用 path/service/timer，OpenRC 使用受 supervise-daemon 管理的更新服务，按本地时间 00:00、06:00、12:00、18:00 调度自动更新。后台的自动更新开关通过该入口创建并启用、停用并移除自动更新定时器。更新服务原子领取排队请求；超时只撤销未领取的请求，已领取的请求继续执行，界面轮询并显示定时器的实际生效状态。手动更新和自动调度共用管理脚本更新入口。
 - 配置与密钥文件权限：Linux 为 `0600`；Windows 按 §3 的 ACL 规则。连接密钥与密码不写日志，不回显。
 - 单独卸载一个组件不影响同机的另一个。
-- 脚本不修改防火墙与反向代理，反向代理可选。主控安装结束时输出面板端口、节点对接地址与 TLS 设置，以及使用反向代理或 CDN 时的要点：`/data/` 可缓存、`/api/` 与节点接入路径不缓存且支持 WebSocket。
+- 脚本不修改防火墙与反向代理，反向代理可选。主控安装结束时输出面板端口、节点对接地址与 TLS 设置，以及使用反向代理时的要点：`/data/` 可缓存、`/api/` 与节点接入路径不缓存且支持 WebSocket。
 - 通过 `shellcheck`；`pikalot.sh` 使用 LF 换行。`pikalot.ps1` 兼容 Windows PowerShell 5.1，以 UTF-8（带 BOM）保存。
 
 示例：
@@ -181,10 +181,10 @@ PIKALOT_AGENT_SECRET=... ./pikalot.sh install agent --server monitor.example.com
 
 | 编号 | 任务名 | 具体实现方式与验收 | 里程碑 | 完成状态 |
 | --- | --- | --- | --- | --- |
-| S01 | 框架与参数解析 | §2–§4 的模式判定与退出码；§2 的 `start`、`stop`、`restart`、`status`（`--json`）、`logs`（`--lines`、`--follow`），以及 `config master`、`config agent`（查看时密钥打码）。`config master` 调用 [dev-master.md](dev-master.md) M22 的 `set-connection`；`config agent` 修改节点端本机配置，键见 [dev-agent.md](dev-agent.md) §6.1。验收：`status master` 显示 `pikalot-master --version` 的各项；`config` 输出中的密钥为打码值 | P1 | 进行中 |
+| S01 | 框架与参数解析 | §2–§4 的模式判定与退出码；§2 的 `start`、`stop`、`restart`、`status`（`--json`）、`logs`（`--lines`、`--follow`），以及 `config master`、`config agent`（查看时密钥打码）。`config master` 调用 [dev-master.md](dev-master.md) M22 的 `set-connection`；`config agent` 修改节点端本机配置，键见 [dev-agent.md](dev-agent.md) §6.1。验收：`status master` 显示 `pikalot-master --version` 的各项；`config` 输出中的密钥为打码值 | P1 | ✔ 完成 |
 | S02 | 节点端安装与卸载 | §3 节点端参数：密钥经环境变量或文件传入；不带禁用项时远程能力可用，带禁用项时对应能力被拒绝。在干净 Debian 与 Ubuntu 上验证 | P1 | 进行中 |
 | S03 | 主控安装与卸载 | 在干净 Debian 与 Ubuntu 上验证，含首个管理员；端口、节点对接地址、TLS 的交互询问（TLS 默认“否”，直接回车即不使用 TLS）与无头参数；无头模式缺 `--agent-address` 时报出参数名并以 2 退出；nexttrace 按 §4 安装，主控服务用户能用它查到公网 IP 的地区；卸载主控后该文件一并删除；安装后目录、配置与数据库的属主与权限按 §3 中 Linux 主控安装的步骤，`init` 以 `pikalot` 用户完成 | P1 | 进行中 |
-| S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | 进行中 |
+| S04 | 升级与回滚 | 按 §4.1 实现。验收：模拟启动失败时回滚；带数据库迁移的版本启动失败后，程序与数据库都恢复到升级前且旧版本能启动；磁盘空间不足时放弃升级且旧版本继续运行；不带迁移的版本不产生备份；回滚时备份复制回原位后属主为 `pikalot`、权限为 `0600` | P2 | ✔ 完成 |
 | S06 | 交互菜单 | 菜单位于程序二进制；操作时从仓库获取完整脚本到内存并执行，打开菜单不联网；“是否使用 TLS”询问默认“否”，直接回车即不使用 TLS | P1 | 进行中 |
 | S07 | Windows 节点端脚本 | `pikalot.ps1` 的节点端安装、升级、卸载、启停、状态、日志、配置；交互菜单位于节点端程序，参数、退出码与 Linux 节点端一致（§3 Windows 节点端）；在 Windows 10 与 Windows Server 2016 上验证；脚本由仓库 Raw 在线分发，不落地保存，二进制发布资产包含 `pikalot-agent-windows-amd64.zip` | P1 | 进行中 |
-| S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 只含入口与注释，不含任何子命令（子命令由 S01 起实现）；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | 进行中 |
+| S08 | 管理脚本骨架 | `script/pikalot.sh` 与 `script/pikalot.ps1` 的入口与公共结构，子命令由 S01 起实现；`pikalot.ps1` 按 `.gitattributes` 保存为 CRLF。与 M25、N18、N19、F13 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：`shellcheck script/*.sh` 通过；PSScriptAnalyzer 1.25.0（Error 级别）无错误，即 ci.yml 的两个静态检查步骤通过 | P1 | ✔ 完成 |

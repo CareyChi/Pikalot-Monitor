@@ -48,24 +48,24 @@ web/
 | F12 | 偏好记忆 | 明暗主题偏好通过站点 Cookie 保存；地区标签选择与搜索词保存在当前标签页内：刷新页面与进入详情再返回时保持，点击站点名或 Logo 回首页时清除，关闭标签页后失效；记住的地区不在当前可见节点中时（如退出登录后）回到“全部” | P2 | 进行中 |
 | F13 | 网页骨架 | `web/package.json`（`version` 为 `0.1.0`；`engines.node` 为 `24.22.3`，`packageManager` 为 `pnpm@12.24.0`；脚本 `dev`、`typecheck`、`lint`、`test`、`build` 见 §8）、`web/pnpm-lock.yaml`（`--frozen-lockfile` 必需）、`web/index.html`（import map 声明 `vue` 与 `@pikalot/theme-sdk`）、Vite、TypeScript、ESLint 与 Vitest 配置，以及 `web/src/public/`、`web/src/admin/`、`web/src/theme-sdk/`、`web/src/themes/default/` 的最小入口，并含一个对 `web/src/theme-sdk/` 导出做断言的最小 Vitest 测试用例（不使用 passWithNoTests，骨架阶段 `test` 即执行真实测试）。与 M25、N18、N19、S08 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：在 `web/` 下 `pnpm install --frozen-lockfile`、`typecheck`、`lint`、`test`、`build` 全部通过，与 ci.yml 的网页步骤一致 | P1 | ✔ 完成 |
 | A01 | 管理员登录与外壳 | 管理员登录页、导航、返回前台、明暗主题 | P1 | 进行中 |
-| A02 | 服务器 | 列表与编辑（含手动地区与刷新 IP 数据，M05、N04）、当前对接地址与端口列（M22）、UUID 复制、安装命令、批量删除（删除弹窗含“同时卸载节点端 Agent”，离线节点二选一“上线后卸载”与“立即删除节点数据”，M24）；标注开启“禁用强制更新”的节点（[dev-agent.md](dev-agent.md) §6），以及“待升级”“需手动升级”与更新失败原因（M23）；标注“已禁用远程卸载”“待卸载”及卸载失败、超时或被禁用的原因（M24）；节点配置、批量配置与强制升级随 N13、N14 | P1（运维操作 P4） | 进行中 |
+| A02 | 服务器 | 列表与编辑（含手动地区与刷新 IP 数据，M05、N04）、当前对接地址与端口列（M22）、UUID 复制、安装命令、批量删除（删除弹窗含“同时卸载节点端 Agent”，离线节点二选一“上线后卸载”与“立即删除节点数据”，M24）；标注开启“禁用强制更新”的节点（[dev-agent.md](dev-agent.md) §6），以及更新失败原因（M23）；标注“已禁用远程卸载”“待卸载”及卸载失败、超时或被禁用的原因（M24）；节点配置、批量配置与强制升级随 N13、N14 | P1（运维操作 P4） | 进行中 |
 | A04 | 服务监控 | 对应 M07；通知与触发任务字段随 M11 | P2（通知字段 P5） | 进行中 |
 | A05 | 系统设置 | 对应 ui.md §4.3，含 M22 的三项设置与下发无响应超时，以及 TCPing 的默认大包尺寸与系统默认探测方式（[dev-agent.md](dev-agent.md) §5） | P1 起按功能补齐 | 进行中 |
 | A06 | 个人信息 | 网页账户操作仅提供登录和登出，个人资料与第三方账户绑定管理仍由 M04、M20 的接口提供 | P1（绑定 P5） | 进行中 |
-| A07 | 流量与到期设置页 | extensions.md §2 | P3 | 未开始 |
-| A08 | 卡片网络信息设置页 | extensions.md §3 | P3 | 未开始 |
-| A09 | 主题管理页 | themes.md；启用前显示所选主题的列表卡片样例（themes.md §1），验收见 H04；模块设置开关“前台主题加载失败时自动回退到默认主题”（默认关闭，themes.md §2）；导入、导出与配置导入询问（themes.md §2）；网络数据颜色与阈值设置及还原为默认设置（themes.md §1） | P3 | 未开始 |
+| A07 | 流量与到期设置页 | extensions.md §2 | P3 | 进行中 |
+| A08 | 卡片网络信息设置页 | extensions.md §3 | P3 | 进行中 |
+| A09 | 主题管理页 | themes.md；启用前显示所选主题的列表卡片样例（themes.md §1），验收见 H04；模块设置开关“前台主题加载失败时自动回退到默认主题”（默认关闭，themes.md §2）；导入、导出与配置导入询问（themes.md §2）；网络数据颜色与阈值设置及还原为默认设置（themes.md §1） | P3 | 进行中 |
 | A10 | 通知与通知组 | 对应 M09 | P5 | ✔ 完成 |
 | A11 | 告警规则 | 对应 M10，表单并支持高级 JSON | P5 | ✔ 完成 |
 | A12 | 计划任务 | 对应 M12 | P5 | ✔ 完成 |
-| A13 | 终端与文件管理 | 对应 N11、N12 | P4 | 未开始 |
+| A13 | 终端与文件管理 | 对应 N11、N12 | P4 | 进行中 |
 | A14 | 动态域名与内网穿透 | 对应 M14、M15 | P5 | ✔ 完成 |
-| A16 | 在线用户与 Web 应用防火墙 | 在线用户页：IP、用户 ID、连接时间、封禁，数据来自在线心跳（data-delivery.md D08）；防火墙页对应 M17 | P3 | 未开始 |
+| A16 | 在线用户与 Web 应用防火墙 | 在线用户页：IP、用户 ID、连接时间、封禁，数据来自在线心跳（data-delivery.md D08）；防火墙页对应 M17 | P3 | 进行中 |
 | A17 | API 令牌 | 对应 M18、M19 | P5 | ✔ 完成 |
 
 P5 本地验收：F09 的资源历史图、A04 的监测通知与触发任务字段、A05 的五类 P5 设置、第三方登录均已完成本批验收；这些跨批任务的原总体状态保留。新增页面、表单和上述增量在 Chrome 的 1440 px、390 px 明暗及 360 px 窄屏通过界面验收，其他浏览器与平台未验证。
 
-同时由网页实现、任务与状态记在各自文档中的任务：U01–U06（[ui.md](ui.md) §6）；H01–H05（[themes.md](themes.md) §5）；D05、D08 的页面部分（[data-delivery.md](data-delivery.md) §6）；T06、T07、T09、K03、K05、K06 的页面部分（[extensions.md](extensions.md)）。
+同时由网页实现、任务与状态记在各自文档中的任务：U01–U06（[ui.md](ui.md) §6）；H01–H05（[themes.md](themes.md) §5）；D05、D08 的页面部分（[data-delivery.md](data-delivery.md) §5）；T06、T07、T09、K03、K05、K06 的页面部分（[extensions.md](extensions.md)）。
 
 P1 前端任务的依赖。共享层（F11、U01、H01）先完成并验收，再执行依赖它们的任务。括号内为对应的界面任务（[ui.md](ui.md) §6）。
 
