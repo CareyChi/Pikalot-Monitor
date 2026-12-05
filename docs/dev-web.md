@@ -59,7 +59,6 @@ web/
 | A11 | 告警规则 | 对应 M10，表单并支持高级 JSON | P5 | ✔ 完成 |
 | A12 | 计划任务 | 对应 M12 | P5 | ✔ 完成 |
 | A13 | 终端与文件管理 | 对应 N11、N12 | P4 | 进行中 |
-| A14 | 动态域名与内网穿透 | 对应 M14、M15 | P5 | ✔ 完成 |
 | A16 | 在线用户与 Web 应用防火墙 | 在线用户页：IP、用户 ID、连接时间、封禁，数据来自在线心跳（data-delivery.md D08）；防火墙页对应 M17 | P3 | 进行中 |
 | A17 | API 令牌 | 对应 M18、M19 | P5 | ✔ 完成 |
 
@@ -92,8 +91,6 @@ P1 前端任务的依赖。共享层（F11、U01、H01）先完成并验收，�
 | `/admin/services` | 服务监控 | 管理员 | P2 |
 | `/admin/tasks` | 任务 | 管理员 | P5 |
 | `/admin/notifications`、`/admin/alert-rules` | 通知、警报规则（两段标签） | 管理员 | P5 |
-| `/admin/ddns` | 动态域名解析 | 管理员 | P5 |
-| `/admin/nat` | 内网穿透 | 管理员 | P5 |
 | `/admin/groups` | 分组（通知分组，A10） | 管理员 | P5 |
 | `/admin/settings` | 系统设置 | 管理员 | P1 |
 | `/admin/settings/traffic`、`/admin/settings/netcard`、`/admin/settings/themes` | 流量与到期、卡片网络信息、主题 | 管理员 | P3 |

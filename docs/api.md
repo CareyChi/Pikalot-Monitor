@@ -103,7 +103,7 @@
 ### 1.8 来源 IP、限速与封禁
 
 - 主控配置项 `trusted_proxies`（CIDR 列表，默认只含本机回环地址）指定可信代理。只有连接来自可信代理时，才从系统设置的真实 IP 请求头读取来源地址；网页请求用“前端真实 IP 请求头”，节点接入用“节点真实 IP 请求头”。勾选“使用直连 IP”时一律取连接来源地址。
-- 手动封禁按规范化来源 IP 持久化，启动时加载到内存，直到管理员解封。手动封禁的请求返回 403 `BLOCKED`；页面、API、Agent、MCP、内网穿透均检查手动封禁。`/data/v1/` 的普通公开缓存数据仍不检查来源地址。
+- 手动封禁按规范化来源 IP 持久化，启动时加载到内存，直到管理员解封。手动封禁的请求返回 403 `BLOCKED`；页面、API、Agent、MCP均检查手动封禁。`/data/v1/` 的普通公开缓存数据仍不检查来源地址。
 - 密码登录失败（含未知用户名、禁用密码登录）后，仅限制同 IP 的密码登录 10 秒，首次失败返回 401 `LOGIN_FAILED`，冷却期间返回 429 `RATE_LIMITED`。不累计失败次数，不延长已有冷却，冷却到期自动解除；登录验证最多 2 个并发，同 IP 最多 1 个，无等待队列。
 - 会话失效、令牌无效或过期、权限不足、CSRF 错误、Agent 密钥或归属不匹配、OAuth2 授权取消、回调或提供方错误不触发 IP 封禁。无效会话按未登录处理，会话查询与续期接口的会话失效响应清除旧 Cookie；其他私有接口仅返回 401，避免并行旧请求的响应清除新登录 Cookie。
 - 会话与 Bearer 认证共享最多 64 个并发校验许可（请求取消后，已开始的校验仍占用许可直到结束；无效或过期 Bearer 令牌仅走只读索引查询），Agent 控制连接握手最多 64 个并发许可且每来源 IP 每 60 秒最多准入 64 次控制连接握手。认证与握手容量不足返回 429，不封禁其他入口；OAuth2 与 MCP 沿用各自的准入限制。在线心跳另按 API08 限制。
@@ -396,7 +396,7 @@
 | 方法与路径 | `GET /api/v1/servers` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | 数组，每项：`id`、`uuid`、`name`、`weight`、`owner`（`id`、`username`）、`online`、`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`update_error`、`force_update_disabled`、`remote_uninstall_disabled`、`uninstall_pending`、`uninstall_error`、`supports_terminal`、`supports_large_packet`、`enable_ddns`、`ddns_profile_ids`、`ddns_domain_override`、`hidden_for_guest`、`private_note`、`public_note`、`region_manual`、`region_detected`、`region_ip`、`region_checked_at` |
+| 响应 | 数组，每项：`id`、`uuid`、`name`、`weight`、`owner`（`id`、`username`）、`online`、`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`update_error`、`force_update_disabled`、`remote_uninstall_disabled`、`uninstall_pending`、`uninstall_error`、`supports_terminal`、`supports_large_packet`、`hidden_for_guest`、`private_note`、`public_note`、`region_manual`、`region_detected`、`region_ip`、`region_checked_at` |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | M05、M22、M23、A02、M24、N17 |
@@ -423,7 +423,7 @@
 - 已到期且开启自动续费：D′ 为 D 每次顺延 k 个月、取首个本地零点晚于 `now` 的日期（本地零点，即访客浏览器本地时区）；N = 向下取整((D′ 的 UTC 零点 − now) ÷ 1 天) + 1；P = min(1, N ÷ (30 × k))。
 - N 小于 0 为已过期，显示 −N 天。
 
-API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default`）、`default_update_channel`、`default_auto_update`（系统默认），以及 `reported_update_channel`、`reported_auto_update`（节点当前连接实际回报的通道与自动更新开关，未上报或离线为 `null`）。列表显示后两项，编辑弹窗使用配置值。
+API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default`）、`default_update_channel`、`default_auto_update`（系统默认），以及 `reported_update_channel`、`reported_auto_update`（节点实际回报值；节点离线时保留主控本次启动后的最后一次回报，主控启动后未收到回报为 `null`）。列表显示后两项，编辑弹窗使用配置值。`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`supports_terminal`、`supports_large_packet`、`force_update_disabled`、`remote_uninstall_disabled` 取自主控内存中节点最后一次上报的值，规则同上；主控启动后未收到上报时均为 `null`，其中四个布尔字段的类型为布尔或 `null`。
 
 `update_error`、`uninstall_error` 为 `null`，或 `{"code": "<§1.5 错误码>", "detail": "<节点回报的原文>"}`，`detail` 可省略；写入与清除规则见 [dev-master.md](dev-master.md) §8.2 与 §9.1。
 
@@ -433,11 +433,11 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 | --- | --- |
 | 方法与路径 | `PATCH /api/v1/servers/<id>` |
 | 权限 | 管理员 |
-| 请求 | 全部可选：`update_channel`（`default`、`stable`、`dev`）、`auto_update_mode`（`default`、`enabled`、`disabled`）、`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`enable_ddns`、`ddns_profile_ids`（整数数组）、`ddns_domain_override`（`null`，或以 DDNS 配置 ID 字符串为键、域名字符串数组为值的对象）、`hidden_for_guest`、`private_note`、`public_note`（字符串） |
+| 请求 | 全部可选：`update_channel`（`default`、`stable`、`dev`）、`auto_update_mode`（`default`、`enabled`、`disabled`）、`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`hidden_for_guest`、`private_note`、`public_note`（字符串） |
 | 响应 | 修改后的节点对象，字段与 API23 的数组项相同 |
-| 错误 | 422：地区代码不在地区数据中、引用了无权使用的 DDNS 配置、字段类型错误 |
+| 错误 | 422：地区代码不在地区数据中、字段类型错误 |
 | 幂等与副作用 | 幂等；地区与可见性变化在下一生成周期进入公开数据。更新策略保存后在线下发，离线节点在下次连接时下发 |
-| 任务来源 | M05、N04、M14 |
+| 任务来源 | M05、N04 |
 
 ### API25 删除节点
 
@@ -448,7 +448,7 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 | 请求 | `ids`；`uninstall`（布尔，默认 `false`）；`offline_action`（`wait` 或 `delete_now`，仅 `uninstall` 为 `true` 时有效） |
 | 响应 | `uninstall` 为 `false` 时 204；为 `true` 时 200，返回 `results` 数组（见下） |
 | 错误 | 404；403：`server_ids` 限定的 API 令牌所请求的 ID 中任一不在名单内；409 `CONFLICT`：`uninstall` 为 `false` 时任一节点卸载进行中；422 `VALIDATION_FAILED`：`offline_action` 取值非法 |
-| 幂等与副作用 | 删除节点、地区查询结果、核心流量记录、网络监测记录与资源历史，发出删除事件供扩展模块清理；断开其连接；关闭该节点全部终端、文件与内网穿透会话及数据连接，引用该节点的内网穿透规则置为停用；清除该节点的待卸载状态。节点端仍持有有效密钥时，会按新节点重新登记 |
+| 幂等与副作用 | 删除节点、地区查询结果、核心流量记录、网络监测记录与资源历史，发出删除事件供扩展模块清理；断开其连接；关闭该节点全部终端与文件会话及数据连接；清除该节点的待卸载状态。节点端仍持有有效密钥时，会按新节点重新登记 |
 | 任务来源 | M05、M24、N17 |
 
 `uninstall` 为 `false` 时只删除节点数据，行为不变。任一节点卸载进行中时整批拒绝（409 `CONFLICT`，不执行）。
@@ -487,7 +487,7 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 | 方法与路径 | `GET /api/v1/servers/<id>/config` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | `report_interval_secs`、`ip_report_period_secs`、`disk_allowlist`（挂载点字符串数组）、`nic_allowlist`（网卡名到布尔值的对象）、`disable_auto_update`、`disable_command_execute`、`disable_force_update`、`disable_nat`、`disable_probe`、`disable_remote_uninstall`、`temperature`、`skip_connection_count`、`skip_process_count`、`debug` |
+| 响应 | `report_interval_secs`、`ip_report_period_secs`、`disk_allowlist`（挂载点字符串数组）、`nic_allowlist`（网卡名到布尔值的对象）、`disable_auto_update`、`disable_command_execute`、`disable_force_update`、`disable_probe`、`disable_remote_uninstall`、`temperature`、`skip_connection_count`、`skip_process_count`、`debug` |
 | 错误 | §1.9；节点回报读取失败（`ConfigData.error_code` 为 `failed`）时 502 `UPSTREAM_FAILED`，`detail` 为 `ConfigData.error` |
 | 幂等与副作用 | 实时向节点读取 |
 | 任务来源 | N13、N17 |
@@ -807,50 +807,6 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 | 幂等与副作用 | 修改后清空该规则的触发状态 |
 | 任务来源 | M10、A11 |
 
-### 6.5 动态域名解析
-
-对象：`name`；`provider`（`dummy` 默认、`webhook`、`cloudflare`、`tencentcloud`、`he`）；`domains`（数组）；`access_id`；`access_secret`；`max_retries`（总尝试次数，整数 ≥ 1，默认 3）；`enable_ipv4`；`enable_ipv6`；`webhook_url`、`webhook_method`、`webhook_content_type`、`webhook_headers`、`webhook_body`。凭据含义：`cloudflare` 只用 `access_secret`（API 令牌）；`tencentcloud` 为 SecretId 与 SecretKey；`he` 只用 `access_secret`。Webhook 变量：`#DOMAIN#`、`#IP#`、`#TYPE#`（`A` 或 `AAAA`）、`#ACCESS_ID#`、`#ACCESS_SECRET#`。
-
-Cloudflare 的 TTL 设60秒；腾讯云先调用 DescribeDomainPurview，读取“记录TTL最低”后使用 max(60, 最小TTL)，该字段无有效值时报告上游错误；HE 更新接口不能设置 TTL，使用提供方动态记录的300秒。 Cloudflare、腾讯云记录存在时更新，不存在时创建；HE 必须预先创建 A/AAAA 并启用动态更新，access_secret 为该主机的动态密钥，接口不支持创建记录。无地址的族跳过；dummy 不发请求，Webhook 凭据仅用于变量替换。同节点更新串行且只保留最新待处理地址。DNS 服务器接受 IP 或 IP:端口（IPv6 端口形式为 [IP]:端口，默认53），空列表使用系统解析器。官方接口：[Cloudflare DNS](https://developers.cloudflare.com/api/resources/dns/subresources/records/)、[DNSPod](https://cloud.tencent.com/document/api/1427/56166)、[TC3](https://cloud.tencent.com/document/api/1427/56189)、[HE](https://dns.he.net/docs)。
-
-DDNS 的 access_id 与所有 webhook_* 字段可为 null；选中提供商实际使用的字段须通过对应校验，access_secret 的省略保留规则不变。Webhook选中时url必填；method、content_type、headers、body为null时分别按GET、json、{}、{}执行，存储和读取仍保留null；显式值须有效。access_secret显式空串表示清空，清空后仍须满足所选提供商凭据要求。
-
-单次节点更新按A、AAAA顺序执行，各阶段依次处理域名；全部A成功后才进入AAAA。失败重试从失败项继续，保留本次已确认成功项，总尝试次数为max_retries且不加延迟；游标不持久化，上游已执行但响应超时等未确认结果仍可能再次执行。
-
-DDNS域名使用ASCII/Punycode主机名，小写并去末尾点，不接受IP字面量、URL或空标签。区域发现通过当前ddns_dns_servers沿父域查询SOA，DNS传输错误不切换公共解析器；每节点串行且只保留最新IP，跨节点最多8个更新工作。Cloudflare和DNSPod分页处理全部同名同类型记录，更新仅改变地址和TTL，保留其余属性；缺记录时分别创建DNS-only或默认线路记录。
-
-### API49 DDNS 列表、新增、修改、删除
-
-| 项目 | 内容 |
-| --- | --- |
-| 方法与路径 | `GET /api/v1/ddns`；`POST /api/v1/ddns`；`PUT /api/v1/ddns/<id>`；`POST /api/v1/ddns/batch-delete` |
-| 权限 | 管理员 |
-| 请求 | 本节对象 |
-| 响应 | 按本节总则；`access_secret` 不回传，只返回 `has_access_secret`，修改时省略表示保留原值 |
-| 错误 | 422：域名为空、提供商未知、所选提供商缺少凭据或 Webhook 请求构建失败；失败不保存，修改保留全部原值 |
-| 幂等与副作用 | 删除时从节点的 DDNS 配置列表移除 |
-| 任务来源 | M14、A14 |
-
-创建与修改在同一写事务内校验最终配置。Webhook 变量使用合并后的有效 access_secret：修改时省略保留旧值，显式空串按清空处理；请求无法构建时返回对应 webhook_* 字段错误。保存校验只构建请求，不调用 Webhook。
-
-### 6.6 内网穿透
-
-对象：`name`；`server_id`；`local_address`（`地址:端口`）；`domain`；`enabled`。domain 只接受无协议、端口、路径的主机名，拒绝 IP 字面量和 localhost。匹配忽略大小写、端口及末尾点。主控解析访客 IP 并校验封禁后，按当前设置优先保护保留 Host、节点对接地址主机、OAuth2 回调域名主机；其余命中启用规则的请求才经节点数据连接转发。
-
-每 HTTP 请求一条 OpenStream，用 hyper HTTP/1.1 在隧道转发，保留方法、路径、查询与请求头（含 Host），不追加 X-Forwarded-*；请求体和响应体流式，不套用面板请求体限制、压缩或缓存头改写，101 后双向拷贝。节点离线、禁用、StreamError、本地连接失败返回 502；建立数据连接超时30秒返回504，错误不含内部细节。未命中或规则停用时进入面板路由。
-
-### API50 内网穿透列表、新增、修改、删除
-
-| 项目 | 内容 |
-| --- | --- |
-| 方法与路径 | `GET /api/v1/nat`；`POST /api/v1/nat`；`PUT /api/v1/nat/<id>`；`POST /api/v1/nat/batch-delete` |
-| 权限 | 管理员 |
-| 请求 | 本节对象 |
-| 响应 | 按本节总则 |
-| 错误 | 422：本地服务格式错误、节点无权操作；409：域名已被使用、属于系统设置“保留 Host”，或等于本次请求的 `Host`、节点对接地址或 OAuth2 回调域名的主机名 |
-| 幂等与副作用 | 修改后立即生效；停用或删除时断开其现有连接 |
-| 任务来源 | M15、N15、A14 |
-
 ## 7. 安全记录与令牌
 
 ### API52 在线用户
@@ -914,13 +870,13 @@ DDNS域名使用ASCII/Punycode主机名，小写并去末尾点，不接受IP字
 | `pikalot:server:exec` | API36、API37 与 MCP `server.exec`（均限管理员） |
 | `pikalot:service:read\|write\|delete` | API40–API43 |
 | `pikalot:cron:read\|write\|delete\|exec` | API44；`exec` 为 API45 |
-| `pikalot:alertrule\|notification\|notification-group\|ddns\|nat:read\|write\|delete` | API46–API50 对应资源 |
+| `pikalot:alertrule\|notification\|notification-group:read\|write\|delete` | API46–API48 对应资源 |
 | `pikalot:admin:*` | API32–API35、API52–API55、API61–API70（仅管理员可签发；扩展接口拒绝令牌） |
 | `pikalot:*` | 全部权限（仅管理员可签发） |
 
 全部 API 令牌由唯一管理员创建，以管理员身份调用接口；历史成员不能通过令牌获得权限。文件管理（API38、API39）同时需要 server:read、server:write 与 server:delete；API25 的 uninstall=true 还需 server:delete。未列出的认证接口默认拒绝令牌，API12–API14、API18、API56–API58 及 `/api/v1/ext/*` 均拒绝令牌。请求携带 Bearer 时优先按令牌认证，不回退 Cookie，也不检查 CSRF；无效或过期令牌返回 401，不触发封禁，成功更新 last_used_at。
 
-`server_ids` 非空的令牌只见其节点子集。服务、任务、警报与穿透资源的创建、修改、删除、执行要求实际覆盖为显式列出的子集，全部覆盖、排除式覆盖与 alert_node 均返回403；列表只返回满足该条件的资源，单项范围外返回404。警报的每条条件均须 only，所有 true 节点均为子集。节点级写操作引用 DDNS 配置时按节点范围检查；通知、通知组、DDNS配置本身不受节点限制。引用节点须存在且满足令牌节点范围，通知组、任务、DDNS 等引用须存在；owner_id 保留历史关联，不新增成员权限。
+`server_ids` 非空的令牌只见其节点子集。服务、任务与警报资源的创建、修改、删除、执行要求实际覆盖为显式列出的子集，全部覆盖、排除式覆盖与 alert_node 均返回403；列表只返回满足该条件的资源，单项范围外返回404。警报的每条条件均须 only，所有 true 节点均为子集。通知、通知组本身不受节点限制。引用节点须存在且满足令牌节点范围，通知组、任务等引用须存在；owner_id 保留历史关联，不新增成员权限。
 
 ### API56 令牌列表
 
@@ -991,7 +947,7 @@ MCP 动态入口校验：Host 必须是系统 reserved_hosts、agent_address、o
 | --- | --- | --- |
 | meta.whoami | 无 | user_id、username、role、scopes、server_ids、expires_at |
 | server.list | 无 | 范围内节点数组，每项 id、name、online |
-| server.get | server_id | API23单节点对象：id、uuid、name、weight、owner、online、ipv4、ipv6、connected_address、connected_tls、agent_version、update_error、force_update_disabled、remote_uninstall_disabled、uninstall_pending、uninstall_error、supports_terminal、supports_large_packet、enable_ddns、ddns_profile_ids、ddns_domain_override、hidden_for_guest、private_note、public_note、region_manual、region_detected、region_ip、region_checked_at |
+| server.get | server_id | API23单节点对象：id、uuid、name、weight、owner、online、ipv4、ipv6、connected_address、connected_tls、agent_version、update_error、force_update_disabled、remote_uninstall_disabled、uninstall_pending、uninstall_error、supports_terminal、supports_large_packet、hidden_for_guest、private_note、public_note、region_manual、region_detected、region_ip、region_checked_at |
 | server.exec | server_id、command | success、exit_code、output、truncated、duration_ms、error |
 | fs.list | server_id、path | path、entries（name、type） |
 | fs.read | server_id、path | content、encoding（utf8或base64）、truncated，最多1 MiB |
@@ -1026,7 +982,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 方法与路径 | `GET /api/v1/settings` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `small`）、`default_probe_interval_secs`（正整数，出厂 6）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
+| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `small`）、`default_probe_interval_secs`（正整数，出厂 6）、`dispatch_timeout_secs`（默认 60）、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | A05、M13、M22 |
@@ -1043,7 +999,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 幂等与副作用 | 幂等。默认尺寸只影响跟随默认的监测点（重新下发后生效）；默认探测方式及间隔影响选择继承的监测点，显式配置不变；P5设置修改立即生效 |
 | 任务来源 | A05、M07、N09 |
 
-P5设置校验：reserved_hosts 为ASCII DNS主机名数组（可用localhost），去末尾点并小写保存，不接受IP字面量；oauth2_callback_host 为空、同类主机名或主机:端口，端口1–65535；ddns_dns_servers 按 §6.5，端口非零；ip_change_notify 是包含API61所列全部字段的对象，cover 为 exclude/include，server_ids 与 notification_group_id 须存在，组可为null，启用而无组时不发送；mcp_enabled 为布尔。引用检查与写入同事务，任一字段失败整体回滚。错误按422的fields返回。令牌节点范围非空时，修改ip_change_notify还须在同一写事务校验旧值与新值：二者均为include且全部节点属于令牌子集，否则403并整体回滚；该要求同样适用于enabled=false的配置。
+P5设置校验：reserved_hosts 为ASCII DNS主机名数组（可用localhost），去末尾点并小写保存，不接受IP字面量；oauth2_callback_host 为空、同类主机名或主机:端口，端口1–65535；ip_change_notify 是包含API61所列全部字段的对象，cover 为 exclude/include，server_ids 与 notification_group_id 须存在，组可为null，启用而无组时不发送；mcp_enabled 为布尔。引用检查与写入同事务，任一字段失败整体回滚。错误按422的fields返回。令牌节点范围非空时，修改ip_change_notify还须在同一写事务校验旧值与新值：二者均为include且全部节点属于令牌子集，否则403并整体回滚；该要求同样适用于enabled=false的配置。
 
 ### API63 主题列表
 
@@ -1489,13 +1445,14 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 5 | `disable_auto_update` | bool | 否 | — | 禁用自动更新 |
 | 6 | `disable_command_execute` | bool | 否 | — | 禁用命令执行（计划任务命令、终端、文件管理） |
 | 7 | `disable_force_update` | bool | 否 | — | 禁用强制更新 |
-| 8 | `disable_nat` | bool | 否 | — | 禁用内网穿透 |
 | 9 | `disable_probe` | bool | 否 | — | 禁用主动监测请求 |
 | 10 | `disable_remote_uninstall` | bool | 否 | — | 禁用远程卸载 |
 | 11 | `temperature` | bool | 否 | — | 采集温度 |
 | 12 | `skip_connection_count` | bool | 否 | — | 跳过连接数统计 |
 | 13 | `skip_process_count` | bool | 否 | — | 跳过进程数统计 |
 | 14 | `debug` | bool | 否 | — | 调试 |
+
+`NodeConfig` 字段编号 8 保留不用，编号不复用。
 
 #### ConfigSetResult（编号 27，节点 → 主控）
 
@@ -1517,7 +1474,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 
 | 编号 | 标识符 | 文档取值 | 含义 |
 | --- | --- | --- | --- |
-| 1 | `STREAM_ERROR_DISABLED` | `disabled` | 节点开启“禁用命令执行”（终端、文件）或“禁用内网穿透”（内网穿透） |
+| 1 | `STREAM_ERROR_DISABLED` | `disabled` | 节点开启“禁用命令执行”（终端、文件） |
 | 2 | `STREAM_ERROR_UNSUPPORTED` | `unsupported` | 节点不具备该能力（终端时 `supports_terminal` 为假） |
 | 3 | `STREAM_ERROR_FAILED` | `failed` | 其他错误，包括 `OpenStream` 参数非法（§10.5） |
 
@@ -1576,7 +1533,8 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 2 | `kind` | `StreamKind` | 否 | — | 数据连接类型，取值见下 |
 | 3 | `cols` | uint32 | 是 | 字符 | 终端列数，正整数；`kind` 为终端时存在 |
 | 4 | `rows` | uint32 | 是 | 字符 | 终端行数，正整数；`kind` 为终端时存在 |
-| 5 | `local_address` | string | 是 | — | 内网穿透的本地服务地址，`地址:端口`；`kind` 为内网穿透时存在 |
+
+`OpenStream` 字段编号 5 保留不用，编号不复用。
 
 `StreamKind`（编号 0 为 `STREAM_KIND_UNSPECIFIED`）：
 
@@ -1584,7 +1542,8 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | --- | --- | --- | --- |
 | 1 | `STREAM_KIND_TERMINAL` | `terminal` | 终端 |
 | 2 | `STREAM_KIND_FILE` | `file` | 文件管理 |
-| 3 | `STREAM_KIND_NAT` | `nat` | 内网穿透 |
+
+`StreamKind` 编号 3 保留不用，编号不复用。
 
 #### UpdatePolicy（编号 35，主控 → 节点）
 
@@ -1607,17 +1566,14 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 
 ### 10.4 数据连接
 
-节点收到 `OpenStream` 后，向同一对接地址发起 `GET /agent/v1/stream/<token>`（WebSocket）。`token` 一次有效，30 秒过期。终端与文件连接的帧格式同 API37、API39；内网穿透为原始字节二进制帧。无法建立时节点经控制连接回 `StreamError`。节点先完成本机检查（禁用项、能力、参数；终端同时启动伪终端）再建立数据连接，任一步失败即回 `StreamError`。
+节点收到 `OpenStream` 后，向同一对接地址发起 `GET /agent/v1/stream/<token>`（WebSocket）。`token` 一次有效，30 秒过期。终端与文件连接的帧格式同 API37、API39。无法建立时节点经控制连接回 `StreamError`。节点先完成本机检查（禁用项、能力、参数；终端同时启动伪终端）再建立数据连接，任一步失败即回 `StreamError`。
 
 - 数据连接与控制连接使用相同的 TLS 设置（WSS 或 WS）；“跳过证书校验”同样作用于数据连接（[dev-agent.md](dev-agent.md) §7）。
 - `token` 为主控生成的不可预测字符串，非空，只含 URL 路径安全字符（`A`–`Z`、`a`–`z`、`0`–`9`、`-`、`_`）。
 - 每个数据连接是一条独立的 WebSocket，不复用控制连接，数据连接上不传输 `Envelope`。
-- §10.1 的 2 MiB 单帧上限只针对控制连接。数据连接的帧为 API37、API39 的终端与文件帧（文件分块不超过 1 MiB），或内网穿透的原始字节。主控对节点数据连接限制单条消息大小：终端连接 1 MiB；文件连接二进制消息 1 MiB、文本消息 64 MiB（`list` 响应），超出即结束会话。
-- 内网穿透：节点连接 `local_address` 的 TCP 服务，超时 10 秒，在数据连接与本地连接之间双向转发原始字节，任一端关闭即关闭另一端（[dev-agent.md](dev-agent.md) §10.4）。
+- §10.1 的 2 MiB 单帧上限只针对控制连接。数据连接的帧为 API37、API39 的终端与文件帧（文件分块不超过 1 MiB）。主控对节点数据连接限制单条消息大小：终端连接 1 MiB；文件连接二进制消息 1 MiB、文本消息 64 MiB（`list` 响应），超出即结束会话。
 
 ### 10.5 字段约定与校验
-
-NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超过 1 MiB，TCP 读取块不超过 64 KiB；先建立本地 TCP（10 秒期限）再建立数据连接，失败回 `StreamError`。两个方向独立处理，任一方向关闭时结束整条通道；本限制不改变终端与文件数据连接的既定规则。
 
 - 协议为 proto3。字段编号在各消息内从 1 起，编号与含义一经发布不改、不复用。新增字段只能追加，且须为接收方可忽略的字段（[architecture.md](architecture.md) §4.6）。
 - “可选”为“是”的字段使用 proto3 `optional`，未设置即省略，接收方不以默认值代替。字段含义中写明存在条件的，条件成立时必须存在，缺失即非法；条件不成立时省略。下列字段的存在条件依赖节点本机配置或节点端取值结果，主控无法据此判定，缺失一律合法，视为未采集，不以默认值补齐：`HostInfo.virtualization`、`PublicIp.ipv4`、`PublicIp.ipv6`、`ProbeResult.certificate`、`Metrics.load1`、`Metrics.load5`、`Metrics.load15`、`Metrics.tcp_count`、`Metrics.udp_count`、`Metrics.process_count`、`Metrics.temperature`。其余条件字段的条件由同一消息内的字段或 `Hello.os` 决定，主控据此判定。“可选”为“否”的字段总有值：布尔 `false`、数值 `0`、空字符串是有效值，除非字段说明另有约束。
@@ -1731,7 +1687,7 @@ NAT 数据连接按原始字节双向转发，WebSocket 单帧及单消息不超
 
 ### 12.3 主控配置文件
 
-`/etc/pikalot/master.toml`，权限 `0600`，属主 `pikalot`。修改后重启生效。数据目录中的 `pikalot.db` 及其 `-wal`、`-shm` 文件同为 `0600`、属主 `pikalot`；升级备份中的副本同样（[scripts.md](scripts.md) §4.1）。数据目录与备份目录属主 `pikalot`、权限 `0700`（[scripts.md](scripts.md) §3）。数据库中的节点连接密钥（`agent_secret`）与 DDNS 访问密钥（`access_secret`）明文存储，由上述权限保护（[dev-master.md](dev-master.md) §8.2）。
+`/etc/pikalot/master.toml`，权限 `0600`，属主 `pikalot`。修改后重启生效。数据目录中的 `pikalot.db` 及其 `-wal`、`-shm` 文件同为 `0600`、属主 `pikalot`；升级备份中的副本同样（[scripts.md](scripts.md) §4.1）。数据目录与备份目录属主 `pikalot`、权限 `0700`（[scripts.md](scripts.md) §3）。数据库中的节点连接密钥（`agent_secret`）明文存储，由上述权限保护（[dev-master.md](dev-master.md) §8.2）。
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -1789,7 +1745,7 @@ server {
 | 浏览器直连主控 | 勾选“使用直连 IP” |
 | 经本机反向代理 | 取消勾选，前端真实 IP 请求头填 `X-Real-IP` |
 
-节点经代理接入时按同样方式设置节点真实 IP 请求头。内网穿透的绑定域名也要转发到主控并保留原 `Host`；该域名的所有路径均进入穿透（包括 /api/* 与 /agent/*），但当前保留 Host、节点对接地址与回调主机始终进入面板。转发行为见 §6.6。
+节点经代理接入时按同样方式设置节点真实 IP 请求头。
 
 ### 12.6 服务管理
 
@@ -1889,8 +1845,6 @@ server {
 | 监测通知与证书通知 | M11 | API41、API42 | 已开发 | 已开发 | 已开发 | 未上线 | 未上线 |
 | 计划任务与命令执行 | M12、N10、A12 | API44、API45 | 已开发 | 已开发 | 已开发 | 未上线 | 未上线 |
 | IP 变更通知 | M13 | API61、API62 | 已开发 | 已开发 | — | 未上线 | — |
-| 动态域名 | M14、A14 | API49 | 已开发 | 已开发 | — | 未上线 | — |
-| 内网穿透 | M15、N15、A14 | API50 | 已开发 | 已开发 | 已开发 | 未上线 | 未上线 |
 | API 令牌 | M18、A17 | API56–API58 | 已开发 | 已开发 | — | 未上线 | — |
 | MCP 接入 | M19 | API59、API60 | 已开发 | 已开发 | 开发中 | 未上线 | 未上线 |
 | 第三方登录 | M20、A06 | API15–API18 | 已开发 | 已开发 | — | 未上线 | — |

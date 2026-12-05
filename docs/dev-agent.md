@@ -6,7 +6,7 @@
 
 ## 1. 范围与平台
 
-节点端采集本机信息与实时指标，向主控上报；执行主控下发的监测、命令、终端、文件管理、内网穿透与更新。节点端不自行定时发起监测，不监听任何端口。
+节点端采集本机信息与实时指标，向主控上报；执行主控下发的监测、命令、终端、文件管理与更新。节点端不自行定时发起监测，不监听任何端口。
 
 节点端支持 Linux `x86_64` 与 `aarch64`（musl 静态链接），以及 Windows `x86_64`（Windows 10 与 Windows Server 2016 起）。Windows 上节点端以 SYSTEM 身份作为服务运行和写入配置。macOS 不在范围内。
 
@@ -50,16 +50,16 @@ agent/
 | N10 | 命令执行 | 执行计划任务与触发任务下发的命令；受“禁用命令执行”控制；单条命令超时 2 小时，超时结束整个进程组并记为失败；输出最多保留 1 MiB，超出部分丢弃并标注已截断，命令照常执行完 | P5 | ✔ 完成 |
 | N11 | 终端 | 受“禁用命令执行”控制；PTY，支持调整窗口大小，会话结束回收进程。Linux 节点使用 PTY；Windows 节点使用伪终端接口（ConPTY，Windows 10 1809 与 Windows Server 2019 起提供）。不具备该接口的 Windows 节点（Windows Server 2016 与 Windows 10 1809 之前）远程终端不可用，节点上报该能力，主控与界面据此提示“此节点的操作系统不兼容远程终端”。文件管理与命令执行不依赖该接口，不受影响 | P4 | 进行中 |
 | N12 | 文件管理 | 受“禁用命令执行”控制；目录浏览、上传、下载，分块传输 | P4 | 进行中 |
-| N13 | 配置读取与下发 | 后台查看与修改节点配置（对接地址与 TLS 按 M22）；可修改项为上报间隔（整数，1–4 秒）、IP 上报周期（整数，不小于 30 秒）、磁盘分区白名单与网卡白名单（JSON 文本），以及禁用自动更新、禁用命令执行、禁用强制更新、禁用内网穿透、禁用主动监测请求、禁用远程卸载、温度、跳过连接数统计、跳过进程数统计、调试共 10 个开关；数值超范围拒绝保存；读取节点当前配置超过 10 秒未返回时显示读取失败 | P4 | ✔ 完成 |
-| N14 | 更新 | 后台手动强制升级与按周期自动更新，分别受对应禁用项控制；卸载进行中不更新（§9.4）；下载、校验、替换与回滚同 N16。自动更新周期为 0（默认）时在 1440–2879 分钟内随机取值；按主控下发的生效渠道（stable 或 dev）取本仓库节点端的更新目标（api.md §11.2）；协议版本不作为更新条件（architecture.md §4） | P4 | ✔ 完成 |
-| N15 | 内网穿透 | 受“禁用内网穿透”控制 | P5 | ✔ 完成 |
+| N13 | 配置读取与下发 | 后台查看与修改节点配置（对接地址与 TLS 按 M22）；可修改项为上报间隔（整数，1–4 秒）、IP 上报周期（整数，不小于 30 秒）、磁盘分区白名单与网卡白名单（JSON 文本），以及禁用自动更新、禁用命令执行、禁用强制更新、禁用主动监测请求、禁用远程卸载、温度、跳过连接数统计、跳过进程数统计、调试共 9 个开关；数值超范围拒绝保存；读取节点当前配置超过 10 秒未返回时显示读取失败 | P4 | 进行中 |
+| N14 | 更新 | 后台手动强制升级与按周期自动更新，分别受对应禁用项控制；卸载进行中不更新（§9.4）；下载、校验、替换与回滚同 N16。自动更新周期为 0（默认）时在 1440–2879 分钟内随机取值；按主控下发的生效渠道（stable 或 dev）取本仓库节点端的更新目标（api.md §11.2）；协议版本不作为更新条件（architecture.md §4） | P4 | 进行中 |
 | N16 | 基础通道与协议升级更新 | 实现固定不变的基础通道（[architecture.md](architecture.md) §4.6）。收到更新指令时从本仓库 GitHub Release 下载指定版本的节点端资产，按 `SHA256SUMS` 校验后原子替换并重启；新版本启动失败时回滚旧版本；结果经基础通道回报。开启“禁用强制更新”时拒绝更新指令。验收：校验不通过时不替换；模拟启动失败时回滚并回报错误原文；开启禁用项时版本不变 | P1 | ✔ 完成 |
 | N17 | 远程卸载 | 收到 `Uninstall` 时按 §9.4 执行，结果以 `UninstallResult` 回报（[architecture.md](architecture.md) §4.6）。验收：Linux 与 Windows 上卸载后服务、程序目录、配置文件与连接密钥均不存在；开启“禁用远程卸载”时回报 `disabled` 并保持运行；协议版本不一致时同样可卸载；`accepted` 先于停服务发出并回带 `request_id`；同机的主控不受影响 | P1 | ✔ 完成 |
 | N18 | 协议 crate 骨架 | `agent/protocol/` 含 `VERSION`（单行 `1`）与 `protox` 编译所需的 `Cargo.toml`（消息定义见 N20）；根目录 `rust-toolchain.toml`（`channel = "1.100.1"`，与 ci.yml 的 `RUST_VERSION` 一致）。与 M25、N19、F13、S08 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；`agent/protocol/VERSION` 为单行正整数 | P1 | ✔ 完成 |
 | N19 | 节点端骨架 | `agent/Cargo.toml`（二进制包，版本 `0.1.0`，`[[bin]] name = "pikalot-agent"`，与 ci.yml 的产物名一致）、`agent/Cargo.lock`（`--locked` 必需）与最小入口代码，不含业务功能；依赖 N18 骨架中的协议包（同批内排在 N18 之后）。与 M25、N18、F13、S08 同批提交；节点端的齐备判定还需 `script/pikalot.ps1`、`script/pikalot.sh` 与 `agent/protocol/VERSION`（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业（fmt、clippy、test）与 `check-windows` 作业（clippy、test）通过；`cargo metadata` 中二进制包版本为 `X.Y.Z`，二进制目标名为 `pikalot-agent` | P1 | ✔ 完成 |
 | N20 | 协议消息定义 | `agent/protocol/` 中的协议定义：[api.md](api.md) §10 的全部消息、字段编号与枚举（§10.2–§10.5），主控经路径依赖引用本包（[dev-master.md](dev-master.md) §7）。依赖 N18 骨架。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；协议消息与字段编号与 api.md §10.2、§10.3 的表逐项一致（读取子智能体比对） | P1 | ✔ 完成 |
+| N21 | 查看当前配置 | 节点端管理菜单（Linux 与 Windows）提供“查看当前配置”：输出 `agent.toml` 全部键值（连接密钥打码）与主控下发并生效的更新策略（更新通道、自动更新、GitHub 镜像列表）；节点端收到 `UpdatePolicy` 后把通道、自动更新开关与镜像列表一并写入配置目录的 `update-policy` 文件，菜单从该文件读取；未收到过策略时显示“未收到主控下发”。验收：菜单输出包含上述各项；密钥不以明文出现 | P4 | 进行中 |
 
-P5 本地验收：N10 命令执行、N15 穿透的 Windows 定向验证与回环联调已通过；Linux 原生命令、进程组及其他跨平台行为未验证。
+P5 本地验收：N10 命令执行的 Windows 定向验证已通过；Linux 原生命令、进程组及其他跨平台行为未验证。
 
 N06 的 P5 证书校验标志已实现并通过 Windows 定向验证，N06 原总体状态保留。N12 的 MCP 单项删除增量已实现、独立代码审查通过；普通文件、空目录、错误后继续会话及 Junction 目标保留已有通过证据，但文件、目录和悬空符号链接用例因 Windows 创建权限错误 1314 未验证，T19 保持待验证。N12 原总体状态保留。
 
@@ -123,7 +123,6 @@ CPU 与速率需要前后两次采样：连接建立时取基准样本，首个 
 | 禁用项 | 影响范围 |
 | --- | --- |
 | 禁用命令执行 | 计划任务与触发任务的命令、终端、文件管理 |
-| 禁用内网穿透 | 内网穿透 |
 | 禁用强制更新 | 后台下发的强制更新与协议升级更新（M23） |
 | 禁用自动更新 | 节点端按周期自动更新 |
 | 禁用主动监测请求 | HTTP、ICMP、TCPing 监测 |
@@ -153,12 +152,12 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 | `temperature`、`skip_connection_count`、`skip_process_count`、`debug` | `false` | 是 |
 | `use_ipv6_country_code` | `false` | 否 |
 | `auto_update_period_mins` | `0`（随机，N14） | 否 |
-| `disable_auto_update`、`disable_command_execute`、`disable_force_update`、`disable_nat`、`disable_probe`、`disable_remote_uninstall` | `false` | 是 |
+| `disable_auto_update`、`disable_command_execute`、`disable_force_update`、`disable_probe`、`disable_remote_uninstall` | `false` | 是 |
 
 - 安装参数 `--nic a,b` 写成 `nic_allowlist = { a = true, b = true }`。
 - 后台下发配置：节点端先校验全部字段，通过后写入文件并立即应用；任一字段非法时整体不写入并回报原因。节点离线时主控不保存待下发配置。
 - 开启 `debug` 时日志级别为 debug，否则为 info。密钥不写日志。
-- 禁用项开启后节点端拒绝对应请求并回报“已禁用”：命令回 `TaskResult`（`error_code` 为 `disabled`），终端与文件回 `StreamError`，监测回 `ProbeResult` 失败，更新回 `UpdateResult`（`disabled`），内网穿透回 `StreamError`，卸载回 `UninstallResult`（`disabled`）。
+- 禁用项开启后节点端拒绝对应请求并回报“已禁用”：命令回 `TaskResult`（`error_code` 为 `disabled`），终端与文件回 `StreamError`，监测回 `ProbeResult` 失败，更新回 `UpdateResult`（`disabled`），卸载回 `UninstallResult`（`disabled`）。
 
 ## 7. 连接与连接设置迁移
 
@@ -188,7 +187,7 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 
 ### 9.1 版本不一致
 
-节点端从 `Welcome` 得到主控协议版本及更新策略，在线期间处理 `UpdatePolicy` 消息；生效通道与镜像优先级缓存到配置目录下 `update-policy`，供管理脚本读取。`automatic` 存在时节点按该策略控制自动更新，应用策略后上报 `UpdateState`（生效通道、实际自动更新开关）；旧主控未下发该字段时继续使用节点本机配置。仅本机中国大陆出口使用镜像。与自身不一致时保持连接并正常处理已知消息，忽略未知消息及字段。
+节点端从 `Welcome` 得到主控协议版本及更新策略，在线期间处理 `UpdatePolicy` 消息；生效通道、自动更新开关与镜像优先级一并缓存到配置目录下 `update-policy`，供管理脚本与“查看当前配置”菜单读取。`automatic` 存在时节点按该策略控制自动更新，应用策略后上报 `UpdateState`（生效通道、实际自动更新开关）；旧主控未下发该字段时继续使用节点本机配置。仅本机中国大陆出口使用镜像。与自身不一致时保持连接并正常处理已知消息，忽略未知消息及字段。
 
 ### 9.2 更新执行
 
@@ -232,7 +231,7 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 
 “本仓库”指本项目的 GitHub 仓库，其地址以常量写入节点端与管理脚本。`SHA256SUMS` 为 `sha256sum` 的输出格式（每行 64 位十六进制摘要与文件名）。下载基址是代码内部参数，测试用它指向模拟下载源，不作为配置项或启动参数提供。
 
-## 10. 命令、终端、文件与内网穿透
+## 10. 命令、终端与文件
 
 ### 10.1 命令
 
@@ -255,10 +254,6 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 ### 10.3 文件管理
 
 支持列目录、下载、上传，以及仅供 MCP 使用的单文件或空目录删除。删除帧为 `{"op":"delete","path"}`，成功回 `done`，失败回 `error` 并保持会话；不递归删除，旧节点可返回 `error`。追加操作不改变协议 VERSION，仍受禁用命令执行控制，网页不增加删除按钮。数据按不超过 1 MiB 分块流式传输，不整体读入内存。上传覆盖同名文件。不限制文件大小。列目录、下载与上传的符号链接行为保持操作系统默认；delete 只删除符号链接本身，不跟随目标，目录符号链接也不递归。帧格式见 [api.md](api.md) API39。
-
-### 10.4 内网穿透
-
-收到类型为 `nat` 的 `OpenStream` 后，连接 `local_address` 的 TCP 服务，超时 10 秒，在数据连接与本地连接之间双向转发原始字节；任一端关闭即关闭另一端。只支持 TCP。NAT 数据连接的单帧与单消息上限均为 1 MiB，本地 TCP 每块最多 64 KiB，两个方向独立推进；TCP 连接成功后建立数据连接，失败回报 StreamError。
 
 ## 11. 运行与资源
 
