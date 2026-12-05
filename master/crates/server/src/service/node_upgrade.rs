@@ -378,10 +378,14 @@ async fn force_update(
             .as_ref()
             .and_then(|catalog| catalog.latest(&target.effective_update_channel))
         else {
-            results.push(ForceUpdateItem::err(
-                target.id,
-                ErrorCode::NodeReleaseUnavailable,
-            ));
+            let channel = if target.effective_update_channel == "dev" {
+                "dev"
+            } else {
+                "正式版"
+            };
+            let mut item = ForceUpdateItem::err(target.id, ErrorCode::NodeReleaseUnavailable);
+            item.detail = Some(format!("{channel}通道暂无可用的节点端发布"));
+            results.push(item);
             continue;
         };
 
@@ -1087,7 +1091,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body["data"]["results"],
-            json!([{"id":node_id,"ok":false,"code":"NODE_RELEASE_UNAVAILABLE"}])
+            json!([{"id":node_id,"ok":false,"code":"NODE_RELEASE_UNAVAILABLE","detail":"正式版通道暂无可用的节点端发布"}])
         );
         assert!(agent
             .recv_payload(Duration::from_millis(50))

@@ -91,7 +91,7 @@ const copy: TextTree = {
     NODE_OFFLINE: '节点不在线',
     NODE_DISABLED: '节点本机禁用了该操作',
     NODE_UNSUPPORTED: '节点不支持该操作',
-    NODE_RELEASE_UNAVAILABLE: '当前主控构建缺少配套节点发布信息',
+    NODE_RELEASE_UNAVAILABLE: '无法获取节点端发布信息',
     PAYLOAD_TOO_LARGE: '请求内容过大',
     VALIDATION_FAILED: '请检查输入内容',
     RATE_LIMITED: '请求过于频繁，请稍后再试',

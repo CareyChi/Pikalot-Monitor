@@ -163,9 +163,9 @@ describe('后台登录逻辑与错误格式化', () => {
     expect(formatted.fieldErrors).toEqual({})
   })
 
-  test('缺少配套节点发布信息时按当前语言展示错误', () => {
+  test('查询节点端发布失败时显示发布信息错误', () => {
     const error = new ApiError({ status: 503, code: 'NODE_RELEASE_UNAVAILABLE', message: 'fixture' })
-    expect(formatApiError(error).message).toBe('当前主控构建缺少配套节点发布信息')
+    expect(formatApiError(error).message).toBe('无法获取节点端发布信息')
   })
 })
 

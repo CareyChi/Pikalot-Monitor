@@ -560,7 +560,7 @@
 | 权限 | 管理员 |
 | 请求 | `ids` |
 | 响应 | 逐节点结果；`ok` 表示指令已送达 |
-| 错误 | 503 `NODE_RELEASE_UNAVAILABLE`：无法查询节点端发布信息；逐节点 `NODE_RELEASE_UNAVAILABLE`（无对应渠道发布）、`NODE_OFFLINE`、`NODE_DISABLED`、`CONFLICT`（待卸载或卸载中） |
+| 错误 | 503 `NODE_RELEASE_UNAVAILABLE`：无法查询节点端发布信息；逐节点 `NODE_RELEASE_UNAVAILABLE`（无对应通道发布，`detail` 指明生效通道）、`NODE_OFFLINE`、`NODE_DISABLED`、`CONFLICT`（待卸载或卸载中） |
 | 幂等与副作用 | 查询节点端发布列表，按节点生效的更新通道选择最新节点端版本，下发 `UpdateAgent`；执行结果经 `UpdateResult` 更新 `update_error` |
 | 任务来源 | N14、M23 |
 | 完成状态 | 未开始 |
