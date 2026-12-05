@@ -110,7 +110,7 @@ async fn history_buckets_preserve_nulls_and_use_primary_key() {
             },
             Record {
                 node_id: 1,
-                ts: base + 29_999,
+                ts: base + 299_999,
                 cpu: Some(30.0),
                 mem_used: Some(30),
                 tcp_count: None,
@@ -118,7 +118,7 @@ async fn history_buckets_preserve_nulls_and_use_primary_key() {
             },
             Record {
                 node_id: 1,
-                ts: base + 30_000,
+                ts: base + 300_000,
                 cpu: Some(50.0),
                 mem_used: Some(50),
                 tcp_count: None,
@@ -141,7 +141,7 @@ async fn history_buckets_preserve_nulls_and_use_primary_key() {
         .unwrap();
     let one = store.query(1, Range::Day1, end).await.unwrap();
     assert_eq!(one.series.len(), 9);
-    assert_eq!(one.series["cpu"].t, [base, base + 30_000]);
+    assert_eq!(one.series["cpu"].t, [base, base + 300_000]);
     assert_eq!(one.series["cpu"].d, [Some(20.0), Some(50.0)]);
     assert_eq!(one.series["tcp_count"].d, [Some(2.0), None]);
     assert_eq!(one.series["process_count"].d, [None, None]);
@@ -159,7 +159,7 @@ async fn history_buckets_preserve_nulls_and_use_primary_key() {
     let plan: Vec<String> = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {HISTORY_QUERY}"))
         .unwrap()
-        .query_map(params![1, 0, end, 30_000], |row| row.get(3))
+        .query_map(params![1, 0, end, 300_000], |row| row.get(3))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
@@ -177,6 +177,49 @@ async fn history_buckets_preserve_nulls_and_use_primary_key() {
         5
     );
     drop(connection);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn administrator_day_uses_five_minute_mean_buckets_aligned_to_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let store = Store::open(path).unwrap();
+    let base = 3 * RETENTION_MS - Range::Day1.duration_ms();
+    let end = base + Range::Day1.duration_ms() + 120_000;
+    store
+        .write(vec![
+            Record {
+                node_id: 1,
+                ts: base + 121_000,
+                cpu: Some(10.0),
+                ..Record::default()
+            },
+            Record {
+                node_id: 1,
+                ts: base + 299_999,
+                cpu: Some(30.0),
+                ..Record::default()
+            },
+            Record {
+                node_id: 1,
+                ts: base + 300_000,
+                cpu: Some(50.0),
+                ..Record::default()
+            },
+            Record {
+                node_id: 1,
+                ts: base + 599_999,
+                cpu: Some(70.0),
+                ..Record::default()
+            },
+        ])
+        .await
+        .unwrap();
+
+    let history = store.query(1, Range::Day1, end).await.unwrap();
+    assert_eq!(history.series["cpu"].t, [base, base + 300_000]);
+    assert_eq!(history.series["cpu"].d, [Some(20.0), Some(60.0)]);
     store.close().await.unwrap();
 }
 

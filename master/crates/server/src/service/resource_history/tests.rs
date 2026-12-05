@@ -693,7 +693,11 @@ async fn api22_enforces_scope_nodes_ranges_and_returns_nine_nullable_series() {
         assert!(!body.to_string().contains("net_up_total"));
     }
     let default = env.request("/api/v1/nodes/1/metrics", Some(&right)).await.1;
-    assert_eq!(default["data"]["series"]["cpu"]["d"], json!([10.0, 30.0]));
+    assert_eq!(
+        default["data"]["series"]["cpu"]["t"],
+        json!([NOW - 300_000])
+    );
+    assert_eq!(default["data"]["series"]["cpu"]["d"], json!([20.0]));
     let (status, public) = env.request("/data/v1/node/1/metrics-1d.json", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(public["data"]["series"]["cpu"]["t"], json!([NOW - 300_000]));

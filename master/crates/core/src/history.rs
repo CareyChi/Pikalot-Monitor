@@ -146,7 +146,7 @@ impl Range {
     }
     pub fn bucket_ms(self) -> i64 {
         match self {
-            Self::Day1 => 30_000,
+            Self::Day1 => 300_000,
             Self::Day7 => 30 * 60_000,
             Self::Day30 => 2 * 60 * 60_000,
         }
