@@ -451,7 +451,6 @@ onUnmounted(() => {
           <div
             v-if="
               server.force_update_disabled ||
-                server.protocol_state !== 'current' ||
                 server.update_error ||
                 server.remote_uninstall_disabled ||
                 server.uninstall_pending ||
@@ -464,18 +463,6 @@ onUnmounted(() => {
               class="pk-cell-subnote"
             >
               {{ t('servers.badges.forceUpdateDisabled') }}
-            </span>
-            <span
-              v-if="server.protocol_state === 'update_pending'"
-              class="pk-cell-subnote pk-cell-subnote--warn"
-            >
-              {{ t('servers.badges.updatePending') }}
-            </span>
-            <span
-              v-else-if="server.protocol_state === 'manual_update_required'"
-              class="pk-cell-subnote pk-cell-subnote--danger"
-            >
-              {{ t('servers.badges.manualUpdateRequired') }}
             </span>
             <span
               v-if="server.update_error"

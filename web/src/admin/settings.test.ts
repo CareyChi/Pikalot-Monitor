@@ -423,7 +423,7 @@ describe('SettingsPage 渲染：加载、错误、本批字段与字段校验', 
       vm.form.dispatch_timeout_secs = '5'
       await vm.submitForm()
     })
-    expect(clientValidationHtml).toContain('请同步更新反向代理与 CDN 回源配置')
+    expect(clientValidationHtml).toContain('请同步更新反向代理配置')
     expect(clientValidationHtml).toContain('域名或 IP:端口')
     expect(clientValidationHtml).toContain('10–3600')
 

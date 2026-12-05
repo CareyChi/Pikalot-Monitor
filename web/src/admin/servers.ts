@@ -8,7 +8,6 @@ export interface ServerErrorRecord {
   detail?: string
 }
 
-export type ServerProtocolState = 'current' | 'update_pending' | 'manual_update_required'
 export type UpdateChannel = 'stable' | 'dev'
 export type UpdateChannelSelection = 'default' | UpdateChannel
 export type AutoUpdateMode = 'default' | 'enabled' | 'disabled'
@@ -37,7 +36,6 @@ export interface AdminServer {
   default_auto_update?: boolean
   reported_update_channel?: UpdateChannel | null
   reported_auto_update?: boolean | null
-  protocol_state: ServerProtocolState
   update_error: ServerErrorRecord | null
   force_update_disabled: boolean
   remote_uninstall_disabled: boolean

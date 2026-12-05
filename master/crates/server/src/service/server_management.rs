@@ -560,7 +560,7 @@ mod tests {
                 "ipv4": null, "ipv6": null, "connected_address": null, "connected_tls": null, "agent_version": null,
                 "update_channel": "default", "auto_update_mode": "default", "default_update_channel": "stable",
                 "default_auto_update": true, "reported_update_channel": null, "reported_auto_update": null,
-                "protocol_state": "current", "update_error": null, "force_update_disabled": true,
+                "update_error": null, "force_update_disabled": true,
                 "remote_uninstall_disabled": false, "uninstall_pending": false, "uninstall_error": null,
                 "supports_terminal": false, "supports_large_packet": false, "enable_ddns": false,
                 "ddns_profile_ids": [], "ddns_domain_override": null, "hidden_for_guest": false,
@@ -568,7 +568,6 @@ mod tests {
                 "region_ip": null, "region_checked_at": null
             })
         );
-        assert_eq!(admin_list[1]["protocol_state"], "current");
         assert_eq!(
             admin_list[1]["update_error"],
             json!({"code":"UPSTREAM_FAILED"})

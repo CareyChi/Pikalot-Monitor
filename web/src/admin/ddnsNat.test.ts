@@ -56,7 +56,6 @@ function makeServer(overrides: Partial<AdminServer> = {}): AdminServer {
     connected_address: 'agent.example.com:8008',
     connected_tls: false,
     agent_version: '0.1.0',
-    protocol_state: 'current',
     update_error: null,
     force_update_disabled: false,
     remote_uninstall_disabled: false,

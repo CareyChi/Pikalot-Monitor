@@ -292,8 +292,6 @@ const copy: TextTree = {
     badges: {
       noLargePacket: '该节点不支持大包，实际使用小包',
       forceUpdateDisabled: '已禁用强制更新',
-      updatePending: '待升级',
-      manualUpdateRequired: '需手动升级',
       remoteUninstallDisabled: '已禁用远程卸载',
       uninstallPending: '待卸载',
       updateFailedPrefix: '更新失败',
@@ -907,7 +905,7 @@ const copy: TextTree = {
       agentAddress: '节点对接地址（域名或 IP:端口，必须带端口）',
       agentAddressPlaceholder: 'example.com:8008',
       panelPort: '面板服务端口',
-      panelPortHint: '修改面板服务端口后，请同步更新反向代理与 CDN 回源配置。',
+      panelPortHint: '修改面板服务端口后，请同步更新反向代理配置。',
       agentTls: '节点使用 TLS',
       defaultPacketSize: '默认大包尺寸（字节）',
       defaultProbeMode: '默认探测方式',

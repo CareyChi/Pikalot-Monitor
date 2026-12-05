@@ -2436,7 +2436,7 @@ cmd_install_master() {
         printf '节点对接地址: %s\n' "$agent_address"
         printf '节点 TLS: %s\n' "$( [[ "$agent_tls" == "true" ]] && printf '开启' || printf '关闭' )"
     fi
-    printf '反向代理或 CDN 要点：/data/ 可缓存；/api/ 与节点接入路径（/agent/）不缓存且需支持 WebSocket。\n'
+    printf '反向代理要点：/data/ 可缓存；/api/ 与节点接入路径（/agent/）不缓存且需支持 WebSocket。\n'
 }
 
 cmd_install_agent() {

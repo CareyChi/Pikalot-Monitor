@@ -773,15 +773,10 @@ mod tests {
             .is_none());
 
         // 协议版本差异不要求节点更新。
-        let (status, body) = server
+        let (status, _) = server
             .request(&server.admin, "GET", "/api/v1/servers", Value::Null)
             .await;
         assert_eq!(status, StatusCode::OK);
-        let list = body["data"].as_array().unwrap();
-        let disabled_item = list.iter().find(|n| n["uuid"] == uuid_disabled).unwrap();
-        let pending_item = list.iter().find(|n| n["uuid"] == uuid_pending).unwrap();
-        assert_eq!(disabled_item["protocol_state"], "current");
-        assert_eq!(pending_item["protocol_state"], "current");
 
         agent_disabled.close().await;
         agent_pending.close().await;
@@ -870,7 +865,6 @@ mod tests {
             .iter()
             .find(|n| n["id"] == node_id)
             .unwrap();
-        assert_eq!(item["protocol_state"], "current");
         assert_eq!(
             item["update_error"],
             json!({"code": "NODE_DISABLED", "detail": "force update disabled"})

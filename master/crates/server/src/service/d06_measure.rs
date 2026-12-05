@@ -848,7 +848,6 @@ async fn drive(child: &mut Child, dir: &Path, scale: Scale) -> Result<()> {
             protobuf as f64 / node_seconds,
             wire as f64 / node_seconds
         );
-        println!("CDN 回源频率未测：仅使用回环直连。真实浏览器未测：使用 HTTP 访客模拟。");
         println!("真实节点 CPU 和常驻内存未测：模拟端不运行节点采集程序。");
         println!("主控负载结束时常驻内存 {rss} B");
         println!(
