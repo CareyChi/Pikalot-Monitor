@@ -8,14 +8,11 @@ pub mod listeners;
 mod maintenance;
 mod master_update;
 mod mcp;
-mod nat;
-mod nat_proxy;
 
 mod connection_settings;
 #[cfg(test)]
 mod d06_measure;
 mod data;
-mod ddns;
 mod ext_netcard;
 mod ext_traffic;
 pub(crate) mod extensions;
@@ -150,7 +147,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
     let mut notifier_stop = None;
     let mut task_stop = None;
     let mut alert_stop = None;
-    let mut ddns_stop = None;
     let mut ip_notify_stop = None;
     let mut task_runner_handle: Option<task_runner::TaskRunner> = None;
     let mut mcp_handle: Option<mcp::McpContext> = None;
@@ -304,10 +300,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         );
         probe_stop = Some((stop, worker, cleanup_worker));
         let stop = CancellationToken::new();
-        let worker =
-            ddns::DdnsService::start(database.clone(), agent_hub.clone(), outbound, stop.clone());
-        ddns_stop = Some((stop, worker));
-        let stop = CancellationToken::new();
         let (alert_engine, worker) = alert_engine::AlertEngine::start(
             database.clone(),
             agent_hub.clone(),
@@ -423,9 +415,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
         if let Some((stop, _)) = &ip_notify_stop {
             stop.cancel();
         }
-        if let Some((stop, _)) = &ddns_stop {
-            stop.cancel();
-        }
         if let Some((stop, _)) = &alert_stop {
             stop.cancel();
         }
@@ -492,10 +481,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             Some((_, worker)) => worker.await.map_err(Into::into),
             None => Ok(()),
         };
-        let ddns_result = match ddns_stop {
-            Some((_, worker)) => worker.await.map_err(Into::into),
-            None => Ok(()),
-        };
         let alert_result = match alert_stop {
             Some((_, worker)) => worker.await.map_err(Into::into),
             None => Ok(()),
@@ -527,7 +512,6 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
             .and(notifier_result)
             .and(task_result)
             .and(alert_result)
-            .and(ddns_result)
             .and(ip_notify_result)
             .and(history_close)
             .and(hooks_result)
@@ -555,18 +539,15 @@ fn routes(
     monitoring_events: pikalot_core::monitoring::MonitoringEvents,
     probe_cleanup: probe_scheduler::ProbeCleanup,
 ) -> Router {
-    let nat_proxy = nat_proxy::NatProxy::new(auth.clone(), agent_hub.clone());
     let mut router = http::routes();
     for mount in [
         account::mount,
         oauth::mount,
         api_tokens::mount,
         notification_api::mount,
-        nat::mount,
         task_api::mount,
         mcp::mount,
         alert_api::mount,
-        ddns::mount,
         agent::mount,
         relay::mount,
         realtime::mount,
@@ -603,7 +584,6 @@ fn routes(
         ips,
     )
     .layer(axum::Extension(auth))
-    .layer(axum::Extension(nat_proxy))
 }
 
 pub type ShutdownHook =

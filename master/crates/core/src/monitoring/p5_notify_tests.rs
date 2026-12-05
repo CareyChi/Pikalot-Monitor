@@ -64,6 +64,7 @@ async fn p5_monitor_references_accept_existing_resources_and_enforce_token_task_
         access.clone(),
         config(),
         NOW,
+        Default::default(),
         || {},
     )
     .await
@@ -104,6 +105,7 @@ async fn p5_monitor_references_accept_existing_resources_and_enforce_token_task_
             access.clone(),
             invalid,
             NOW + 1,
+            Default::default(),
             || {},
         )
         .await
@@ -114,7 +116,10 @@ async fn p5_monitor_references_accept_existing_resources_and_enforce_token_task_
             changed.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
-        assert_eq!(list(&db, None).await.unwrap()[0].config, config());
+        assert_eq!(
+            list(&db, None, Default::default()).await.unwrap()[0].config,
+            config()
+        );
     }
     let deleted = db
         .write(|tx| {
@@ -133,6 +138,7 @@ async fn p5_monitor_references_accept_existing_resources_and_enforce_token_task_
         access,
         config(),
         NOW + 2,
+        Default::default(),
         || {},
     )
     .await
@@ -210,7 +216,7 @@ async fn p5_monitor_raw_results_return_current_config_without_creating_partial_l
         ..raw(service.id)
     };
     assert!(write_probe_result(&db, old).await.unwrap().is_some());
-    let cert = list(&db, None)
+    let cert = list(&db, None, Default::default())
         .await
         .unwrap()
         .remove(0)
@@ -312,7 +318,7 @@ async fn inherited_probe_mode_tracks_system_settings_without_overriding_fixed_mo
         assert_eq!(saved.config.probe_mode, Some(mode));
         assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
     }
-    let probes = probes_for_node(&db, 1).await.unwrap();
+    let probes = probes_for_node(&db, 1, None).await.unwrap();
     assert_eq!(
         probes.iter().map(|p| p.packet_size).collect::<Vec<_>>(),
         [Some(900), Some(900), None]
@@ -333,13 +339,13 @@ async fn inherited_probe_mode_tracks_system_settings_without_overriding_fixed_mo
         .await
         .unwrap();
         assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
-        let probes = probes_for_node(&db, 1).await.unwrap();
+        let probes = probes_for_node(&db, 1, None).await.unwrap();
         assert_eq!(
             probes.iter().map(|p| p.packet_size).collect::<Vec<_>>(),
             expected
         );
         assert_eq!(
-            list(&db, None)
+            list(&db, None, Default::default())
                 .await
                 .unwrap()
                 .iter()
@@ -392,13 +398,13 @@ async fn inherited_probe_interval_tracks_system_settings_and_keeps_explicit_inte
         .await
         .unwrap();
         assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
-        let probes = probes_for_node(&db, 1).await.unwrap();
+        let probes = probes_for_node(&db, 1, None).await.unwrap();
         assert_eq!(
             probes.iter().map(|p| p.interval_secs).collect::<Vec<_>>(),
             [interval, 15]
         );
         assert_eq!(
-            list(&db, None)
+            list(&db, None, Default::default())
                 .await
                 .unwrap()
                 .iter()

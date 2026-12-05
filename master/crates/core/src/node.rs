@@ -90,7 +90,27 @@ pub struct NodeMetrics {
     pub temperature: Option<f64>,
 }
 
-/// `Hello` 认证与登记请求参数（调用方须先完成字段校验并将 `uuid` 规范为小写）。
+/// 主控本次启动后收到的节点上报值。
+#[derive(Clone, Default, serde::Serialize)]
+pub struct NodeReport {
+    pub agent_version: Option<String>,
+    pub protocol_version: Option<u32>,
+    pub ipv4: Option<String>,
+    pub ipv6: Option<String>,
+    pub use_ipv6_for_region: Option<bool>,
+    pub connected_address: Option<String>,
+    pub connected_tls: Option<bool>,
+    pub supports_terminal: Option<bool>,
+    pub supports_large_packet: Option<bool>,
+    pub force_update_disabled: Option<bool>,
+    pub remote_uninstall_disabled: Option<bool>,
+    #[serde(rename = "reported_update_channel")]
+    pub update_channel: Option<String>,
+    #[serde(rename = "reported_auto_update")]
+    pub automatic: Option<bool>,
+}
+
+/// Hello 认证与登记请求参数（调用方须先完成字段校验并将 UUID 规范为小写）。
 #[derive(Clone, Debug)]
 pub struct HelloRegistration {
     pub secret: String,
@@ -310,23 +330,17 @@ pub async fn register_hello_after_precheck(
                 }
                 tx.execute(
                     "UPDATE nodes
-                     SET agent_version = ?1,
-                         protocol_version = ?2,
-                         connected_address = ?3,
-                         connected_tls = ?4,
-                         force_update_disabled = ?5,
-                         remote_uninstall_disabled = ?6,
+                     SET connected_address = ?1,
+                         connected_tls = ?2,
+                         remote_uninstall_disabled = ?3,
                          last_seen_at = CASE
-                             WHEN last_seen_at IS NULL OR ?7 > last_seen_at THEN ?7
+                             WHEN last_seen_at IS NULL OR ?4 > last_seen_at THEN ?4
                              ELSE last_seen_at
                          END
-                     WHERE id = ?8",
+                     WHERE id = ?5",
                     params![
-                        registration.agent_version,
-                        i64::from(registration.protocol_version),
                         registration.server_address,
                         registration.tls,
-                        registration.force_update_disabled,
                         registration.remote_uninstall_disabled,
                         registration.now_ms,
                         id,
@@ -360,23 +374,17 @@ pub async fn register_hello_after_precheck(
                     uuid,
                     owner_id,
                     name,
-                    agent_version,
-                    protocol_version,
                     connected_address,
                     connected_tls,
-                    force_update_disabled,
                     remote_uninstall_disabled,
                     last_seen_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     registration.uuid,
                     user_id,
                     name,
-                    registration.agent_version,
-                    i64::from(registration.protocol_version),
                     registration.server_address,
                     registration.tls,
-                    registration.force_update_disabled,
                     registration.remote_uninstall_disabled,
                     registration.now_ms,
                 ],
@@ -457,57 +465,36 @@ pub async fn lookup_node_uuids(
         .await
 }
 
-/// 在调用方写事务中更新节点的 `host_info`、能力标记与 `last_seen_at`（按主键更新，不回退 `last_seen_at`）。
+/// 在调用方写事务中更新节点的 `host_info` 与 `last_seen_at`（按主键更新，不回退 `last_seen_at`）。
 pub fn update_host_info_in_tx(
     tx: &Transaction<'_>,
     node_id: i64,
     host_info: &StoredHostInfo,
-    supports_terminal: bool,
-    supports_large_packet: bool,
     now_ms: i64,
 ) -> Result<()> {
     let encoded = serde_json::to_string(host_info)?;
     tx.execute(
         "UPDATE nodes
          SET host_info = ?1,
-             supports_terminal = ?2,
-             supports_large_packet = ?3,
              last_seen_at = CASE
-                 WHEN last_seen_at IS NULL OR ?4 > last_seen_at THEN ?4
+                 WHEN last_seen_at IS NULL OR ?2 > last_seen_at THEN ?2
                  ELSE last_seen_at
              END
-         WHERE id = ?5",
-        params![
-            encoded,
-            supports_terminal,
-            supports_large_packet,
-            now_ms,
-            node_id
-        ],
+         WHERE id = ?3",
+        params![encoded, now_ms, node_id],
     )?;
     Ok(())
 }
 
-/// 更新节点的 `host_info`、能力标记与 `last_seen_at`（按主键更新）。
+/// 更新节点的 `host_info` 与 `last_seen_at`（按主键更新）。
 pub async fn update_host_info(
     database: &Database,
     node_id: i64,
     host_info: StoredHostInfo,
-    supports_terminal: bool,
-    supports_large_packet: bool,
     now_ms: i64,
 ) -> Result<()> {
     database
-        .write(move |tx| {
-            update_host_info_in_tx(
-                tx,
-                node_id,
-                &host_info,
-                supports_terminal,
-                supports_large_packet,
-                now_ms,
-            )
-        })
+        .write(move |tx| update_host_info_in_tx(tx, node_id, &host_info, now_ms))
         .await
 }
 
@@ -581,25 +568,19 @@ pub async fn update_public_ip(
 pub async fn load_node_states(database: &Database) -> Result<Vec<PersistedNodeState>> {
     database
         .read(|connection| {
-            let mut stmt = connection.prepare(
-                "SELECT id, uuid, protocol_version, last_seen_at, last_metrics FROM nodes",
-            )?;
+            let mut stmt =
+                connection.prepare("SELECT id, uuid, last_seen_at, last_metrics FROM nodes")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             })?;
             let mut states = Vec::new();
             for row in rows {
-                let (id, uuid, protocol_version, last_seen_at, last_metrics_json) = row?;
-                let protocol_version = protocol_version
-                    .map(u32::try_from)
-                    .transpose()
-                    .map_err(|_| "节点协议版本超出范围")?;
+                let (id, uuid, last_seen_at, last_metrics_json) = row?;
                 let last_metrics = last_metrics_json
                     .as_deref()
                     .map(serde_json::from_str::<NodeMetrics>)
@@ -607,7 +588,7 @@ pub async fn load_node_states(database: &Database) -> Result<Vec<PersistedNodeSt
                 states.push(PersistedNodeState {
                     id,
                     uuid,
-                    protocol_version,
+                    protocol_version: None,
                     last_seen_at,
                     last_metrics,
                 });
@@ -644,19 +625,14 @@ pub fn flush_node_metrics_in_tx(tx: &Transaction<'_>, items: &[DirtyNodeMetrics]
 }
 
 fn read_upgrade_target(row: &rusqlite::Row<'_>) -> Result<NodeUpgradeTarget> {
-    let protocol_version = row
-        .get::<_, Option<i64>>(2)?
-        .map(u32::try_from)
-        .transpose()
-        .map_err(|_| "节点协议版本超出范围")?;
     Ok(NodeUpgradeTarget {
         id: row.get(0)?,
         owner_id: row.get(1)?,
-        protocol_version,
-        force_update_disabled: row.get(3)?,
-        uninstall_pending: row.get(4)?,
-        agent_version: row.get(5)?,
-        effective_update_channel: row.get(6)?,
+        protocol_version: None,
+        force_update_disabled: false,
+        uninstall_pending: row.get(2)?,
+        agent_version: None,
+        effective_update_channel: row.get(3)?,
     })
 }
 
@@ -668,7 +644,7 @@ pub async fn load_upgrade_target(
     database
         .read(move |connection| {
             let mut stmt = connection.prepare(
-                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version,
+                "SELECT id, owner_id, uninstall_pending,
                     CASE WHEN update_channel = 'default' THEN COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key = 'default_agent_update_channel'), 'stable') ELSE update_channel END
                  FROM nodes WHERE id = ?1",
             )?;
@@ -690,7 +666,7 @@ pub async fn load_upgrade_targets(
     database
         .read(move |connection| {
             let mut stmt = connection.prepare(
-                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version,
+                "SELECT id, owner_id, uninstall_pending,
                     CASE WHEN update_channel = 'default' THEN COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key = 'default_agent_update_channel'), 'stable') ELSE update_channel END
                  FROM nodes WHERE id = ?1 AND (?2 IS NULL OR owner_id = ?2)",
             )?;
@@ -707,19 +683,18 @@ pub async fn load_upgrade_targets(
         .await
 }
 
-/// 节点确认保存配置后，按主键更新主控使用的两个禁用项。
+/// 节点确认保存配置后，按主键更新离线卸载使用的禁用项。
 pub async fn update_config_disable_flags(
     database: &Database,
     node_id: i64,
-    force_update_disabled: bool,
     remote_uninstall_disabled: bool,
 ) -> Result<()> {
     database
         .write(move |tx| {
             tx.execute(
-                "UPDATE nodes SET force_update_disabled = ?2, remote_uninstall_disabled = ?3
+                "UPDATE nodes SET remote_uninstall_disabled = ?2
                  WHERE id = ?1",
-                params![node_id, force_update_disabled, remote_uninstall_disabled],
+                params![node_id, remote_uninstall_disabled],
             )?;
             Ok(())
         })
@@ -963,9 +938,6 @@ pub fn delete_if_uninstall_request_matches_in_tx(
         "DELETE FROM nodes WHERE id = ?1 AND uninstall_request_id = ?2",
         params![node_id, request_id],
     )?;
-    if deleted > 0 {
-        crate::nat::disable_for_node(tx, node_id)?;
-    }
     Ok(deleted > 0)
 }
 
@@ -1036,9 +1008,7 @@ mod tests {
         })
         .await
         .unwrap();
-        update_config_disable_flags(&db, 1, false, true)
-            .await
-            .unwrap();
+        update_config_disable_flags(&db, 1, true).await.unwrap();
         let rows = db
             .read(|conn| {
                 let mut stmt = conn.prepare(
@@ -1061,7 +1031,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                (false, true, Some(previous_error.into())),
+                (true, true, Some(previous_error.into())),
                 (true, false, None)
             ]
         );
@@ -1216,8 +1186,6 @@ mod tests {
                 virtualization: Some("kvm".into()),
                 boot_time: 1_700_000_000_000,
             },
-            true,
-            true,
             5000,
         )
         .await
@@ -1268,7 +1236,7 @@ mod tests {
         let loaded = load_node_states(&db).await.unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, node.id);
-        assert_eq!(loaded[0].protocol_version, Some(2));
+        assert_eq!(loaded[0].protocol_version, None);
         assert_eq!(loaded[0].last_seen_at, Some(7000));
         assert_eq!(loaded[0].last_metrics, Some(sample));
     }
@@ -1446,10 +1414,10 @@ mod tests {
             NodeUpgradeTarget {
                 id: 2,
                 owner_id: 2,
-                protocol_version: Some(2),
+                protocol_version: None,
                 agent_version: None,
                 effective_update_channel: "stable".into(),
-                force_update_disabled: true,
+                force_update_disabled: false,
                 uninstall_pending: true,
             }
         );

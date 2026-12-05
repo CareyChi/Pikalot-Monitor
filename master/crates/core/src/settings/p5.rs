@@ -8,9 +8,9 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fmt,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
 };
 
 #[derive(Debug)]
@@ -59,7 +59,6 @@ pub struct IpChangeNotify {
 pub struct P5Settings {
     pub oauth2_callback_host: String,
     pub reserved_hosts: Vec<String>,
-    pub ddns_dns_servers: Vec<String>,
     pub ip_change_notify: IpChangeNotify,
     pub mcp_enabled: bool,
 }
@@ -77,11 +76,7 @@ pub async fn load(database: &Database) -> Result<P5Settings> {
 pub fn is_key(key: &str) -> bool {
     matches!(
         key,
-        "oauth2_callback_host"
-            | "reserved_hosts"
-            | "ddns_dns_servers"
-            | "ip_change_notify"
-            | "mcp_enabled"
+        "oauth2_callback_host" | "reserved_hosts" | "ip_change_notify" | "mcp_enabled"
     )
 }
 
@@ -126,16 +121,6 @@ fn normalize_callback_host(value: &str) -> Option<String> {
     normalize_hostname(value)
 }
 
-pub fn parse_dns_server(value: &str) -> Option<SocketAddr> {
-    if let Ok(ip) = value.parse::<IpAddr>() {
-        return Some(SocketAddr::new(ip, 53));
-    }
-    value
-        .parse::<SocketAddr>()
-        .ok()
-        .filter(|address| address.port() != 0)
-}
-
 pub(super) fn normalize_updates(
     connection: &Connection,
     updates: &mut Map<String, Value>,
@@ -164,17 +149,6 @@ pub(super) fn normalize_updates(
                     errors.insert(key.clone(), "invalid".into());
                 }
             },
-            "ddns_dns_servers" => {
-                if let Some(addresses) = value.as_array() {
-                    for (index, address) in addresses.iter().enumerate() {
-                        if address.as_str().and_then(parse_dns_server).is_none() {
-                            errors.insert(format!("{key}.{index}"), "invalid".into());
-                        }
-                    }
-                } else {
-                    errors.insert(key.clone(), "invalid".into());
-                }
-            }
             "mcp_enabled" if !value.is_boolean() => {
                 errors.insert(key.clone(), "invalid".into());
             }
@@ -235,6 +209,60 @@ pub(super) fn normalize_updates(
         }
     }
     Ok(())
+}
+
+pub fn host_from_authority(value: &str) -> Option<String> {
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        if !matches!(host.parse::<IpAddr>(), Ok(IpAddr::V6(_))) {
+            return None;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(tail.strip_prefix(':')?)
+        };
+        (host, port)
+    } else if let Some((host, port)) = value.rsplit_once(':') {
+        (host, Some(port))
+    } else {
+        (value, None)
+    };
+    if port.is_some_and(|port| {
+        port.is_empty()
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || !matches!(port.parse::<u16>(), Ok(1..=u16::MAX))
+    }) {
+        return None;
+    }
+    let ip_host = host.strip_suffix('.').unwrap_or(host);
+    if let Ok(ip) = ip_host.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    normalize_hostname(host)
+}
+
+pub fn protected_hosts(connection: &Connection) -> Result<HashSet<String>> {
+    let mut query = connection.prepare(
+        "SELECT key, value FROM settings
+         WHERE key IN ('reserved_hosts', 'agent_address', 'oauth2_callback_host')",
+    )?;
+    let mut rows = query.query([])?;
+    let mut hosts = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        let value: String = row.get(1)?;
+        if key == "reserved_hosts" {
+            for value in serde_json::from_str::<Vec<String>>(&value)? {
+                if let Some(host) = host_from_authority(&value) {
+                    hosts.insert(host);
+                }
+            }
+        } else if let Some(host) = host_from_authority(&serde_json::from_str::<String>(&value)?) {
+            hosts.insert(host);
+        }
+    }
+    Ok(hosts)
 }
 
 #[cfg(test)]

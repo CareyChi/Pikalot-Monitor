@@ -117,21 +117,9 @@ fn valid_stream(request: &OpenStream) -> bool {
     }
     match StreamKind::try_from(request.kind) {
         Ok(StreamKind::Terminal) => {
-            request.cols.is_some_and(|cols| cols > 0)
-                && request.rows.is_some_and(|rows| rows > 0)
-                && request.local_address.is_none()
+            request.cols.is_some_and(|cols| cols > 0) && request.rows.is_some_and(|rows| rows > 0)
         }
-        Ok(StreamKind::File) => {
-            request.cols.is_none() && request.rows.is_none() && request.local_address.is_none()
-        }
-        Ok(StreamKind::Nat) => {
-            request.cols.is_none()
-                && request.rows.is_none()
-                && request
-                    .local_address
-                    .as_deref()
-                    .is_some_and(|address| endpoint(address, false).is_ok())
-        }
+        Ok(StreamKind::File) => request.cols.is_none() && request.rows.is_none(),
         _ => false,
     }
 }
@@ -156,7 +144,6 @@ pub(crate) fn disabled_result(payload: &Payload, config: &NodeConfig) -> Option<
         Payload::OpenStream(request)
             if match StreamKind::try_from(request.kind) {
                 Ok(StreamKind::Terminal | StreamKind::File) => config.disable_command_execute,
-                Ok(StreamKind::Nat) => config.disable_nat,
                 _ => false,
             } =>
         {

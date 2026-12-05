@@ -238,13 +238,57 @@ test_github_proxy() (
 )
 test_github_proxy
 
+test_agent_config_display() (
+    mkdir -p "$test_dir/config"
+    sed -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$test_dir/config\"|" \
+        -e "s|/etc/pikalot/update-policy|$test_dir/config/update-policy|g" \
+        "$script_dir/pikalot.sh" > "$test_dir/config/pikalot.sh"
+    # shellcheck disable=SC1091
+    source "$test_dir/config/pikalot.sh"
+    check_root() { :; }
+    printf 'server = "example.com:443"\nsecret = "example-secret"\n' > "$AGENT_CONFIG"
+    printf 'dev\nhttps://mirror.example.com/\nautomatic=true\n' > "$test_dir/config/update-policy"
+    local output
+    unset PIKALOT_GITHUB_MIRRORS
+    [[ "$(configured_github_mirrors agent)" == 'https://mirror.example.com/' ]]
+    output="$(cmd_config_agent_show)"
+    printf '%s\n' "$output"
+    [[ "$output" != *example-secret* && "$output" == *'secret = "******"'* ]]
+    [[ "$output" == *'更新通道：dev'* && "$output" == *'自动更新：开启'* && "$output" == *'https://mirror.example.com/'* ]]
+    printf 'stable\nautomatic=false\n' > "$test_dir/config/update-policy"
+    [[ -z "$(configured_github_mirrors agent)" ]]
+    output="$(cmd_config_agent_show)"
+    [[ "$output" == *'自动更新：关闭'* && "$output" == *'直连'* ]]
+    printf 'stable\n' > "$test_dir/config/update-policy"
+    output="$(cmd_config_agent_show)"
+    [[ "$output" == *'自动更新：未下发'* && "$output" == *'直连'* ]]
+    rm -- "$test_dir/config/update-policy"
+    output="$(cmd_config_agent_show)"
+    printf '%s\n' "$output"
+    [[ "$output" == *'未收到主控下发'* ]]
+    printf 'PASS Bash agent config display\n'
+)
+test_agent_config_display
+
 if command -v pwsh >/dev/null; then
     cat > "$test_dir/test-channel.ps1" <<'EOF'
 param([string]$ScriptDir)
 $ErrorActionPreference = 'Stop'
 if (-not $env:ProgramFiles) { $env:ProgramFiles = $PSScriptRoot }
 if (-not $env:ProgramData) { $env:ProgramData = $PSScriptRoot }
-. (Join-Path $ScriptDir 'pikalot.ps1')
+$source = [IO.File]::ReadAllText((Join-Path $ScriptDir 'pikalot.ps1'))
+$testPolicyRoot = $PSScriptRoot
+$source = $source.Replace("[Environment]::GetFolderPath('CommonApplicationData')", '$testPolicyRoot')
+. ([scriptblock]::Create($source))
+$policyDir = Join-Path $PSScriptRoot 'Pikalot Agent'
+New-Item -ItemType Directory -Path $policyDir | Out-Null
+$proxyPolicy = Join-Path $policyDir 'update-policy'
+Remove-Item Env:PIKALOT_GITHUB_MIRRORS -ErrorAction SilentlyContinue
+[IO.File]::WriteAllText($proxyPolicy, "dev`nhttps://mirror.example.com/`nautomatic=true`n")
+if ((@(Get-ConfiguredGitHubMirrors) -join ',') -cne 'https://mirror.example.com/') { throw 'FAIL PowerShell policy mirrors' }
+[IO.File]::WriteAllText($proxyPolicy, "stable`nautomatic=false`n")
+if (@(Get-ConfiguredGitHubMirrors).Count -ne 0) { throw 'FAIL PowerShell empty policy mirrors' }
+Write-Output 'PASS PowerShell policy mirrors'
 $fixtureReleases = Get-Content -Raw (Join-Path $PSScriptRoot 'releases.json') | ConvertFrom-Json
 function Invoke-RestMethod { $fixtureReleases }
 foreach ($line in Get-Content (Join-Path $PSScriptRoot 'versions.txt')) {
@@ -264,6 +308,28 @@ $exePath = Join-Path $PSScriptRoot 'pikalot-agent.exe'
 New-Item -ItemType File -Path $exePath | Out-Null
 Write-Utf8NoBomFile -Path $configPath -Content 'channel = "stable"'
 function Get-PikalotPaths { @{ ExePath = $exePath; ConfigFile = $configPath } }
+$script:displayLines = [System.Collections.Generic.List[string]]::new()
+function Write-PikalotInfo { param([string]$Message) $script:displayLines.Add($Message) }
+Write-Utf8NoBomFile -Path $configPath -Content "server = 'example.com:443'`nsecret = 'example-secret'`nlegacy_key = true`n"
+$policyPath = Join-Path $PSScriptRoot 'update-policy'
+foreach ($case in @(
+    @{ Content = "dev`nhttps://mirror.example.com/`nautomatic=true`n"; Expected = '开启'; Mirror = 'https://mirror.example.com/' },
+    @{ Content = "stable`nautomatic=false`n"; Expected = '关闭'; Mirror = '直连' },
+    @{ Content = "stable`n"; Expected = '未下发'; Mirror = '直连' }
+)) {
+    Write-Utf8NoBomFile -Path $policyPath -Content $case.Content
+    $script:displayLines.Clear()
+    if ((Invoke-AgentConfig -Options @{ ConfigArgs = @() } -ConfigFileOverride $configPath) -ne 0) { throw 'FAIL PowerShell config display' }
+    $display = $script:displayLines -join "`n"
+    if ($display -match 'example-secret' -or $display -notmatch 'secret = "\*{8}"' -or $display -notmatch 'legacy_key = true' -or
+        -not $display.Contains("自动更新：$($case.Expected)") -or -not $display.Contains($case.Mirror)) { throw 'FAIL PowerShell policy display' }
+}
+Remove-Item -LiteralPath $policyPath
+$script:displayLines.Clear()
+if ((Invoke-AgentConfig -Options @{ ConfigArgs = @() } -ConfigFileOverride $configPath) -ne 0 -or
+    ($script:displayLines -join "`n") -notmatch '未收到主控下发') { throw 'FAIL PowerShell missing policy' }
+Write-Output 'PASS PowerShell agent config display'
+Write-Utf8NoBomFile -Path $configPath -Content 'channel = "stable"'
 function Get-AgentServiceObject { @{} }
 function Set-RestrictedAcl { param([string]$Path) }
 function Get-AgentBinaryVersion { '3.0.0' }

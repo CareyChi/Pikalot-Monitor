@@ -174,7 +174,7 @@ describe('后台外壳导航权限与渲染', () => {
     const navItems = getAdminNavItems()
     expect(navItems.map((item) => item.name)).toEqual([
       'admin-servers', 'admin-services', 'admin-tasks', 'admin-notifications',
-      'admin-ddns', 'admin-nat', 'admin-groups',
+      'admin-groups',
     ])
 
     expect(getText('admin.nav.general')).toBe('常规')

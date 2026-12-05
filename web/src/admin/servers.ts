@@ -12,18 +12,12 @@ export type UpdateChannel = 'stable' | 'dev'
 export type UpdateChannelSelection = 'default' | UpdateChannel
 export type AutoUpdateMode = 'default' | 'enabled' | 'disabled'
 
-export interface AdminServerOwner {
-  id: number
-  username: string
-}
-
 /** API23 节点管理列表单项 */
 export interface AdminServer {
   id: number
   uuid: string
   name: string
   weight: number
-  owner: AdminServerOwner
   online: boolean
   ipv4: string | null
   ipv6: string | null
@@ -37,15 +31,16 @@ export interface AdminServer {
   reported_update_channel?: UpdateChannel | null
   reported_auto_update?: boolean | null
   update_error: ServerErrorRecord | null
-  force_update_disabled: boolean
-  remote_uninstall_disabled: boolean
+  /** 节点最后一次上报前为 null（未知） */
+  force_update_disabled: boolean | null
+  /** 节点最后一次上报前为 null（未知） */
+  remote_uninstall_disabled: boolean | null
   uninstall_pending: boolean
   uninstall_error: ServerErrorRecord | null
-  supports_terminal: boolean
-  supports_large_packet: boolean
-  enable_ddns: boolean
-  ddns_profile_ids: number[]
-  ddns_domain_override: Record<string, string[]> | null
+  /** 节点最后一次上报前为 null（未知） */
+  supports_terminal: boolean | null
+  /** 节点最后一次上报前为 null（未知） */
+  supports_large_packet: boolean | null
   hidden_for_guest: boolean
   private_note: string
   public_note: string
@@ -62,9 +57,6 @@ export interface UpdateServerPayload {
   name?: string
   weight?: number
   region_manual?: string | null
-  enable_ddns?: boolean
-  ddns_profile_ids?: number[]
-  ddns_domain_override?: Record<string, string[]> | null
   hidden_for_guest?: boolean
   private_note?: string
   public_note?: string
@@ -111,7 +103,6 @@ export const NODE_CONFIG_BOOLEAN_KEYS = [
   'disable_auto_update',
   'disable_command_execute',
   'disable_force_update',
-  'disable_nat',
   'disable_probe',
   'disable_remote_uninstall',
   'temperature',
@@ -133,7 +124,6 @@ export interface NodeConfig {
   disable_auto_update: boolean
   disable_command_execute: boolean
   disable_force_update: boolean
-  disable_nat: boolean
   disable_probe: boolean
   disable_remote_uninstall: boolean
   temperature: boolean
@@ -362,12 +352,6 @@ export function sortAdminServers(list: readonly AdminServer[]): AdminServer[] {
   })
 }
 
-/** 格式化节点 IPv4 与 IPv6（以 `/` 连接，缺失显示 `—`） */
-export function formatServerIp(ipv4: string | null, ipv6: string | null): string {
-  const parts = [ipv4?.trim(), ipv6?.trim()].filter((v): v is string => Boolean(v))
-  return parts.length > 0 ? parts.join(' / ') : '—'
-}
-
 /**
  * 按 docs/ui.md §4.2 与 docs/dev-master.md §8.2 格式化节点更新/卸载错误原因：
  * 有 detail 时显示原文；无 detail 时按 code 显示固定文字。
@@ -387,55 +371,6 @@ export function formatNodeErrorReason(
     return t(key)
   }
   return record.code
-}
-
-/** 解析英文逗号分隔的正整数 DDNS 配置 ID 列表 */
-export function parseDdnsProfileIds(input: string): { ok: true; ids: number[] } | { ok: false } {
-  const trimmed = input.trim()
-  if (!trimmed) {
-    return { ok: true, ids: [] }
-  }
-  const segments = trimmed.split(',')
-  const ids: number[] = []
-  for (const segment of segments) {
-    const part = segment.trim()
-    if (!/^[1-9]\d*$/.test(part)) {
-      return { ok: false }
-    }
-    ids.push(Number(part))
-  }
-  return { ok: true, ids }
-}
-
-/** 解析覆盖 DDNS 域名 JSON（空为 null，否则为 ID 字符串到域名字符串数组的映射） */
-export function parseDdnsDomainOverride(
-  input: string,
-): { ok: true; value: Record<string, string[]> | null } | { ok: false } {
-  const trimmed = input.trim()
-  if (!trimmed) {
-    return { ok: true, value: null }
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
-    return { ok: false }
-  }
-
-  if (!isRecord(parsed)) {
-    return { ok: false }
-  }
-
-  const result: Record<string, string[]> = {}
-  for (const [key, val] of Object.entries(parsed)) {
-    if (!Array.isArray(val) || !val.every((item) => typeof item === 'string')) {
-      return { ok: false }
-    }
-    result[key] = val
-  }
-
-  return { ok: true, value: result }
 }
 
 /** 解析节点上报间隔（1–4 的整数） */

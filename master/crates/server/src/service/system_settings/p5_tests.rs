@@ -127,7 +127,7 @@ async fn p5_settings_http_permissions_and_immediate_updates() {
     );
     let (status, saved) = env.request("PATCH", json!({
         "mcp_enabled": true, "reserved_hosts": ["Panel.Example."],
-        "oauth2_callback_host": "Login.Example.:443", "ddns_dns_servers": ["127.0.0.1:5353"],
+        "oauth2_callback_host": "Login.Example.:443",
         "ip_change_notify": {"enabled":true,"cover":"include","server_ids":[],"notification_group_id":null,"show_full_ip":false}
     }), Some(&admin), false).await;
     assert_eq!(status, StatusCode::OK);
@@ -145,10 +145,6 @@ async fn p5_settings_http_invalid_references_do_not_partially_save() {
         (
             json!({"reserved_hosts":["http://invalid"]}),
             "reserved_hosts.0",
-        ),
-        (
-            json!({"ddns_dns_servers":["dns.example"]}),
-            "ddns_dns_servers.0",
         ),
         (json!({"mcp_enabled":"true"}), "mcp_enabled"),
         (

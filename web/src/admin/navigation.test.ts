@@ -19,8 +19,6 @@ const p5Routes = [
   ['/admin/tasks', 'admin-tasks'],
   ['/admin/notifications', 'admin-notifications'],
   ['/admin/alert-rules', 'admin-alert-rules'],
-  ['/admin/ddns', 'admin-ddns'],
-  ['/admin/nat', 'admin-nat'],
   ['/admin/groups', 'admin-groups'],
   ['/admin/settings/api-tokens', 'admin-settings-api-tokens'],
 ] as const
@@ -30,7 +28,7 @@ describe('P5 导航与路由', () => {
     const items = getAdminNavItems()
     expect(items.map((item) => item.to)).toEqual([
       '/admin/servers', '/admin/services', '/admin/tasks', '/admin/notifications',
-      '/admin/ddns', '/admin/nat', '/admin/groups',
+      '/admin/groups',
     ])
     expect(items[3]?.children?.map((item) => item.to)).toEqual([
       '/admin/notifications', '/admin/alert-rules',
@@ -69,7 +67,7 @@ describe('P5 导航与路由', () => {
     expect(isValidAdminGeneralPath('/admin/profile')).toBe(false)
     expect(isValidAdminGeneralPath('/unknown')).toBe(false)
 
-    expect(resolveGeneralReturnPath('/admin/ddns')).toBe('/admin/ddns')
+    expect(resolveGeneralReturnPath('/admin/groups')).toBe('/admin/groups')
     expect(resolveGeneralReturnPath('/admin/notifications?tab=1')).toBe('/admin/notifications?tab=1')
     expect(resolveGeneralReturnPath(null)).toBe(ADMIN_DEFAULT_GENERAL_PATH)
     expect(resolveGeneralReturnPath('/admin/settings')).toBe(ADMIN_DEFAULT_GENERAL_PATH)

@@ -7,6 +7,7 @@ import {
   PkButton,
   PkCheckbox,
   PkDropdownMenu,
+  PkHoverTip,
   PkTable,
   PkToast,
   type DropdownMenuItem,
@@ -24,7 +25,6 @@ import {
   copyTextToClipboard,
   createServersController,
   formatNodeErrorReason,
-  formatServerIp,
   type AdminServer,
   type GeoRefreshResponse,
   type InstallCommandOs,
@@ -122,6 +122,28 @@ async function onCopyUuid(server: AdminServer) {
     uuidCopiedTimer = null
   }, 2000)
   toast.show(t('servers.toast.uuidCopied'), 'success')
+}
+
+async function onCopyIp(ip: string) {
+  const copied = await copyTextToClipboard(ip)
+  if (!copied) {
+    toast.show(t('servers.toast.copyFailed'), 'error')
+    return
+  }
+  toast.show(t('servers.toast.ipCopied'), 'success')
+}
+
+function getIpv4(server: AdminServer): string {
+  return server.ipv4?.trim() ?? ''
+}
+
+function getIpv6(server: AdminServer): string {
+  return server.ipv6?.trim() ?? ''
+}
+
+function getIpv6MaxWidth(server: AdminServer): string {
+  const ipv4 = getIpv4(server)
+  return `${ipv4 ? ipv4.length : 15}ch`
 }
 
 function openEdit(server: AdminServer) {
@@ -236,6 +258,11 @@ onMounted(() => {
 onUnmounted(() => {
   controller.dispose()
   clearCopyTimers()
+})
+
+defineExpose({
+  controller,
+  onCopyIp,
 })
 </script>
 
@@ -353,13 +380,11 @@ onUnmounted(() => {
           <th class="pk-col-actions">
             {{ t('servers.columns.actions') }}
           </th>
-          <th>{{ t('servers.columns.owner') }}</th>
           <th>{{ t('servers.columns.ip') }}</th>
-          <th>{{ t('servers.columns.connected') }}</th>
           <th>{{ t('servers.columns.version') }}</th>
           <th>{{ t('servers.columns.updateChannel') }}</th>
           <th>{{ t('servers.columns.autoUpdate') }}</th>
-          <th>{{ t('servers.columns.enableDdns') }}</th>
+          <th>{{ t('servers.columns.connected') }}</th>
           <th>{{ t('servers.columns.hiddenForGuest') }}</th>
           <th>{{ t('servers.columns.note') }}</th>
           <th>{{ t('servers.columns.uuid') }}</th>
@@ -395,7 +420,7 @@ onUnmounted(() => {
             </PkBadge>
           </div>
           <p
-            v-if="!server.supports_large_packet"
+            v-if="server.supports_large_packet === false"
             class="pk-cell-subnote"
           >
             {{ t('servers.badges.noLargePacket') }}
@@ -416,6 +441,7 @@ onUnmounted(() => {
               />
             </PkButton>
             <ServerRowMenu
+              :terminal-enabled="server.supports_terminal === true"
               @terminal="openTerminal(server)"
               @config="openConfig(server)"
               @install-command="onInstallCommandSelect"
@@ -434,32 +460,50 @@ onUnmounted(() => {
           </div>
         </td>
 
-        <td>
-          {{ server.owner?.username || '—' }}
-        </td>
-
         <td class="pk-mono pk-cell-ip">
-          {{ formatServerIp(server.ipv4, server.ipv6).replace(' / ', ' /\n') }}
-        </td>
-
-        <td class="pk-mono">
-          {{ server.connected_address || '—' }}
+          <div
+            v-if="getIpv4(server) || getIpv6(server)"
+            class="pk-ip-stack"
+          >
+            <button
+              v-if="getIpv4(server)"
+              type="button"
+              class="pk-ip-btn pk-ip-btn--v4"
+              @click="onCopyIp(getIpv4(server))"
+            >
+              {{ getIpv4(server) }}
+            </button>
+            <PkHoverTip
+              v-if="getIpv6(server)"
+              :text="getIpv6(server)"
+            >
+              <button
+                type="button"
+                class="pk-ip-btn pk-ip-btn--v6"
+                :style="{ maxWidth: getIpv6MaxWidth(server) }"
+                @click="onCopyIp(getIpv6(server))"
+              >
+                {{ getIpv6(server) }}
+              </button>
+            </PkHoverTip>
+          </div>
+          <span v-else>—</span>
         </td>
 
         <td class="pk-cell-version">
           <span class="pk-mono">{{ server.agent_version || '—' }}</span>
           <div
             v-if="
-              server.force_update_disabled ||
+              server.force_update_disabled === true ||
                 server.update_error ||
-                server.remote_uninstall_disabled ||
+                server.remote_uninstall_disabled === true ||
                 server.uninstall_pending ||
                 server.uninstall_error
             "
             class="pk-version-notes"
           >
             <span
-              v-if="server.force_update_disabled"
+              v-if="server.force_update_disabled === true"
               class="pk-cell-subnote"
             >
               {{ t('servers.badges.forceUpdateDisabled') }}
@@ -471,7 +515,7 @@ onUnmounted(() => {
               {{ t('servers.badges.updateFailedPrefix') }}: {{ formatError(server.update_error) }}
             </span>
             <span
-              v-if="server.remote_uninstall_disabled"
+              v-if="server.remote_uninstall_disabled === true"
               class="pk-cell-subnote"
             >
               {{ t('servers.badges.remoteUninstallDisabled') }}
@@ -495,9 +539,8 @@ onUnmounted(() => {
         <td>{{ server.reported_update_channel ? t('settings.update.channels.' + server.reported_update_channel) : '—' }}</td>
         <td>{{ server.reported_auto_update == null ? '—' : t(server.reported_auto_update ? 'settings.update.enabled' : 'settings.update.disabled') }}</td>
         <td class="pk-mono">
-          {{ server.enable_ddns ? t('servers.booleanTrue') : t('servers.booleanFalse') }}
+          {{ server.connected_address || '—' }}
         </td>
-
         <td class="pk-mono">
           {{ server.hidden_for_guest ? t('servers.booleanTrue') : t('servers.booleanFalse') }}
         </td>
@@ -637,7 +680,42 @@ onUnmounted(() => {
 }
 
 .pk-cell-ip {
-  white-space: pre;
+  white-space: nowrap;
+}
+
+.pk-ip-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.pk-ip-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pk-ip-btn:hover {
+  text-decoration: underline;
+}
+
+.pk-ip-btn:focus-visible {
+  outline: none;
+  border-radius: var(--pk-radius-sm);
+  box-shadow: var(--pk-focus-ring);
+}
+
+.pk-ip-btn--v6 {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pk-cell-name {

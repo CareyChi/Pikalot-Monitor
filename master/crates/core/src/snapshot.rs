@@ -200,7 +200,7 @@ fn read_auth_node_row(row: &Row<'_>) -> rusqlite::Result<AuthNodeRecord> {
         region: non_empty(region_manual).or_else(|| non_empty(region_detected)),
         host: parse_auth_host_fields(host_info_raw)?,
         public_note: row.get(6)?,
-        agent_version: non_empty(row.get(7)?),
+        agent_version: None,
     })
 }
 
@@ -256,7 +256,7 @@ pub async fn load_auth_snapshot_source(database: &Database) -> Result<AuthSnapsh
                 theme_fallback_enabled: read_setting_bool(connection, "theme_fallback_enabled")?,
             };
             let mut stmt = connection.prepare(
-                "SELECT n.id, n.name, n.weight, n.region_manual, g.region, n.host_info, n.public_note, n.agent_version
+                "SELECT n.id, n.name, n.weight, n.region_manual, g.region, n.host_info, n.public_note
                  FROM nodes n
                  LEFT JOIN node_geo g ON g.node_id = n.id
                  ORDER BY n.weight DESC, n.id ASC",
@@ -631,7 +631,7 @@ mod tests {
             admin.nodes[1].host.platform_version.as_deref(),
             Some("24.04.1 LTS")
         );
-        assert_eq!(admin.nodes[1].agent_version.as_deref(), Some("1.2.3"));
+        assert_eq!(admin.nodes[1].agent_version, None);
         assert_eq!(admin.nodes[2].region.as_deref(), Some("US"));
 
         assert!(auth_node_exists(&db, 2).await.unwrap());

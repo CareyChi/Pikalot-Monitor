@@ -17,7 +17,8 @@ export interface TerminalServerInfo {
   id: number
   name: string
   online: boolean
-  supports_terminal: boolean
+  /** 节点最后一次上报前为 null（未知，与不支持同样不可用） */
+  supports_terminal: boolean | null
 }
 
 export interface SessionIdResponse {
@@ -305,7 +306,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     closeActiveSocket()
     errorMessage.value = ''
 
-    if (!server.supports_terminal) {
+    if (server.supports_terminal !== true) {
       status.value = 'incompatible'
       return false
     }

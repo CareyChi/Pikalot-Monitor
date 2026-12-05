@@ -338,8 +338,9 @@ async fn force_update(
 
     let mut releases = None;
     let mut results = Vec::with_capacity(targets.len());
-    for target in targets {
+    for mut target in targets {
         let _guard = upgrade.inner.node_locks.lock(target.id).await;
+        upgrade.inner.hub.fill_upgrade_report(&mut target);
         if target.uninstall_pending || upgrade.inner.hub.is_uninstall_in_progress(target.id) {
             results.push(ForceUpdateItem::err(target.id, ErrorCode::Conflict));
             continue;

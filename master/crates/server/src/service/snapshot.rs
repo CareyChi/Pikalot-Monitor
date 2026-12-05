@@ -929,6 +929,13 @@ impl SnapshotStore {
     pub(super) async fn build_auth_live(&self, access: &NodeAccess) -> CoreResult<AuthLivePayload> {
         let mut source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
         source.nodes.retain(|node| access.allows(node.id));
+        for node in &mut source.nodes {
+            node.agent_version = self
+                .inner
+                .agent_hub
+                .node_report(node.id)
+                .and_then(|report| report.agent_version);
+        }
         let (theme, modules) = theme::current(&self.inner.database, true).await?;
         let meta = build_auth_meta_payload(
             &source,
@@ -963,6 +970,13 @@ impl SnapshotStore {
     pub(super) async fn build_auth_meta(&self, access: &NodeAccess) -> CoreResult<AuthMetaPayload> {
         let mut source = snapshot::load_auth_snapshot_source(&self.inner.database).await?;
         source.nodes.retain(|node| access.allows(node.id));
+        for node in &mut source.nodes {
+            node.agent_version = self
+                .inner
+                .agent_hub
+                .node_report(node.id)
+                .and_then(|report| report.agent_version);
+        }
         let (theme, modules) = theme::current(&self.inner.database, true).await?;
         build_auth_meta_payload(
             &source,

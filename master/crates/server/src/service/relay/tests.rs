@@ -70,14 +70,6 @@ struct App {
 
 impl App {
     async fn start(relays: Relays) -> Self {
-        Self::start_with_nat(relays, false).await
-    }
-
-    async fn start_nat(relays: Relays) -> Self {
-        Self::start_with_nat(relays, true).await
-    }
-
-    async fn start_with_nat(relays: Relays, nat: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
         initialize(
@@ -129,11 +121,7 @@ impl App {
         let ips = ClientIps::new(
             vec!["127.0.0.1/32".parse().unwrap()],
             proxy_ip(),
-            if nat {
-                IpSource::new(false, "x-agent-ip".into()).unwrap()
-            } else {
-                proxy_ip()
-            },
+            proxy_ip(),
         );
         let mut router = http::routes();
         for mount in [
@@ -146,18 +134,11 @@ impl App {
         ] {
             router = mount(router);
         }
-        if nat {
-            router = crate::service::nat::mount(router);
-        }
-        let nat_proxy = crate::service::nat_proxy::NatProxy::new(auth.clone(), hub.clone());
-        let mut router = http::finish(router, ips)
+        let router = http::finish(router, ips)
             .layer(Extension(hub.clone()))
             .layer(Extension(auth))
             .layer(Extension(removal.clone()))
             .layer(Extension(Presence::default()));
-        if nat {
-            router = router.layer(Extension(nat_proxy));
-        }
         let listeners = Listeners::new();
         listeners.set_router(router);
         let port = open_port(&listeners);
@@ -281,16 +262,14 @@ impl App {
             Payload::Welcome(_)
         ));
         let id = self
-            .database
-            .write(move |tx| {
-                Ok(tx.query_row(
-                    "UPDATE nodes SET supports_terminal = ?1 WHERE uuid = ?2 RETURNING id",
-                    (terminal, uuid),
-                    |row| row.get(0),
-                )?)
-            })
-            .await
-            .unwrap();
+            .hub
+            .snapshot_states()
+            .into_iter()
+            .find(|state| state.uuid == uuid)
+            .unwrap()
+            .node_id;
+        self.hub
+            .seed_node_report(id, |report| report.supports_terminal = Some(terminal));
         (id, socket)
     }
 
@@ -1131,5 +1110,3 @@ async fn oversized_node_message_closes_relay(kind: &str, oversized: Wire) {
 }
 
 mod p5_tokens;
-
-mod p5_nat;

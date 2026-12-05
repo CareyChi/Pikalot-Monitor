@@ -1,9 +1,7 @@
+use crate::node::NodeReport;
 use crate::storage::{Database, Result, Transaction};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::BTreeMap;
-
-type DomainOverrides = BTreeMap<String, Vec<String>>;
 
 #[derive(Serialize)]
 pub struct Owner {
@@ -26,27 +24,15 @@ pub struct ManagementNode {
     weight: i64,
     owner: Owner,
     pub online: bool,
-    ipv4: Option<String>,
-    ipv6: Option<String>,
-    connected_address: Option<String>,
-    connected_tls: Option<bool>,
-    agent_version: Option<String>,
+    #[serde(flatten)]
+    pub report: NodeReport,
     pub update_channel: String,
     pub auto_update_mode: String,
     pub default_update_channel: String,
     pub default_auto_update: bool,
-    pub reported_update_channel: Option<String>,
-    pub reported_auto_update: Option<bool>,
     update_error: Option<NodeError>,
-    force_update_disabled: bool,
-    remote_uninstall_disabled: bool,
     uninstall_pending: bool,
     uninstall_error: Option<NodeError>,
-    supports_terminal: bool,
-    supports_large_packet: bool,
-    enable_ddns: bool,
-    ddns_profile_ids: Vec<i64>,
-    ddns_domain_override: Option<DomainOverrides>,
     hidden_for_guest: bool,
     private_note: String,
     public_note: String,
@@ -57,10 +43,8 @@ pub struct ManagementNode {
 }
 
 const SELECT: &str = "SELECT n.id, n.uuid, n.name, n.weight, u.id, u.username,
-    n.ipv4, n.ipv6, n.connected_address, n.connected_tls, n.agent_version,
-    n.update_error, n.force_update_disabled, n.remote_uninstall_disabled,
-    n.uninstall_pending, n.uninstall_error, n.supports_terminal, n.supports_large_packet,
-    n.enable_ddns, n.ddns_profile_ids, n.ddns_domain_override, n.hidden_for_guest,
+    n.update_error, n.uninstall_pending, n.uninstall_error,
+    n.hidden_for_guest,
     n.private_note, n.public_note, n.region_manual, g.region, g.ip, g.checked_at,
     n.update_channel, n.auto_update_mode,
     COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key='default_agent_update_channel'), 'stable'),
@@ -92,34 +76,21 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<ManagementNode> {
             username: row.get(5)?,
         },
         online: false,
-        ipv4: row.get(6)?,
-        ipv6: row.get(7)?,
-        connected_address: row.get(8)?,
-        connected_tls: row.get(9)?,
-        agent_version: row.get(10)?,
-        update_channel: row.get(28)?,
-        auto_update_mode: row.get(29)?,
-        default_update_channel: row.get(30)?,
-        default_auto_update: row.get(31)?,
-        reported_update_channel: None,
-        reported_auto_update: None,
-        update_error: json_column(row, 11)?,
-        force_update_disabled: row.get(12)?,
-        remote_uninstall_disabled: row.get(13)?,
-        uninstall_pending: row.get(14)?,
-        uninstall_error: json_column(row, 15)?,
-        supports_terminal: row.get(16)?,
-        supports_large_packet: row.get(17)?,
-        enable_ddns: row.get(18)?,
-        ddns_profile_ids: json_column(row, 19)?.ok_or(rusqlite::Error::InvalidQuery)?,
-        ddns_domain_override: json_column(row, 20)?,
-        hidden_for_guest: row.get(21)?,
-        private_note: row.get(22)?,
-        public_note: row.get(23)?,
-        region_manual: row.get(24)?,
-        region_detected: row.get(25)?,
-        region_ip: row.get(26)?,
-        region_checked_at: row.get(27)?,
+        report: NodeReport::default(),
+        update_channel: row.get(16)?,
+        auto_update_mode: row.get(17)?,
+        default_update_channel: row.get(18)?,
+        default_auto_update: row.get(19)?,
+        update_error: json_column(row, 6)?,
+        uninstall_pending: row.get(7)?,
+        uninstall_error: json_column(row, 8)?,
+        hidden_for_guest: row.get(9)?,
+        private_note: row.get(10)?,
+        public_note: row.get(11)?,
+        region_manual: row.get(12)?,
+        region_detected: row.get(13)?,
+        region_ip: row.get(14)?,
+        region_checked_at: row.get(15)?,
     })
 }
 
@@ -156,9 +127,6 @@ pub struct NodePatch {
     pub auto_update_mode: Option<String>,
     pub weight: Option<i64>,
     pub region_manual: Option<Option<String>>,
-    pub enable_ddns: Option<bool>,
-    pub ddns_profile_ids: Option<Vec<i64>>,
-    pub ddns_domain_override: Option<Option<DomainOverrides>>,
     pub hidden_for_guest: Option<bool>,
     pub private_note: Option<String>,
     pub public_note: Option<String>,
@@ -197,33 +165,18 @@ fn update_in_tx(
     tx: &Transaction<'_>,
     node_id: i64,
     owner_id: Option<i64>,
-    mut patch: NodePatch,
+    patch: NodePatch,
 ) -> Result<Option<ManagementNode>> {
-    crate::ddns::validate_node_patch(tx, node_id, owner_id, &mut patch)?;
-    let profiles = patch
-        .ddns_profile_ids
-        .map(|ids| serde_json::to_string(&ids))
-        .transpose()?;
-    let override_set = patch.ddns_domain_override.is_some();
-    let domains = patch
-        .ddns_domain_override
-        .flatten()
-        .map(|domains| serde_json::to_string(&domains))
-        .transpose()?;
     let updated = tx.execute(
                 "UPDATE nodes SET name = COALESCE(?3, name), weight = COALESCE(?4, weight),
                  region_manual = CASE WHEN ?5 THEN ?6 ELSE region_manual END,
-                 enable_ddns = COALESCE(?7, enable_ddns),
-                 ddns_profile_ids = COALESCE(?8, ddns_profile_ids),
-                 ddns_domain_override = CASE WHEN ?9 THEN ?10 ELSE ddns_domain_override END,
-                 hidden_for_guest = COALESCE(?11, hidden_for_guest),
-                 private_note = COALESCE(?12, private_note), public_note = COALESCE(?13, public_note),
-                 update_channel = COALESCE(?14, update_channel), auto_update_mode = COALESCE(?15, auto_update_mode)
+                 hidden_for_guest = COALESCE(?7, hidden_for_guest),
+                 private_note = COALESCE(?8, private_note), public_note = COALESCE(?9, public_note),
+                 update_channel = COALESCE(?10, update_channel), auto_update_mode = COALESCE(?11, auto_update_mode)
                  WHERE id = ?1 AND (?2 IS NULL OR owner_id = ?2)",
                 params![
                     node_id, owner_id, patch.name, patch.weight, patch.region_manual.is_some(),
-                    patch.region_manual.flatten(), patch.enable_ddns, profiles, override_set,
-                    domains, patch.hidden_for_guest, patch.private_note, patch.public_note,
+                    patch.region_manual.flatten(), patch.hidden_for_guest, patch.private_note, patch.public_note,
                     patch.update_channel, patch.auto_update_mode
                 ],
             )?;
@@ -268,7 +221,6 @@ pub fn delete_in_tx(tx: &Transaction<'_>, ids: &[i64], owner_id: Option<i64>) ->
     let mut delete = tx.prepare("DELETE FROM nodes WHERE id = ?1")?;
     for id in ids {
         delete.execute([id])?;
-        crate::nat::disable_for_node(tx, *id)?;
     }
     Ok(true)
 }

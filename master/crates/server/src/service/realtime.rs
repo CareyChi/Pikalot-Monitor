@@ -179,6 +179,7 @@ mod tests {
         db: Arc<Database>,
         app: Router,
         store: SnapshotStore,
+        hub: AgentHub,
         admin: CreatedSession,
         legacy_token: &'static str,
     }
@@ -278,7 +279,7 @@ mod tests {
             .unwrap();
         let hub = AgentHub::with_config(db.clone(), AgentConfig::default(), Arc::clone(&clock));
         hub.load_from_db().await.unwrap();
-        let store = SnapshotStore::with_clock(db.clone(), hub, 3, Arc::clone(&clock));
+        let store = SnapshotStore::with_clock(db.clone(), hub.clone(), 3, Arc::clone(&clock));
         store.refresh_once().await.unwrap();
 
         let app = http::finish(
@@ -299,6 +300,7 @@ mod tests {
             db,
             app,
             store,
+            hub,
             admin,
             legacy_token,
         }
@@ -327,6 +329,8 @@ mod tests {
         }
 
         // 管理员看到全部 3 个节点，含 theme.load_error = null、panel_version、dashboard_custom_code、版本字段。
+        env.hub
+            .seed_node_report(1, |report| report.agent_version = Some("1.0.1".into()));
         let admin_meta_resp = get_auth(&env.app, "/api/v1/meta", Some(&env.admin.token)).await;
         assert_eq!(admin_meta_resp.status(), StatusCode::OK);
         assert_eq!(
@@ -387,14 +391,9 @@ mod tests {
             );
         }
 
-        // 修改 agent_version 后 API20 hash 随之变化。
-        env.db
-            .write(|tx| {
-                tx.execute("UPDATE nodes SET agent_version = '2.0.0' WHERE id = 1", [])?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        // 内存上报版本变化后，API20 哈希随之变化。
+        env.hub
+            .seed_node_report(1, |report| report.agent_version = Some("2.0.0".into()));
         let admin_meta_after: Value = serde_json::from_slice(
             &to_bytes(
                 get_auth(&env.app, "/api/v1/meta", Some(&env.admin.token))

@@ -273,6 +273,14 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     expect(getUnsupportedServersInScope(servers, 'include', [1, 3])).toEqual([])
   })
 
+  it('大包支持未知（null）的节点不按不支持处理', () => {
+    const servers: ServiceServerOption[] = [
+      { id: 1, name: 'hk-node-1', supports_large_packet: null },
+      { id: 2, name: 'jp-node-2', supports_large_packet: false },
+    ]
+    expect(getUnsupportedServersInScope(servers, 'include', [1, 2]).map((s) => s.id)).toEqual([2])
+  })
+
   it('编辑表单初始化保留原值，留空 packet_size 对应 null', () => {
     const svc = makeService({
       type: 'tcp',

@@ -1,3 +1,4 @@
+use super::agent::AgentHub;
 use super::{
     account::{ApiAuth, AuthContext, TokenAccess},
     http::{ok_data, ApiError, ApiJson, ErrorCode},
@@ -123,8 +124,10 @@ fn parse_config(body: Value) -> Result<ServiceConfig, ApiError> {
 async fn list(
     auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
+    Extension(hub): Extension<AgentHub>,
 ) -> Result<Response, ApiError> {
-    let mut services = response(monitoring::list(context.database(), None).await)?;
+    let mut services =
+        response(monitoring::list(context.database(), None, hub.large_packet_support()).await)?;
     services.retain(|service| {
         auth.node_access()
             .allows_cover(&service.config.cover, &service.config.server_ids)
@@ -135,6 +138,7 @@ async fn list(
 async fn create(
     auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
+    Extension(hub): Extension<AgentHub>,
     Extension(events): Extension<MonitoringEvents>,
     Extension(snapshot): Extension<SnapshotStore>,
     ApiJson(body): ApiJson<Value>,
@@ -150,6 +154,7 @@ async fn create(
             auth.node_access().clone(),
             parse_config(body)?,
             context.now_ms(),
+            hub.large_packet_support(),
             move || snapshot.evict_service_history(),
         )
         .await,
@@ -160,6 +165,7 @@ async fn create(
 async fn replace(
     auth: ApiAuth,
     Extension(context): Extension<AuthContext>,
+    Extension(hub): Extension<AgentHub>,
     Extension(events): Extension<MonitoringEvents>,
     Extension(snapshot): Extension<SnapshotStore>,
     Path(id): Path<String>,
@@ -187,6 +193,7 @@ async fn replace(
             auth.node_access().clone(),
             config,
             context.now_ms(),
+            hub.large_packet_support(),
             move || snapshot.evict_service_history(),
         )
         .await,

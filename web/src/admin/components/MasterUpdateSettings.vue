@@ -114,7 +114,32 @@ onUnmounted(() => clearInterval(timer))
   <section class="master-update">
     <h3>{{ t('settings.update.title') }}</h3>
     <template v-if="status">
-      <p>{{ t('settings.update.current') }}: v{{ status.version }}</p>
+      <div class="master-update__summary">
+        <span class="master-update__version">{{ t('settings.update.current') }}: v{{ status.version }}</span>
+        <PkCheckbox
+          :key="checkboxKey"
+          :model-value="status.automatic"
+          :disabled="busy || !status.available || updating"
+          :label="t('settings.update.automatic')"
+          @update:model-value="setAutomatic"
+        />
+        <span v-if="!status.available" class="master-update__status">{{ t('settings.update.unavailable') }}</span>
+        <span v-if="automaticChanging || status.automatic_state === 'failed'" class="master-update__status">
+          {{ t('settings.update.automaticStates.' + status.automatic_state) }}
+        </span>
+        <span v-if="status.state !== 'idle'" class="master-update__status">{{ t('settings.update.states.' + status.state) }}</span>
+        <span v-if="checked" class="master-update__status">
+          {{ checked.latest ? t(checked.update_available ? 'settings.update.newVersion' : 'settings.update.latest', { version: checked.latest }) : t('settings.update.noRelease') }}
+        </span>
+        <div class="master-update__actions">
+          <PkButton variant="outline" :disabled="busy || updating" @click="check">
+            {{ t('settings.update.check') }}
+          </PkButton>
+          <PkButton :disabled="busy || updating || !status.available" @click="update">
+            {{ t('settings.update.manual') }}
+          </PkButton>
+        </div>
+      </div>
       <div class="master-update__fields">
         <div class="master-update__field">
           <label for="master-update-channel">{{ t('settings.update.masterChannel') }}</label>
@@ -136,29 +161,6 @@ onUnmounted(() => clearInterval(timer))
           <PkButton variant="outline" :disabled="busy || !mirrorsChanged" @click="saveMirrors">{{ t('settings.update.saveMirrors') }}</PkButton>
         </div>
       </div>
-      <PkCheckbox
-        :key="checkboxKey"
-        :model-value="status.automatic"
-        :disabled="busy || !status.available || updating"
-        :label="t('settings.update.automatic')"
-        @update:model-value="setAutomatic"
-      />
-      <p v-if="!status.available">{{ t('settings.update.unavailable') }}</p>
-      <p v-if="automaticChanging || status.automatic_state === 'failed'">
-        {{ t('settings.update.automaticStates.' + status.automatic_state) }}
-      </p>
-      <p v-if="status.state !== 'idle'">{{ t('settings.update.states.' + status.state) }}</p>
-      <div class="master-update__actions">
-        <PkButton variant="outline" :disabled="busy || updating" @click="check">
-          {{ t('settings.update.check') }}
-        </PkButton>
-        <PkButton :disabled="busy || updating || !status.available" @click="update">
-          {{ t('settings.update.manual') }}
-        </PkButton>
-      </div>
-      <p v-if="checked">
-        {{ checked.latest ? t(checked.update_available ? 'settings.update.newVersion' : 'settings.update.latest', { version: checked.latest }) : t('settings.update.noRelease') }}
-      </p>
     </template>
     <p v-else-if="!error">{{ t('settings.update.loading') }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -168,8 +170,18 @@ onUnmounted(() => clearInterval(timer))
 <style scoped>
 .master-update {
   display: grid;
-  gap: 8px;
-  margin-bottom: 24px;
+  gap: var(--pk-space-3);
+  margin-bottom: var(--pk-space-6);
+}
+.master-update__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pk-space-3);
+}
+.master-update__status {
+  color: var(--pk-muted-foreground);
+  font-size: var(--pk-text-base);
 }
 .master-update__fields {
   display: grid;
@@ -183,6 +195,6 @@ onUnmounted(() => clearInterval(timer))
 .master-update__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--pk-space-2);
 }
 </style>

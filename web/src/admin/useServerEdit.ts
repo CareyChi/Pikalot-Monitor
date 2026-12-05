@@ -3,8 +3,6 @@ import type { HttpClient } from '../shared'
 import { formatApiError } from './errors'
 import {
   createEmptyPublicNoteCustomFields,
-  parseDdnsDomainOverride,
-  parseDdnsProfileIds,
   parsePublicNoteForEditor,
   refreshServerGeo,
   serializePublicNoteFromCustom,
@@ -39,9 +37,6 @@ export function useServerEdit(options: UseServerEditOptions) {
   const defaultUpdateChannel = ref<UpdateChannel>('stable')
   const defaultAutoUpdate = ref(true)
   let policySupported = false
-  const enableDdns = ref(false)
-  const ddnsProfileIdsText = ref('')
-  const ddnsDomainOverrideText = ref('')
   const hiddenForGuest = ref(false)
   const privateNote = ref('')
   const publicNoteMode = ref<PublicNoteMode>('raw')
@@ -69,11 +64,6 @@ export function useServerEdit(options: UseServerEditOptions) {
     defaultUpdateChannel.value = server.default_update_channel ?? 'stable'
     defaultAutoUpdate.value = server.default_auto_update ?? true
     policySupported = server.auto_update_mode !== undefined
-    enableDdns.value = server.enable_ddns
-    ddnsProfileIdsText.value = server.ddns_profile_ids.join(', ')
-    ddnsDomainOverrideText.value = server.ddns_domain_override
-      ? JSON.stringify(server.ddns_domain_override, null, 2)
-      : ''
     hiddenForGuest.value = server.hidden_for_guest
     privateNote.value = server.private_note
 
@@ -144,27 +134,6 @@ export function useServerEdit(options: UseServerEditOptions) {
       nextFieldErrors.weight = options.t('servers.editDialog.weightInvalid')
     }
 
-    let ddnsIds: number[] = []
-    let ddnsOverride: Record<string, string[]> | null = null
-
-    if (enableDdns.value) {
-      const idsResult = parseDdnsProfileIds(ddnsProfileIdsText.value)
-      if (!idsResult.ok) {
-        nextFieldErrors.ddns_profile_ids = options.t('servers.editDialog.ddnsProfileIdsInvalid')
-      } else {
-        ddnsIds = idsResult.ids
-      }
-
-      const overrideResult = parseDdnsDomainOverride(ddnsDomainOverrideText.value)
-      if (!overrideResult.ok) {
-        nextFieldErrors.ddns_domain_override = options.t(
-          'servers.editDialog.ddnsDomainOverrideInvalid',
-        )
-      } else {
-        ddnsOverride = overrideResult.value
-      }
-    }
-
     if (Object.keys(nextFieldErrors).length > 0) {
       fieldErrors.value = nextFieldErrors
       return null
@@ -182,16 +151,10 @@ export function useServerEdit(options: UseServerEditOptions) {
       name: trimmedName,
       weight: parsedWeight,
       region_manual: regionManual.value ? regionManual.value.toUpperCase() : null,
-      enable_ddns: enableDdns.value,
       hidden_for_guest: hiddenForGuest.value,
       private_note: privateNote.value,
       public_note: publicNote,
       ...(policySupported ? { update_channel: updateChannel.value, auto_update_mode: autoUpdateMode.value } : {}),
-    }
-
-    if (enableDdns.value) {
-      payload.ddns_profile_ids = ddnsIds
-      payload.ddns_domain_override = ddnsOverride
     }
 
     try {
@@ -219,9 +182,6 @@ export function useServerEdit(options: UseServerEditOptions) {
     autoUpdateMode,
     defaultUpdateChannel,
     defaultAutoUpdate,
-    enableDdns,
-    ddnsProfileIdsText,
-    ddnsDomainOverrideText,
     hiddenForGuest,
     privateNote,
     publicNoteMode,

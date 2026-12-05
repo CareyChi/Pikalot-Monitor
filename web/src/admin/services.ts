@@ -110,7 +110,8 @@ export interface ServiceFormState {
 export interface ServiceServerOption {
   id: number
   name: string
-  supports_large_packet: boolean
+  /** 节点最后一次上报前为 null（未知，不按不支持处理） */
+  supports_large_packet: boolean | null
 }
 
 export interface ServiceDefaults {
@@ -332,7 +333,7 @@ export function getUnsupportedServersInScope(
   return servers.filter((server) => {
     const inScope = cover === 'exclude' ? !selectedSet.has(server.id) : selectedSet.has(server.id)
     if (!inScope) return false
-    return !server.supports_large_packet || extraSet.has(server.id)
+    return server.supports_large_packet === false || extraSet.has(server.id)
   })
 }
 

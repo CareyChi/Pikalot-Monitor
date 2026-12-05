@@ -50,7 +50,7 @@ fn load_system_settings_in_conn(connection: &Connection) -> Result<Map<String, V
             'dispatch_timeout_secs', 'web_real_ip_header', 'web_use_direct_ip',
             'agent_real_ip_header', 'agent_use_direct_ip', 'oauth2_callback_host',
             'reserved_hosts', 'default_packet_size', 'default_probe_mode', 'default_probe_interval_secs',
-            'ddns_dns_servers', 'ip_change_notify', 'mcp_enabled'
+            'ip_change_notify', 'mcp_enabled'
         )",
     )?;
     let mut rows = query.query([])?;

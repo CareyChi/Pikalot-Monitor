@@ -238,6 +238,9 @@ fn actions(component: &str, state: ServiceState) -> Vec<(&'static str, &'static 
         return vec![("安装", "--interactive-install")];
     }
     let mut entries = vec![("查看状态", "status")];
+    if component == "agent" {
+        entries.push(("查看当前配置", "config"));
+    }
     if state != ServiceState::Running {
         entries.push(("启动服务", "start"));
     }
@@ -348,12 +351,14 @@ mod tests {
             vec![("安装", "--interactive-install")]
         );
         let running = actions("master", ServiceState::Running);
+        assert!(!running.iter().any(|(_, action)| *action == "config"));
         assert!(!running.iter().any(|(_, action)| *action == "start"));
         assert!(running.iter().any(|(_, action)| *action == "stop"));
         assert!(running
             .iter()
             .any(|(_, action)| *action == "--interactive-admin"));
         let stopped = actions("agent", ServiceState::Stopped);
+        assert_eq!(stopped[1], ("查看当前配置", "config"));
         assert!(stopped.iter().any(|(_, action)| *action == "start"));
         assert!(!stopped
             .iter()

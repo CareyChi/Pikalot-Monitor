@@ -48,7 +48,6 @@ export interface SystemSettingsResponse {
   agent_use_direct_ip: boolean
   oauth2_callback_host: string
   reserved_hosts: string[]
-  ddns_dns_servers: string[]
   ip_change_notify: IpChangeNotifyConfig
   mcp_enabled: boolean
 }
@@ -122,7 +121,6 @@ export interface SettingsFormState {
   agent_use_direct_ip: boolean
   oauth2_callback_host: string
   reserved_hosts: string
-  ddns_dns_servers: string
   ip_change_notify: IpChangeNotifyForm
   mcp_enabled: boolean
 }
@@ -260,23 +258,6 @@ export function normalizeCallbackHost(value: string): string | null {
   return normalizeSettingHostname(trimmed)
 }
 
-function isIpAddress(value: string): boolean {
-  if (value.includes(':')) {
-    try {
-      return new URL(`http://[${value}]/`).hostname.startsWith('[')
-    } catch {
-      return false
-    }
-  }
-  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value) && value.split('.').every((part) => String(Number(part)) === part && Number(part) <= 255)
-}
-
-export function validDnsServer(value: string): boolean {
-  if (isIpAddress(value)) return true
-  const address = parseHostPort(value)
-  return address !== null && isIpAddress(address.host.replace(/^\[|\]$/g, ''))
-}
-
 function commaValues(value: string): string[] {
   return value.trim() ? value.split(',').map((item) => item.trim()) : []
 }
@@ -290,9 +271,6 @@ export function validateP5Settings(form: SettingsFormState, t: (key: string) => 
   if (normalizeCallbackHost(form.oauth2_callback_host) === null) errors.oauth2_callback_host = t('settingsP5.validation.callbackHost')
   if (commaValues(form.reserved_hosts).some((host) => normalizeSettingHostname(host) === null)) {
     errors.reserved_hosts = t('settingsP5.validation.reservedHosts')
-  }
-  if (commaValues(form.ddns_dns_servers).some((address) => !validDnsServer(address))) {
-    errors.ddns_dns_servers = t('settingsP5.validation.dnsServers')
   }
   if (parseResourceIds(form.ip_change_notify.server_ids) === null) {
     errors['ip_change_notify.server_ids'] = t('settingsP5.validation.serverIds')
@@ -320,7 +298,6 @@ function buildSystemSettingsPayload(
     agent_use_direct_ip: form.agent_use_direct_ip,
     oauth2_callback_host: normalizeCallbackHost(form.oauth2_callback_host)!,
     reserved_hosts: commaValues(form.reserved_hosts).map((host) => normalizeSettingHostname(host)!),
-    ddns_dns_servers: commaValues(form.ddns_dns_servers),
     ip_change_notify: { ...form.ip_change_notify, server_ids: parseResourceIds(form.ip_change_notify.server_ids)! },
     mcp_enabled: form.mcp_enabled,
   }
@@ -345,7 +322,6 @@ function isSystemSettingsChanged(
     saved.agent_use_direct_ip !== next.agent_use_direct_ip ||
     saved.oauth2_callback_host !== next.oauth2_callback_host ||
     JSON.stringify(saved.reserved_hosts) !== JSON.stringify(next.reserved_hosts) ||
-    JSON.stringify(saved.ddns_dns_servers) !== JSON.stringify(next.ddns_dns_servers) ||
     saved.ip_change_notify.enabled !== next.ip_change_notify.enabled ||
     saved.ip_change_notify.cover !== next.ip_change_notify.cover ||
     JSON.stringify(saved.ip_change_notify.server_ids) !== JSON.stringify(next.ip_change_notify.server_ids) ||
@@ -396,7 +372,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
     agent_use_direct_ip: true,
     oauth2_callback_host: '',
     reserved_hosts: '',
-    ddns_dns_servers: '',
     ip_change_notify: { enabled: false, cover: 'exclude', server_ids: '', notification_group_id: null, show_full_ip: false },
     mcp_enabled: false,
   })
@@ -474,7 +449,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
       agent_use_direct_ip: settings.agent_use_direct_ip,
       oauth2_callback_host: settings.oauth2_callback_host,
       reserved_hosts: [...settings.reserved_hosts],
-      ddns_dns_servers: [...settings.ddns_dns_servers],
       ip_change_notify: { ...settings.ip_change_notify, server_ids: [...settings.ip_change_notify.server_ids] },
       mcp_enabled: settings.mcp_enabled,
     }
@@ -498,7 +472,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
     form.agent_use_direct_ip = savedSettings.value.agent_use_direct_ip
     form.oauth2_callback_host = savedSettings.value.oauth2_callback_host
     form.reserved_hosts = savedSettings.value.reserved_hosts.join(', ')
-    form.ddns_dns_servers = savedSettings.value.ddns_dns_servers.join(', ')
     form.ip_change_notify = { ...savedSettings.value.ip_change_notify, server_ids: savedSettings.value.ip_change_notify.server_ids.join(', ') }
     form.mcp_enabled = savedSettings.value.mcp_enabled
 
@@ -653,7 +626,6 @@ export function createSettingsController(options: SettingsControllerOptions) {
       agent_use_direct_ip: updated.agent_use_direct_ip,
       oauth2_callback_host: updated.oauth2_callback_host,
       reserved_hosts: [...updated.reserved_hosts],
-      ddns_dns_servers: [...updated.ddns_dns_servers],
       ip_change_notify: { ...updated.ip_change_notify, server_ids: [...updated.ip_change_notify.server_ids] },
       mcp_enabled: updated.mcp_enabled,
     }

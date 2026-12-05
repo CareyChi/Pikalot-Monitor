@@ -8,7 +8,7 @@ export const API_TOKEN_SCOPES = [
   ...['read', 'write', 'delete', 'exec', '*'].map((action) => `pikalot:server:${action}`),
   ...['read', 'write', 'delete', '*'].map((action) => `pikalot:service:${action}`),
   ...['read', 'write', 'delete', 'exec', '*'].map((action) => `pikalot:cron:${action}`),
-  ...['alertrule', 'notification', 'notification-group', 'ddns', 'nat'].flatMap((resource) =>
+  ...['alertrule', 'notification', 'notification-group'].flatMap((resource) =>
     ['read', 'write', 'delete', '*'].map((action) => `pikalot:${resource}:${action}`),
   ),
   'pikalot:admin:*',

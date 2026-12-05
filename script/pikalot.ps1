@@ -60,7 +60,6 @@ $script:ConfigKeyOrder = @(
     'disable_auto_update',
     'disable_command_execute',
     'disable_force_update',
-    'disable_nat',
     'disable_probe',
     'disable_remote_uninstall'
 )
@@ -85,7 +84,6 @@ $script:ConfigKeyTypes = @{
     disable_auto_update      = 'bool'
     disable_command_execute  = 'bool'
     disable_force_update     = 'bool'
-    disable_nat              = 'bool'
     disable_probe            = 'bool'
     disable_remote_uninstall = 'bool'
 }
@@ -142,7 +140,7 @@ function Get-ConfiguredGitHubMirrors {
     } else {
         $policy = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Pikalot Agent\update-policy'
         if (Test-Path -LiteralPath $policy -PathType Leaf) {
-            Get-Content -LiteralPath $policy | Select-Object -Skip 1
+            Get-Content -LiteralPath $policy | Select-Object -Skip 1 | Where-Object { $_ -clike 'https://*' }
         } else {
             'https://gh-proxy.org/'
         }
@@ -387,7 +385,6 @@ function New-DefaultAgentConfig {
         disable_auto_update      = $false
         disable_command_execute  = $false
         disable_force_update     = $false
-        disable_nat              = $false
         disable_probe            = $false
         disable_remote_uninstall = $false
     }
@@ -1366,7 +1363,6 @@ function Parse-PikalotArguments {
         Nic                    = ''
         NicExplicit            = $false
         DisableCommandExecute  = $false
-        DisableNat             = $false
         DisableForceUpdate     = $false
         DisableAutoUpdate      = $false
         DisableProbe           = $false
@@ -1547,10 +1543,6 @@ function Parse-PikalotArguments {
                     if ($cmd -ne 'install') { $result.Ok = $false; $result.ExitCode = $script:ExitArgError; $result.Error = "$tok 仅适用于 install 命令。"; return $result }
                     $result.DisableCommandExecute = $true
                 }
-                '--disable-nat' {
-                    if ($cmd -ne 'install') { $result.Ok = $false; $result.ExitCode = $script:ExitArgError; $result.Error = "$tok 仅适用于 install 命令。"; return $result }
-                    $result.DisableNat = $true
-                }
                 '--disable-force-update' {
                     if ($cmd -ne 'install') { $result.Ok = $false; $result.ExitCode = $script:ExitArgError; $result.Error = "$tok 仅适用于 install 命令。"; return $result }
                     $result.DisableForceUpdate = $true
@@ -1684,7 +1676,6 @@ function Merge-AgentInstallConfig {
     }
 
     if ($Options['DisableCommandExecute']) { $cfg['disable_command_execute'] = $true }
-    if ($Options['DisableNat']) { $cfg['disable_nat'] = $true }
     if ($Options['DisableForceUpdate']) { $cfg['disable_force_update'] = $true }
     if ($Options['DisableAutoUpdate']) { $cfg['disable_auto_update'] = $true }
     if ($Options['DisableProbe']) { $cfg['disable_probe'] = $true }
@@ -2191,7 +2182,6 @@ function Invoke-AgentConfig {
     $cfg = $null
     try {
         $text = [System.IO.File]::ReadAllText($configFile, [System.Text.Encoding]::UTF8)
-        $cfg = ConvertFrom-AgentToml -Text $text
     }
     catch {
         Write-PikalotError "读取配置文件失败: $($_.Exception.Message)"
@@ -2200,8 +2190,38 @@ function Invoke-AgentConfig {
 
     $configArgs = @($Options['ConfigArgs'])
     if ($configArgs.Length -eq 0) {
-        Write-PikalotInfo (Format-AgentConfigForDisplay -Config $cfg).TrimEnd("`r", "`n")
+        $display = $text -replace '(?im)^([ \t]*secret[ \t]*=)[^\r\n]*$', '$1 "********"'
+        Write-PikalotInfo $display.TrimEnd("`r", "`n")
+        Write-PikalotInfo "`n主控下发的更新策略："
+        $policyFile = Join-Path (Split-Path -Parent $configFile) 'update-policy'
+        if (-not (Test-Path -LiteralPath $policyFile -PathType Leaf)) {
+            Write-PikalotInfo '未收到主控下发'
+            return $script:ExitOk
+        }
+        $policy = @(Get-Content -LiteralPath $policyFile)
+        $automatic = '未下发'
+        $mirrors = @()
+        foreach ($line in ($policy | Select-Object -Skip 1)) {
+            switch -CaseSensitive -Wildcard ($line) {
+                'automatic=true' { $automatic = '开启' }
+                'automatic=false' { $automatic = '关闭' }
+                'https://*' { $mirrors += $line }
+            }
+        }
+        Write-PikalotInfo "更新通道：$($policy[0])"
+        Write-PikalotInfo "自动更新：$automatic"
+        Write-PikalotInfo 'GitHub 镜像：'
+        if ($mirrors.Count -eq 0) { Write-PikalotInfo '直连' }
+        else { foreach ($mirror in $mirrors) { Write-PikalotInfo $mirror } }
         return $script:ExitOk
+    }
+
+    try {
+        $cfg = ConvertFrom-AgentToml -Text $text
+    }
+    catch {
+        Write-PikalotError "读取配置文件失败: $($_.Exception.Message)"
+        return $script:ExitFailed
     }
 
     $updates = $null
@@ -2267,7 +2287,6 @@ function Invoke-InteractiveAgentInstall {
         Nic                    = ''
         NicExplicit            = $false
         DisableCommandExecute  = $false
-        DisableNat             = $false
         DisableForceUpdate     = $false
         DisableAutoUpdate      = $false
         DisableProbe           = $false

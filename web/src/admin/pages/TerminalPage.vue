@@ -75,7 +75,7 @@ const canReconnectTerminal = computed(
     !loadingServer.value &&
     !loadError.value &&
     server.value !== null &&
-    server.value.supports_terminal &&
+    server.value.supports_terminal === true &&
     (terminalController.status.value === 'disconnected' ||
       terminalController.status.value === 'error' ||
       terminalController.status.value === 'offline'),
@@ -202,7 +202,7 @@ async function loadAndConnect() {
     document.title = `${info.name} - ${t('terminal.title')}`
     loadingServer.value = false
 
-    if (!info.supports_terminal) {
+    if (info.supports_terminal !== true) {
       await terminalController.connect(info, { cols: 80, rows: 24 })
       return
     }

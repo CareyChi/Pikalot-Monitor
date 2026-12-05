@@ -1,17 +1,15 @@
-import { createSSRApp, h } from 'vue'
+import { createSSRApp, h, onServerPrefetch, type Component } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { text as getText, hasText as hasCopyText } from '../copy'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
+import { PkHoverTip } from '../ui'
 import ServersPage from './pages/ServersPage.vue'
 import { buildRegionSelectOptions, getRegionDisplayName, getRegionFlagClass } from './regions'
 import {
   createServersController,
   formatNodeErrorReason,
-  formatServerIp,
-  parseDdnsDomainOverride,
-  parseDdnsProfileIds,
   parseDiskAllowlist,
   parseIpReportPeriodSecs,
   parseNicAllowlist,
@@ -26,6 +24,7 @@ import { useServerConfig } from './useServerConfig'
 import { useServerDelete } from './useServerDelete'
 import { useServerEdit } from './useServerEdit'
 import { useServerForceUpdate } from './useServerForceUpdate'
+import { createTerminalController } from './terminal'
 
 function makeServer(overrides: Partial<AdminServer> = {}): AdminServer {
   return {
@@ -33,7 +32,6 @@ function makeServer(overrides: Partial<AdminServer> = {}): AdminServer {
     uuid: '00000000-0000-4000-8000-000000000001',
     name: 'demo-node-1',
     weight: 10,
-    owner: { id: 1, username: 'admin-demo' },
     online: true,
     ipv4: '192.0.2.10',
     ipv6: '2001:db8::10',
@@ -47,9 +45,6 @@ function makeServer(overrides: Partial<AdminServer> = {}): AdminServer {
     uninstall_error: null,
     supports_terminal: true,
     supports_large_packet: true,
-    enable_ddns: false,
-    ddns_profile_ids: [],
-    ddns_domain_override: null,
     hidden_for_guest: false,
     private_note: '',
     public_note: '',
@@ -83,12 +78,7 @@ describe('地区数据与格式化工具', () => {
     expect(options.length).toBeGreaterThan(200)
   })
 
-  test('formatServerIp 与 formatNodeErrorReason 按文档规则输出', () => {
-    expect(formatServerIp('192.0.2.1', '2001:db8::1')).toBe('192.0.2.1 / 2001:db8::1')
-    expect(formatServerIp('192.0.2.1', null)).toBe('192.0.2.1')
-    expect(formatServerIp(null, '2001:db8::1')).toBe('2001:db8::1')
-    expect(formatServerIp(null, null)).toBe('—')
-
+  test('formatNodeErrorReason 按文档规则输出', () => {
     expect(formatNodeErrorReason({ code: 'NODE_TIMEOUT' })).toBe('节点 10 秒内未返回')
     expect(formatNodeErrorReason({ code: 'NODE_DISABLED' })).toBe('节点本机禁用了该操作')
     expect(formatNodeErrorReason({ code: 'UPSTREAM_FAILED' })).toBe('节点返回失败')
@@ -136,21 +126,6 @@ describe('地区数据与格式化工具', () => {
     const unrelatedJson = parsePublicNoteForEditor('{"foo":"bar"}')
     expect(unrelatedJson.mode).toBe('raw')
     expect(unrelatedJson.raw).toBe('{"foo":"bar"}')
-  })
-
-  test('DDNS 配置 ID 与覆盖域名解析校验', () => {
-    expect(parseDdnsProfileIds('1, 2, 10')).toEqual({ ok: true, ids: [1, 2, 10] })
-    expect(parseDdnsProfileIds('')).toEqual({ ok: true, ids: [] })
-    expect(parseDdnsProfileIds('1, abc')).toEqual({ ok: false })
-    expect(parseDdnsProfileIds('0')).toEqual({ ok: false })
-
-    expect(parseDdnsDomainOverride('')).toEqual({ ok: true, value: null })
-    expect(parseDdnsDomainOverride('{"1":["a.example.com"]}')).toEqual({
-      ok: true,
-      value: { '1': ['a.example.com'] },
-    })
-    expect(parseDdnsDomainOverride('{"1":"not-array"}')).toEqual({ ok: false })
-    expect(parseDdnsDomainOverride('invalid-json')).toEqual({ ok: false })
   })
 })
 
@@ -411,9 +386,6 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
     edit.name.value = 'tokyo-02'
     edit.weight.value = '15'
     edit.regionManual.value = '' // 清空恢复按 IP 判定
-    edit.enableDdns.value = true
-    edit.ddnsProfileIdsText.value = '1, 3'
-    edit.ddnsDomainOverrideText.value = '{"1":["node.example.com"]}'
     edit.hiddenForGuest.value = true
     edit.privateNote.value = 'internal note'
 
@@ -423,9 +395,6 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
       name: 'tokyo-02',
       weight: 15,
       region_manual: null,
-      enable_ddns: true,
-      ddns_profile_ids: [1, 3],
-      ddns_domain_override: { '1': ['node.example.com'] },
       hidden_for_guest: true,
       private_note: 'internal note',
       public_note: '',
@@ -754,7 +723,6 @@ describe('ServersPage 渲染检查', () => {
     expect(html).toContain('批量配置')
     expect(html).toContain('安装命令')
     expect(html).toContain('当前对接')
-    expect(html).toContain('启用 DDNS')
     expect(html).toContain('对游客隐藏')
     expect(html).toContain('UUID')
     expect(html).toContain('没有内容')
@@ -770,9 +738,202 @@ describe('ServersPage 渲染检查', () => {
     const headers = [...html.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) =>
       m[1]!.replace(/<[^>]+>/g, '').trim(),
     )
-    const nameColIndex = headers.indexOf('名称')
-    expect(nameColIndex).toBeGreaterThan(-1)
-    expect(headers[nameColIndex + 1]).toBe('操作')
+    expect(headers).toEqual([
+      '',
+      'ID',
+      '名称',
+      '操作',
+      'IP',
+      '版本',
+      '更新通道',
+      '自动更新',
+      '当前对接',
+      '对游客隐藏',
+      '备注',
+      'UUID',
+    ])
+  })
+
+  test('IP 单元格渲染双栈、仅 IPv4、仅 IPv6、皆无，IPv6 宽度上限正确，点击 IPv4 复制对应地址', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+
+    const serversData = [
+      makeServer({ id: 1, weight: 40, ipv4: '192.0.2.10', ipv6: '2001:db8::1234:5678' }),
+      makeServer({ id: 2, weight: 30, ipv4: '198.51.100.7', ipv6: null }),
+      makeServer({ id: 3, weight: 20, ipv4: null, ipv6: '2001:db8::abcd:ef01' }),
+      makeServer({ id: 4, weight: 10, ipv4: null, ipv6: null }),
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ code: 0, data: serversData }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    )
+
+    let exposed: {
+      controller: { load: () => Promise<boolean> }
+      onCopyIp: (ip: string) => Promise<void>
+    } | null = null
+
+    const TestServersPage = {
+      ...ServersPage,
+      setup(props: Record<string, unknown>, ctx: Parameters<NonNullable<typeof ServersPage.setup>>[1]) {
+        const res = ServersPage.setup!(props, {
+          ...ctx,
+          expose(val?: Record<string, unknown>) {
+            exposed = val as typeof exposed
+            ctx.expose(val)
+          },
+        })
+        onServerPrefetch(async () => {
+          await exposed?.controller.load()
+        })
+        return res
+      },
+    }
+
+    const pinia = createPinia()
+    const session = useSessionStore(pinia)
+    session.user = { id: 1, username: 'admin-demo', role: 'admin' }
+
+    const app = createSSRApp({
+      render: () => h(TestServersPage),
+    })
+    app.use(pinia)
+    const html = await renderToString(app)
+
+    const ipCells = [...html.matchAll(/<td\b[^>]*pk-cell-ip[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]!)
+    expect(ipCells).toHaveLength(4)
+
+    // 1. 双栈：两行，IPv6 max-width 等于 IPv4 字符数 (10ch)
+    expect(ipCells[0]).toContain('192.0.2.10')
+    expect(ipCells[0]).toContain('2001:db8::1234:5678')
+    expect(ipCells[0]).toContain('max-width:10ch')
+
+    // 2. 仅 IPv4：一行
+    expect(ipCells[1]).toContain('198.51.100.7')
+    expect(ipCells[1]).not.toContain('pk-ip-btn--v6')
+
+    // 3. 仅 IPv6：一行，max-width 为 15ch
+    expect(ipCells[2]).not.toContain('pk-ip-btn--v4')
+    expect(ipCells[2]).toContain('2001:db8::abcd:ef01')
+    expect(ipCells[2]).toContain('max-width:15ch')
+
+    // 4. 皆无：横杠
+    expect(ipCells[3]).not.toContain('<button')
+    expect(ipCells[3]).toContain('—')
+
+    // 点击 IPv4 调用复制并传入正确地址
+    expect(exposed).toBeTruthy()
+    await exposed!.onCopyIp('192.0.2.10')
+    expect(writeText).toHaveBeenCalledWith('192.0.2.10')
+  })
+
+  test('节点上报布尔字段为 null（未知）时不显示大包标注与两个禁用标注，仅 true/false 生效', async () => {
+    const serversData = [
+      makeServer({
+        id: 1,
+        supports_large_packet: null,
+        force_update_disabled: null,
+        remote_uninstall_disabled: null,
+      }),
+      makeServer({
+        id: 2,
+        supports_large_packet: false,
+        force_update_disabled: true,
+        remote_uninstall_disabled: true,
+      }),
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ code: 0, data: serversData }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    )
+
+    let exposed: { controller: { load: () => Promise<boolean> } } | null = null
+
+    const TestServersPage = {
+      ...ServersPage,
+      setup(props: Record<string, unknown>, ctx: Parameters<NonNullable<typeof ServersPage.setup>>[1]) {
+        const res = ServersPage.setup!(props, {
+          ...ctx,
+          expose(val?: Record<string, unknown>) {
+            exposed = val as typeof exposed
+            ctx.expose(val)
+          },
+        })
+        onServerPrefetch(async () => {
+          await exposed?.controller.load()
+        })
+        return res
+      },
+    }
+
+    const pinia = createPinia()
+    const session = useSessionStore(pinia)
+    session.user = { id: 1, username: 'admin-demo', role: 'admin' }
+
+    const app = createSSRApp({
+      render: () => h(TestServersPage),
+    })
+    app.use(pinia)
+    const html = await renderToString(app)
+
+    // 仅节点 2（false / true）渲染一次标注；节点 1 的 null 不渲染任何标注
+    const countOf = (label: string) => html.split(label).length - 1
+    expect(countOf(getText('servers.badges.noLargePacket'))).toBe(1)
+    expect(countOf(getText('servers.badges.forceUpdateDisabled'))).toBe(1)
+    expect(countOf(getText('servers.badges.remoteUninstallDisabled'))).toBe(1)
+  })
+
+  test('PkHoverTip 假定时器：499ms 不显示、500ms 显示、移开隐藏', async () => {
+    vi.useFakeTimers()
+
+    let exposed: {
+      onEnter: () => void
+      onLeave: () => void
+      visible: { value: boolean }
+    } | null = null
+
+    const TestHoverTip: Component = {
+      ...PkHoverTip,
+      setup(
+        props: Parameters<NonNullable<typeof PkHoverTip.setup>>[0],
+        ctx: Parameters<NonNullable<typeof PkHoverTip.setup>>[1],
+      ) {
+        return PkHoverTip.setup!(props, {
+          ...ctx,
+          expose(val?: Record<string, unknown>) {
+            exposed = val as typeof exposed
+            ctx.expose(val)
+          },
+        })
+      },
+    }
+
+    const app = createSSRApp({
+      render: () => h(TestHoverTip, { text: '2001:db8::full:addr' }, () => h('span', '2001:db8::...')),
+    })
+    await renderToString(app)
+    expect(exposed).toBeTruthy()
+
+    exposed!.onEnter()
+    vi.advanceTimersByTime(499)
+    expect(exposed!.visible.value).toBe(false)
+
+    vi.advanceTimersByTime(1)
+    expect(exposed!.visible.value).toBe(true)
+
+    exposed!.onLeave()
+    expect(exposed!.visible.value).toBe(false)
   })
 })
 
@@ -785,7 +946,6 @@ function makeNodeConfig(overrides: Partial<NodeConfig> = {}): NodeConfig {
     disable_auto_update: false,
     disable_command_execute: false,
     disable_force_update: false,
-    disable_nat: false,
     disable_probe: false,
     disable_remote_uninstall: false,
     temperature: true,
@@ -795,6 +955,30 @@ function makeNodeConfig(overrides: Partial<NodeConfig> = {}): NodeConfig {
     ...overrides,
   }
 }
+
+describe('终端入口可用性（supports_terminal 未知与不支持同样不可用）', () => {
+  test.each([null, false])(
+    'supports_terminal 为 %j 时标记不兼容，且不发起 API36 与 WebSocket',
+    async (supportsTerminal) => {
+      const post = vi.fn()
+      const createWebSocket = vi.fn()
+      const ctrl = createTerminalController({
+        http: { post } as unknown as HttpClient,
+        onOutput: vi.fn(),
+        createWebSocket,
+      })
+
+      const ok = await ctrl.connect(
+        { id: 1, name: 'demo-node-1', online: true, supports_terminal: supportsTerminal },
+        { cols: 80, rows: 24 },
+      )
+      expect(ok).toBe(false)
+      expect(ctrl.status.value).toBe('incompatible')
+      expect(post).not.toHaveBeenCalled()
+      expect(createWebSocket).not.toHaveBeenCalled()
+    },
+  )
+})
 
 describe('节点配置字段解析校验', () => {
   test('上报间隔、IP 上报周期、磁盘白名单与网卡白名单边界校验', () => {

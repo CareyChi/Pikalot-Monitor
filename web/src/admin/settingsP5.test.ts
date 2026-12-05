@@ -8,7 +8,7 @@ import { ApiError } from '../shared'
 import IpChangeNotifySettings from './components/IpChangeNotifySettings.vue'
 import SettingsPage from './pages/SettingsPage.vue'
 import {
-  createSettingsController, normalizeCallbackHost, normalizeSettingHostname, validDnsServer,
+  createSettingsController, normalizeCallbackHost, normalizeSettingHostname,
   type ConnectionSettingsResponse, type SystemSettingsResponse,
   type SettingsFormState, type IpChangeNotifyForm,
 } from './settings'
@@ -45,7 +45,6 @@ function makeSystemSettings(
     agent_use_direct_ip: true,
     oauth2_callback_host: '',
     reserved_hosts: [],
-    ddns_dns_servers: [],
     ip_change_notify: { enabled: false, cover: 'exclude', server_ids: [], notification_group_id: null, show_full_ip: false },
     mcp_enabled: false,
     ...overrides,
@@ -175,7 +174,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('P5 设置字段', () => {
-  test('回调与保留Host按ASCII主机名校验，DNS只接受IP及有效端口', () => {
+  test('回调与保留Host按ASCII主机名校验', () => {
     expect(normalizeSettingHostname('Panel.Example.')).toBe('panel.example')
     expect(normalizeSettingHostname('localhost')).toBe('localhost')
     expect(normalizeCallbackHost('')).toBe('')
@@ -183,18 +182,11 @@ describe('P5 设置字段', () => {
     for (const value of ['127.0.0.1', '[::1]:443', 'https://panel.example', 'panel.example/path', 'panel.example:0', 'panel.example:65536']) {
       expect(normalizeCallbackHost(value), value).toBeNull()
     }
-    for (const value of ['192.0.2.53', '192.0.2.53:5353', '2001:db8::53', '[2001:db8::53]:53', '::ffff:192.0.2.53']) {
-      expect(validDnsServer(value), value).toBe(true)
-    }
-    for (const value of ['dns.example.com', '192.0.2.256', '192.0.2.01', '192.0.2.53:0', '[2001:db8::53]:65536', 'https://192.0.2.53']) {
-      expect(validDnsServer(value), value).toBe(false)
-    }
   })
 
-  test('读取五个新增字段到控件并与已保存对象隔离，原三请求不增加依赖', async () => {
+  test('读取新增字段到控件并与已保存对象隔离，原三请求不增加依赖', async () => {
     const current = makeSystemSettings({
       oauth2_callback_host: 'panel.example', reserved_hosts: ['panel.example', 'api.example'],
-      ddns_dns_servers: ['192.0.2.53', '[2001:db8::53]:5353'],
       ip_change_notify: { enabled: true, cover: 'include', server_ids: [1, 2], notification_group_id: 3, show_full_ip: true },
       mcp_enabled: true,
     })
@@ -204,7 +196,6 @@ describe('P5 设置字段', () => {
     expect(pageHttp.get).toHaveBeenCalledTimes(3)
     expect(ctrl.form.oauth2_callback_host).toBe('panel.example')
     expect(ctrl.form.reserved_hosts).toBe('panel.example, api.example')
-    expect(ctrl.form.ddns_dns_servers).toBe('192.0.2.53, [2001:db8::53]:5353')
     expect(ctrl.form.ip_change_notify).toEqual({ enabled: true, cover: 'include', server_ids: '1, 2', notification_group_id: 3, show_full_ip: true })
     ctrl.form.ip_change_notify.enabled = false
     expect(ctrl.savedSettings.value?.ip_change_notify.enabled).toBe(true)
@@ -218,13 +209,13 @@ describe('P5 设置字段', () => {
     await ctrl.load()
     Object.assign(ctrl.form, {
       oauth2_callback_host: 'Panel.Example.:8443', reserved_hosts: 'Panel.Example., api.example',
-      ddns_dns_servers: '192.0.2.53, [2001:db8::53]:5353', mcp_enabled: true,
+      mcp_enabled: true,
       ip_change_notify: { enabled: false, cover: 'include', server_ids: '1, 2', notification_group_id: null, show_full_ip: true },
     })
     expect(await ctrl.submitForm()).toBe(true)
     expect(pageHttp.patch).toHaveBeenCalledWith('/api/v1/settings', {
       ...makeSystemSettings(), oauth2_callback_host: 'panel.example:8443', reserved_hosts: ['panel.example', 'api.example'],
-      ddns_dns_servers: ['192.0.2.53', '[2001:db8::53]:5353'], mcp_enabled: true,
+      mcp_enabled: true,
       ip_change_notify: { enabled: false, cover: 'include', server_ids: [1, 2], notification_group_id: null, show_full_ip: true },
     })
     expect(pageHttp.put).not.toHaveBeenCalled()
@@ -236,10 +227,10 @@ describe('P5 设置字段', () => {
   test('P5字段格式错误在提交前准确定位，未发送请求', async () => {
     const ctrl = controller()
     await ctrl.load()
-    Object.assign(ctrl.form, { oauth2_callback_host: '127.0.0.1:443', reserved_hosts: 'panel.example,', ddns_dns_servers: '192.0.2.53:0' })
+    Object.assign(ctrl.form, { oauth2_callback_host: '127.0.0.1:443', reserved_hosts: 'panel.example,' })
     ctrl.form.ip_change_notify.server_ids = '1, -2'
     expect(await ctrl.submitForm()).toBe(false)
-    expect(Object.keys(ctrl.fieldErrors.value).sort()).toEqual(['ddns_dns_servers', 'ip_change_notify.server_ids', 'oauth2_callback_host', 'reserved_hosts'])
+    expect(Object.keys(ctrl.fieldErrors.value).sort()).toEqual(['ip_change_notify.server_ids', 'oauth2_callback_host', 'reserved_hosts'])
     expect(pageHttp.patch).not.toHaveBeenCalled()
     ctrl.dispose()
   })
@@ -279,7 +270,7 @@ describe('P5 设置字段', () => {
   test('嵌套422显示在对应输入与IP通知卡片，失败保留修改', async () => {
     pageHttp.patch.mockRejectedValue(new ApiError({
       status: 422, code: 'VALIDATION_FAILED', message: 'invalid',
-      fields: { 'reserved_hosts.0': 'fixture reserved error', 'ddns_dns_servers.0': 'fixture dns error', 'ip_change_notify.server_ids.0': 'fixture node missing', 'ip_change_notify.notification_group_id': 'fixture group missing' },
+      fields: { 'reserved_hosts.0': 'fixture reserved error', 'ip_change_notify.server_ids.0': 'fixture node missing', 'ip_change_notify.notification_group_id': 'fixture group missing' },
     }))
     const { html, vm } = await renderComponent<PageVm>(SettingsPage, {}, async (current) => {
       await current.load()
@@ -287,7 +278,7 @@ describe('P5 设置字段', () => {
       current.form.ip_change_notify.server_ids = '9'
       await current.submitForm()
     })
-    for (const message of ['fixture reserved error', 'fixture dns error', 'fixture node missing', 'fixture group missing']) expect(html).toContain(message)
+    for (const message of ['fixture reserved error', 'fixture node missing', 'fixture group missing']) expect(html).toContain(message)
     expect(vm.form.reserved_hosts).toBe('panel.example')
     vm.dispose()
   })
@@ -330,7 +321,7 @@ describe('P5 IP通知与设置界面', () => {
 
   test('正式字段 按规定顺序呈现并保留默认MCP关闭', async () => {
     const { html, vm } = await renderComponent<PageVm>(SettingsPage, {}, async (current) => { await current.load() })
-    const ids = ['settings-panel-port', 'settings-oauth-callback-host', 'settings-reserved-hosts', 'settings-agent-tls', 'settings-dispatch-timeout', 'settings-ddns-dns-servers', 'settings-web-real-ip-header', 'settings-agent-real-ip-header', 'settings-ip-notify-cover', 'settings-ip-notify-servers', 'settings-ip-notify-group', 'settings-mcp-enabled']
+    const ids = ['settings-panel-port', 'settings-oauth-callback-host', 'settings-reserved-hosts', 'settings-agent-tls', 'settings-dispatch-timeout', 'settings-web-real-ip-header', 'settings-agent-real-ip-header', 'settings-ip-notify-cover', 'settings-ip-notify-servers', 'settings-ip-notify-group', 'settings-mcp-enabled']
     const positions = ids.map((id) => html.indexOf(`id="${id}"`))
     expect(positions.every((position) => position >= 0)).toBe(true)
     expect(positions).toEqual([...positions].sort((a, b) => a - b))

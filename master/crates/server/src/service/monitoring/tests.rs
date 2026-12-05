@@ -75,11 +75,16 @@ impl App {
             crate::service::agent::AgentConfig::default(),
             Arc::new(|| 1000),
         );
-        let snapshot = SnapshotStore::with_clock(db.clone(), hub, 3, Arc::new(|| 1000));
+        hub.load_from_db().await.unwrap();
+        for (id, supports) in [(1, false), (2, false), (3, true)] {
+            hub.seed_node_report(id, |report| report.supports_large_packet = Some(supports));
+        }
+        let snapshot = SnapshotStore::with_clock(db.clone(), hub.clone(), 3, Arc::new(|| 1000));
         let router = http::finish(
             mount(super::super::system_settings::mount(http::routes())),
             ips,
         )
+        .layer(Extension(hub))
         .layer(Extension(context))
         .layer(Extension(cleanup.clone()))
         .layer(Extension(events))
@@ -498,7 +503,7 @@ async fn monitoring_probe_defaults_and_node_dispatch_list() {
     for _ in 0..3 {
         assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
     }
-    let node2 = monitoring::probes_for_node(&app.db, 2).await.unwrap();
+    let node2 = monitoring::probes_for_node(&app.db, 2, None).await.unwrap();
     assert_eq!(node2.len(), 1);
     assert!(!node2[0].large_packet);
     assert_eq!(node2[0].packet_size, None);
@@ -514,7 +519,7 @@ async fn monitoring_probe_defaults_and_node_dispatch_list() {
         .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
-    let node2 = monitoring::probes_for_node(&app.db, 2).await.unwrap();
+    let node2 = monitoring::probes_for_node(&app.db, 2, None).await.unwrap();
     assert_eq!(node2.len(), 1);
     assert!(node2[0].large_packet);
     assert_eq!(node2[0].packet_size, Some(1200));
@@ -536,13 +541,13 @@ async fn monitoring_probe_defaults_and_node_dispatch_list() {
     assert_eq!(services[1]["effective_packet_size"], 40);
     assert_eq!(services[2]["probe_mode"], "small");
 
-    let node3 = monitoring::probes_for_node(&app.db, 3).await.unwrap();
+    let node3 = monitoring::probes_for_node(&app.db, 3, None).await.unwrap();
     assert_eq!(node3.len(), 3);
     assert_eq!(node3[0].packet_size, Some(1400));
     assert_eq!(node3[1].packet_size, Some(40));
     assert!(!node3[2].large_packet);
     assert_eq!(node3[2].packet_size, None);
-    assert!(monitoring::probes_for_node(&app.db, 99)
+    assert!(monitoring::probes_for_node(&app.db, 99, None)
         .await
         .unwrap()
         .is_empty());
@@ -567,7 +572,7 @@ async fn monitoring_probe_defaults_and_node_dispatch_list() {
         .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(app.changes.try_recv().unwrap(), MonitoringEvent::Changed);
-    let node3 = monitoring::probes_for_node(&app.db, 3).await.unwrap();
+    let node3 = monitoring::probes_for_node(&app.db, 3, None).await.unwrap();
     assert!(node3
         .iter()
         .all(|p| !p.large_packet && p.packet_size.is_none()));

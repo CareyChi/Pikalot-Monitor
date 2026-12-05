@@ -48,16 +48,6 @@ export function getAdminNavItems(): AdminNavItem[] {
       ],
     },
     {
-      name: 'admin-ddns',
-      to: '/admin/ddns',
-      labelKey: 'admin.nav.ddns',
-    },
-    {
-      name: 'admin-nat',
-      to: '/admin/nat',
-      labelKey: 'admin.nav.nat',
-    },
-    {
       name: 'admin-groups',
       to: '/admin/groups',
       labelKey: 'admin.nav.groups',

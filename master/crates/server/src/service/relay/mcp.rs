@@ -179,10 +179,7 @@ impl Relays {
             {
                 return Err(not_found());
             }
-            if registry.tokens.contains_key(&token)
-                || registry.nats.contains_key(&token)
-                || registry.mcps.contains_key(&token)
-            {
+            if registry.tokens.contains_key(&token) || registry.mcps.contains_key(&token) {
                 return Err(ApiError::new(ErrorCode::Internal, "创建文件数据连接失败"));
             }
             registry.mcps.insert(
@@ -211,7 +208,7 @@ impl Relays {
                     return Err(unauthenticated());
                 }
                 ctx.hub.send_open_stream(node, connection, OpenStream {
-                    token, kind: StreamKind::File.into(), cols: None, rows: None, local_address: None,
+                    token, kind: StreamKind::File.into(), cols: None, rows: None,
                 }).await.map_err(command_error)?;
                 result.await.map_err(|_| offline())?.map_err(|error| {
                     let error = stream_error(error);

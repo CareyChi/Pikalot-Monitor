@@ -173,7 +173,7 @@ configured_github_mirrors() {
         mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
         printf '%s\n' "$mirrors"
     elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
-        tail -n +2 /etc/pikalot/update-policy
+        awk 'NR > 1 && /^https:\/\//' /etc/pikalot/update-policy
     else
         printf '%s\n' 'https://gh-proxy.org/'
     fi
@@ -244,7 +244,7 @@ configured_github_mirrors() {
         mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
         printf '%s\n' "$mirrors"
     elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
-        tail -n +2 /etc/pikalot/update-policy
+        awk 'NR > 1 && /^https:\/\//' /etc/pikalot/update-policy
     else
         printf '%s\n' 'https://gh-proxy.org/'
     fi
@@ -782,7 +782,7 @@ format_agent_toml_value() {
             fi
             printf '%s' "$val"
             ;;
-        tls|insecure_tls|temperature|skip_connection_count|skip_process_count|debug|use_ipv6_country_code|disable_auto_update|disable_command_execute|disable_force_update|disable_nat|disable_probe|disable_remote_uninstall)
+        tls|insecure_tls|temperature|skip_connection_count|skip_process_count|debug|use_ipv6_country_code|disable_auto_update|disable_command_execute|disable_force_update|disable_probe|disable_remote_uninstall)
             if ! validate_bool "$val"; then
                 die "$EXIT_ARG" "参数 ${key} 须为 true 或 false"
             fi
@@ -851,6 +851,29 @@ cmd_config_agent_show() {
         die "$EXIT_FAIL" "节点端配置文件不存在: ${AGENT_CONFIG}"
     fi
     print_masked_toml "$AGENT_CONFIG"
+    local policy="${AGENT_CONFIG%/*}/update-policy" line channel automatic="未下发"
+    local -a mirrors=()
+    printf '\n主控下发的更新策略：\n'
+    if [[ ! -f "$policy" ]]; then
+        printf '未收到主控下发\n'
+        return
+    fi
+    {
+        IFS= read -r channel || true
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            case "$line" in
+                automatic=true) automatic="开启" ;;
+                automatic=false) automatic="关闭" ;;
+                https://*) mirrors+=("$line") ;;
+            esac
+        done
+    } < "$policy"
+    printf '更新通道：%s\n自动更新：%s\nGitHub 镜像：\n' "$channel" "$automatic"
+    if (( ${#mirrors[@]} )); then
+        printf '%s\n' "${mirrors[@]}"
+    else
+        printf '直连\n'
+    fi
 }
 
 cmd_config_agent_set() {
@@ -1804,9 +1827,8 @@ write_new_agent_config_file() {
     local d_auto="$8"
     local d_cmd="$9"
     local d_force="${10}"
-    local d_nat="${11}"
-    local d_probe="${12}"
-    local d_uninst="${13}"
+    local d_probe="${11}"
+    local d_uninst="${12}"
 
     local tmp_file
     tmp_file="$(mktemp "$(dirname "$file")/.pikalot.XXXXXX")"
@@ -1832,7 +1854,6 @@ write_new_agent_config_file() {
         printf 'disable_auto_update = %s\n' "$d_auto"
         printf 'disable_command_execute = %s\n' "$d_cmd"
         printf 'disable_force_update = %s\n' "$d_force"
-        printf 'disable_nat = %s\n' "$d_nat"
         printf 'disable_probe = %s\n' "$d_probe"
         printf 'disable_remote_uninstall = %s\n' "$d_uninst"
     } > "$tmp_file"
@@ -1854,9 +1875,8 @@ apply_agent_reinstall_config() {
     local d_auto="${11}"
     local d_cmd="${12}"
     local d_force="${13}"
-    local d_nat="${14}"
-    local d_probe="${15}"
-    local d_uninst="${16}"
+    local d_probe="${14}"
+    local d_uninst="${15}"
 
     update_toml_key_in_file "$file" "server" "$(toml_quote_string "$server")"
     update_toml_key_in_file "$file" "secret" "$(toml_quote_string "$secret")"
@@ -1890,9 +1910,6 @@ apply_agent_reinstall_config() {
     fi
     if [[ "$d_force" == "true" ]]; then
         update_toml_key_in_file "$file" "disable_force_update" "true"
-    fi
-    if [[ "$d_nat" == "true" ]]; then
-        update_toml_key_in_file "$file" "disable_nat" "true"
     fi
     if [[ "$d_probe" == "true" ]]; then
         update_toml_key_in_file "$file" "disable_probe" "true"
@@ -2112,7 +2129,7 @@ install_agent_interactive() {
         tls_explicit=1
     fi
     cmd_install_agent "" "stable" 0 "$PROMPT_AGENT_SERVER" "$PROMPT_AGENT_TLS" "$tls_explicit" \
-        "" "$PROMPT_AGENT_SECRET" "" "" 0 "false" "false" "false" "false" "false" "false"
+        "" "$PROMPT_AGENT_SECRET" "" "" 0 "false" "false" "false" "false" "false"
 }
 
 set_owner_mode() {
@@ -2452,11 +2469,10 @@ cmd_install_agent() {
     local nic="${10}"
     local nic_explicit="${11}"
     local d_cmd="${12}"
-    local d_nat="${13}"
-    local d_force="${14}"
-    local d_auto="${15}"
-    local d_probe="${16}"
-    local d_uninst="${17}"
+    local d_force="${13}"
+    local d_auto="${14}"
+    local d_probe="${15}"
+    local d_uninst="${16}"
 
     check_linux_os
     local arch
@@ -2594,7 +2610,7 @@ cmd_install_agent() {
         if ! apply_agent_reinstall_config "$AGENT_CONFIG" "$server" "$secret" \
             "$tls_explicit" "$tls" "$uuid" "$channel_explicit" "$effective_channel" \
             "$nic_explicit" "$nic_allowlist" \
-            "$d_auto" "$d_cmd" "$d_force" "$d_nat" "$d_probe" "$d_uninst"; then
+            "$d_auto" "$d_cmd" "$d_force" "$d_probe" "$d_uninst"; then
             fail_agent_install "更新配置文件" "更新 ${AGENT_CONFIG} 失败"
         fi
     else
@@ -2606,7 +2622,7 @@ cmd_install_agent() {
         fi
         if ! write_new_agent_config_file "$AGENT_CONFIG" "$server" "$tls" "$secret" "$final_uuid" \
             "$effective_channel" "$nic_allowlist" \
-            "$d_auto" "$d_cmd" "$d_force" "$d_nat" "$d_probe" "$d_uninst"; then
+            "$d_auto" "$d_cmd" "$d_force" "$d_probe" "$d_uninst"; then
             fail_agent_install "写入配置文件" "写入 ${AGENT_CONFIG} 失败"
         fi
         created_agent_config=1
@@ -3236,7 +3252,6 @@ parse_and_run_install_agent() {
     local nic=""
     local nic_explicit=0
     local d_cmd="false"
-    local d_nat="false"
     local d_force="false"
     local d_auto="false"
     local d_probe="false"
@@ -3306,10 +3321,6 @@ parse_and_run_install_agent() {
                 d_cmd="true"
                 shift
                 ;;
-            --disable-nat)
-                d_nat="true"
-                shift
-                ;;
             --disable-force-update)
                 d_force="true"
                 shift
@@ -3344,7 +3355,7 @@ parse_and_run_install_agent() {
 
     cmd_install_agent "$version" "$channel" "$channel_explicit" "$server" "$tls" "$tls_explicit" \
         "$secret_file" "" "$uuid" "$nic" "$nic_explicit" \
-        "$d_cmd" "$d_nat" "$d_force" "$d_auto" "$d_probe" "$d_uninst"
+        "$d_cmd" "$d_force" "$d_auto" "$d_probe" "$d_uninst"
 }
 
 parse_and_run_install() {

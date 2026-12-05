@@ -228,7 +228,11 @@ async fn wait_for_deadline(next: Option<(Duration, ProbeKey)>, elapsed: Duration
 
 impl Scheduler {
     async fn configured_node(&mut self, node_id: i64, connection: Option<u64>) {
-        match monitoring::probes_for_node(&self.database, node_id).await {
+        let supports_large_packet = self
+            .hub
+            .node_report(node_id)
+            .and_then(|report| report.supports_large_packet);
+        match monitoring::probes_for_node(&self.database, node_id, supports_large_packet).await {
             Ok(probes) => {
                 self.history.retain(|&(service, node), history| {
                     node != node_id
@@ -270,7 +274,7 @@ impl Scheduler {
         }
         self.reconcile();
         if let Some(notifications) = &mut self.notifications {
-            match monitoring::list(&self.database, None).await {
+            match monitoring::list(&self.database, None, self.hub.large_packet_support()).await {
                 Ok(services) => {
                     let nodes = self
                         .hub

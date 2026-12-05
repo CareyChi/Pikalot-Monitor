@@ -605,7 +605,9 @@ async fn service_cover_checks_filter_reads_and_rollback_mixed_deletes() {
         .0,
         StatusCode::NOT_FOUND
     );
-    let services = pikalot_core::monitoring::list(&app.db, None).await.unwrap();
+    let services = pikalot_core::monitoring::list(&app.db, None, Default::default())
+        .await
+        .unwrap();
     assert_eq!(services.len(), 4);
     assert!(services
         .iter()

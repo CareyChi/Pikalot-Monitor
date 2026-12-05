@@ -31,7 +31,7 @@ configured_github_mirrors() {
         mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
         printf '%s\n' "$mirrors"
     elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
-        tail -n +2 /etc/pikalot/update-policy
+        awk 'NR > 1 && /^https:\/\//' /etc/pikalot/update-policy
     else
         printf '%s\n' 'https://gh-proxy.org/'
     fi

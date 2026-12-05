@@ -199,8 +199,6 @@ fn p5_resource_owners_are_restricted_and_dependent_rows_cascade() {
              INSERT INTO alert_state (rule_id, node_id) VALUES (1, 1);
              INSERT INTO ddns_profiles (owner_id, name, created_at, updated_at)
                 VALUES (1, 'ddns', 0, 0);
-             INSERT INTO nat_rules (owner_id, name, server_id, local_address, domain, created_at, updated_at)
-                VALUES (1, 'nat', 1, '127.0.0.1:8080', 'fixture.example.com', 0, 0);
              INSERT INTO oauth_bindings VALUES ('mock', 'external-account', 2);
              INSERT INTO api_tokens (user_id, name, token_hash, scopes)
                 VALUES (2, 'token', 'fixture-token-hash', '[\"inventory:read\"]');
@@ -217,13 +215,6 @@ fn p5_resource_owners_are_restricted_and_dependent_rows_cascade() {
             .get::<_, i64>(0))
             .unwrap(),
         0
-    );
-    assert_eq!(
-        tx.query_row("SELECT server_id FROM nat_rules WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap(),
-        1
     );
     tx.execute("DELETE FROM users WHERE id = 2", []).unwrap();
     for table in ["oauth_bindings", "api_tokens", "sessions"] {
@@ -296,7 +287,7 @@ fn p5_resource_owners_are_restricted_and_dependent_rows_cascade() {
 }
 
 #[test]
-fn p5_constraints_reject_invalid_schedule_values_and_duplicate_nat_hosts() {
+fn p5_constraints_reject_invalid_schedule_values() {
     let directory = tempfile::tempdir().unwrap();
     let connection = migrated_database(&directory.path().join(MAIN_DB_FILENAME));
     connection.execute(TEST_USER, []).unwrap();
@@ -311,20 +302,6 @@ fn p5_constraints_reject_invalid_schedule_values_and_duplicate_nat_hosts() {
         );
         assert!(connection.execute(&sql, []).is_err());
     }
-    connection
-        .execute(
-            "INSERT INTO nat_rules (owner_id, name, server_id, local_address, domain, created_at, updated_at)
-             VALUES (1, 'first', 1, '127.0.0.1:8080', 'fixture.example.com', 0, 0)",
-            [],
-        )
-        .unwrap();
-    assert!(connection
-        .execute(
-            "INSERT INTO nat_rules (owner_id, name, server_id, local_address, domain, created_at, updated_at)
-             VALUES (1, 'duplicate', 1, '127.0.0.1:8081', 'FIXTURE.EXAMPLE.COM', 0, 0)",
-            [],
-        )
-        .is_err());
     assert!(connection
         .execute(
             "INSERT INTO ddns_profiles (owner_id, name, max_retries, created_at, updated_at)

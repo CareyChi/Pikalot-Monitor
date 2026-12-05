@@ -267,7 +267,6 @@ mod tests {
             "default_probe_mode": "small",
             "default_probe_interval_secs": 6,
             "dispatch_timeout_secs": 60,
-            "ddns_dns_servers": [],
             "web_real_ip_header": "",
             "web_use_direct_ip": true,
             "agent_real_ip_header": "",

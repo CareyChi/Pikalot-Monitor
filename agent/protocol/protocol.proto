@@ -140,7 +140,7 @@ message NodeConfig {
   bool disable_auto_update = 5;
   bool disable_command_execute = 6;
   bool disable_force_update = 7;
-  bool disable_nat = 8;
+  reserved 8;
   bool disable_probe = 9;
   bool disable_remote_uninstall = 10;
   bool temperature = 11;
@@ -174,6 +174,6 @@ message OpenStream {
   StreamKind kind = 2;
   optional uint32 cols = 3;
   optional uint32 rows = 4;
-  optional string local_address = 5;
+  reserved 5;
 }
-enum StreamKind { STREAM_KIND_UNSPECIFIED = 0; STREAM_KIND_TERMINAL = 1; STREAM_KIND_FILE = 2; STREAM_KIND_NAT = 3; }
+enum StreamKind { STREAM_KIND_UNSPECIFIED = 0; STREAM_KIND_TERMINAL = 1; STREAM_KIND_FILE = 2; reserved 3; }

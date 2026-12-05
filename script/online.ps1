@@ -6,7 +6,7 @@ function Get-ConfiguredGitHubMirrors {
     } else {
         $policy = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Pikalot Agent\update-policy'
         if (Test-Path -LiteralPath $policy -PathType Leaf) {
-            Get-Content -LiteralPath $policy | Select-Object -Skip 1
+            Get-Content -LiteralPath $policy | Select-Object -Skip 1 | Where-Object { $_ -clike 'https://*' }
         } else {
             'https://gh-proxy.org/'
         }

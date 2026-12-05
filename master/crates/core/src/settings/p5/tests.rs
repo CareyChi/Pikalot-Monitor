@@ -1,4 +1,32 @@
 use super::*;
+
+#[test]
+fn authority_normalization_rejects_non_authorities() {
+    for (value, expected) in [
+        ("App.Example.:8443", "app.example"),
+        ("localhost", "localhost"),
+        ("127.0.0.1:80", "127.0.0.1"),
+        ("[::1]:443", "::1"),
+        ("[2001:db8::1]", "2001:db8::1"),
+    ] {
+        assert_eq!(host_from_authority(value).as_deref(), Some(expected));
+    }
+    for value in [
+        "https://app.example",
+        "app.example/path",
+        "user@app.example",
+        "app.example:",
+        "app.example:0",
+        "app.example:65536",
+        "app.example..",
+        "app.example:abc",
+        "::1",
+        "[not-ip]:80",
+        " app.example ",
+    ] {
+        assert_eq!(host_from_authority(value), None, "{value}");
+    }
+}
 use crate::{
     settings::{load_system_settings, update_system_settings},
     storage::{initialize, migrations, InitOptions},
@@ -25,7 +53,7 @@ fn fixture() -> (tempfile::TempDir, Database) {
 }
 
 #[test]
-fn p5_host_and_dns_formats() {
+fn p5_host_formats() {
     for (input, expected) in [
         ("Panel.Example.", "panel.example"),
         ("localhost", "localhost"),
@@ -64,25 +92,6 @@ fn p5_host_and_dns_formats() {
     ] {
         assert!(normalize_callback_host(value).is_none(), "{value}");
     }
-    for (input, expected) in [
-        ("192.0.2.1", "192.0.2.1:53"),
-        ("192.0.2.1:5353", "192.0.2.1:5353"),
-        ("2001:db8::1", "[2001:db8::1]:53"),
-        ("[2001:db8::1]:5353", "[2001:db8::1]:5353"),
-    ] {
-        assert_eq!(parse_dns_server(input).unwrap().to_string(), expected);
-    }
-    for value in [
-        "dns.example",
-        "https://192.0.2.1",
-        "192.0.2.1:0",
-        "[::1]:0",
-        "192.0.2.1:65536",
-        "[::1]",
-        " 192.0.2.1",
-    ] {
-        assert!(parse_dns_server(value).is_none(), "{value}");
-    }
 }
 
 #[tokio::test]
@@ -96,7 +105,6 @@ async fn p5_settings_normalize_persist_and_load_committed_values() {
     let updates = json!({
         "reserved_hosts": ["Panel.Example.", "LOCALHOST"],
         "oauth2_callback_host": "Login.Example.:443",
-        "ddns_dns_servers": ["192.0.2.1", "[2001:db8::1]:5353"],
         "mcp_enabled": true,
         "ip_change_notify": {
             "enabled": true, "cover": "include", "server_ids": [1],
@@ -114,10 +122,6 @@ async fn p5_settings_normalize_persist_and_load_committed_values() {
     let runtime = load(&db).await.unwrap();
     assert_eq!(runtime.reserved_hosts, ["panel.example", "localhost"]);
     assert_eq!(runtime.oauth2_callback_host, "login.example:443");
-    assert_eq!(
-        runtime.ddns_dns_servers,
-        ["192.0.2.1", "[2001:db8::1]:5353"]
-    );
     assert!(runtime.mcp_enabled);
     assert_eq!(runtime.ip_change_notify.server_ids, [1]);
     assert_eq!(runtime.ip_change_notify.notification_group_id, Some(1));
@@ -147,12 +151,6 @@ async fn p5_settings_reject_invalid_fields_and_references_atomically() {
             json!("https://panel.example"),
             "oauth2_callback_host",
         ),
-        (
-            "ddns_dns_servers",
-            json!(["dns.example"]),
-            "ddns_dns_servers.0",
-        ),
-        ("ddns_dns_servers", json!(null), "ddns_dns_servers"),
         ("mcp_enabled", json!(1), "mcp_enabled"),
         (
             "ip_change_notify",

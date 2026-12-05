@@ -21,7 +21,8 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use pikalot_core::{
     api_token::{self, AuthenticatedToken},
-    mcp_audit, nat,
+    mcp_audit,
+    settings::p5,
 };
 use rmcp::{
     model::{
@@ -341,12 +342,12 @@ async fn origin(
     if hosts.next().is_some() {
         return Err(bad());
     }
-    let host = nat::host_from_authority(authority).ok_or_else(bad)?;
+    let host = p5::host_from_authority(authority).ok_or_else(bad)?;
     let protected = context
         .0
         .auth
         .database()
-        .read(nat::protected_hosts)
+        .read(p5::protected_hosts)
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "读取MCP入口失败"))?;
     let loopback = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());

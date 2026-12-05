@@ -268,50 +268,6 @@ async function onSubmit() {
 
       <div class="pk-form-field">
         <PkCheckbox
-          v-model="edit.enableDdns.value"
-          :disabled="edit.submitting.value"
-          :label="t('servers.editDialog.enableDdns')"
-        />
-      </div>
-
-      <template v-if="edit.enableDdns.value">
-        <div class="pk-form-field">
-          <label
-            for="pk-server-ddns-profiles"
-            class="pk-form-label"
-          >
-            {{ t('servers.editDialog.ddnsProfileIds') }}
-          </label>
-          <PkInput
-            id="pk-server-ddns-profiles"
-            v-model="edit.ddnsProfileIdsText.value"
-            :placeholder="t('servers.editDialog.ddnsProfileIdsPlaceholder')"
-            :disabled="edit.submitting.value"
-            :error="edit.fieldErrors.value.ddns_profile_ids"
-          />
-        </div>
-
-        <div class="pk-form-field">
-          <label
-            for="pk-server-ddns-override"
-            class="pk-form-label"
-          >
-            {{ t('servers.editDialog.ddnsDomainOverride') }}
-          </label>
-          <PkTextarea
-            id="pk-server-ddns-override"
-            v-model="edit.ddnsDomainOverrideText.value"
-            :rows="3"
-            monospace
-            :placeholder="t('servers.editDialog.ddnsDomainOverridePlaceholder')"
-            :disabled="edit.submitting.value"
-            :error="edit.fieldErrors.value.ddns_domain_override"
-          />
-        </div>
-      </template>
-
-      <div class="pk-form-field">
-        <PkCheckbox
           v-model="edit.hiddenForGuest.value"
           :disabled="edit.submitting.value"
           :label="t('servers.editDialog.hiddenForGuest')"

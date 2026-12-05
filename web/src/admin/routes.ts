@@ -2,9 +2,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import AdminLayout from './AdminLayout.vue'
 import AlertRulesPage from './pages/AlertRulesPage.vue'
 import ApiTokensPage from './pages/ApiTokensPage.vue'
-import DdnsPage from './pages/DdnsPage.vue'
 import LoginPage from './pages/LoginPage.vue'
-import NatPage from './pages/NatPage.vue'
 import NetcardSettingsPage from './pages/NetcardSettingsPage.vue'
 import NotificationGroupsPage from './pages/NotificationGroupsPage.vue'
 import NotificationsPage from './pages/NotificationsPage.vue'
@@ -66,18 +64,6 @@ export const adminRoutes: RouteRecordRaw[] = [
         path: 'alert-rules',
         name: 'admin-alert-rules',
         component: AlertRulesPage,
-        meta: { area: 'admin', access: 'authenticated' },
-      },
-      {
-        path: 'ddns',
-        name: 'admin-ddns',
-        component: DdnsPage,
-        meta: { area: 'admin', access: 'authenticated' },
-      },
-      {
-        path: 'nat',
-        name: 'admin-nat',
-        component: NatPage,
         meta: { area: 'admin', access: 'authenticated' },
       },
       {

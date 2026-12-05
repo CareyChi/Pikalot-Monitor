@@ -288,7 +288,7 @@ async fn service_classification_change_refreshes_automatic_groups() {
     let initial = wait_for_summary(&service).await;
     assert!(!initial.nodes[&1].groups.contains_key("ct"));
 
-    let mut services = monitoring::list(&fixture.service.database, None)
+    let mut services = monitoring::list(&fixture.service.database, None, Default::default())
         .await
         .unwrap();
     let mut config = services.remove(0).config;

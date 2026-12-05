@@ -476,23 +476,6 @@ onUnmounted(() => {
         <div class="settings-form__field">
           <label
             class="settings-form__label"
-            for="settings-ddns-dns-servers"
-          >
-            {{ t('settingsP5.fields.dnsServers') }}
-          </label>
-          <PkInput
-            id="settings-ddns-dns-servers"
-            v-model="form.ddns_dns_servers"
-            type="text"
-            placeholder="192.0.2.53, [2001:db8::53]:53"
-            :disabled="saving"
-            :error="p5FieldError('ddns_dns_servers')"
-          />
-        </div>
-
-        <div class="settings-form__field">
-          <label
-            class="settings-form__label"
             for="settings-web-real-ip-header"
           >
             {{ t('settings.fields.webRealIpHeader') }}

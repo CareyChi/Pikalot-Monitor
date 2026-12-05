@@ -641,6 +641,26 @@ fn envelope_ignores_unknown_payloads_and_rejects_multiple_known_payloads() {
 }
 
 #[test]
+fn reserved_and_unknown_stream_kinds_are_rejected() {
+    for kind in [3, 999] {
+        let payload = Payload::OpenStream(OpenStream {
+            token: "fixture".into(),
+            kind,
+            ..Default::default()
+        });
+        let config = NodeConfig {
+            disable_command_execute: true,
+            ..Default::default()
+        };
+        assert!(crate::downlink::disabled_result(&payload, &config).is_none());
+        assert!(matches!(
+            crate::downlink::invalid_result(&payload),
+            Some(Payload::StreamError(error)) if error.code == StreamErrorCode::StreamErrorFailed as i32
+        ));
+    }
+}
+
+#[test]
 fn decode_rejects_multiple_payloads_including_update_state() {
     let update_policy = Envelope {
         payload: Some(Payload::UpdatePolicy(pikalot_protocol::UpdatePolicy {
@@ -735,7 +755,6 @@ async fn config_set_is_live_and_preserved_across_endpoint_switch() {
         next.nic_allowlist = [("fixture0".into(), true), ("fixture1".into(), false)].into();
         next.disable_auto_update = true;
         next.disable_command_execute = true;
-        next.disable_nat = true;
         next.disable_probe = true;
         next.disable_force_update = false;
         next.disable_remote_uninstall = false;
@@ -774,7 +793,7 @@ async fn config_set_is_live_and_preserved_across_endpoint_switch() {
             result.error_code,
             Some(TaskErrorCode::TaskErrorDisabled as i32)
         );
-        for kind in [StreamKind::Terminal, StreamKind::File, StreamKind::Nat] {
+        for kind in [StreamKind::Terminal, StreamKind::File] {
             send(
                 &mut peer,
                 Payload::OpenStream(OpenStream {
@@ -782,7 +801,6 @@ async fn config_set_is_live_and_preserved_across_endpoint_switch() {
                     kind: kind as i32,
                     cols: (kind == StreamKind::Terminal).then_some(80),
                     rows: (kind == StreamKind::Terminal).then_some(24),
-                    local_address: (kind == StreamKind::Nat).then(|| "example.com:80".into()),
                 }),
             )
             .await;
@@ -1215,6 +1233,3 @@ mod command;
 
 #[path = "file_management/delete_tests.rs"]
 mod file_delete;
-
-#[path = "nat/control_tests.rs"]
-mod nat;

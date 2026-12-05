@@ -330,35 +330,19 @@ async fn common(State(ips): State<ClientIps>, mut request: Request, next: Next) 
         && path
             .strip_prefix("/mcp/upload/")
             .is_some_and(|ticket| !ticket.is_empty() && !ticket.contains('/'));
-    let proxy = request
-        .extensions()
-        .get::<super::nat_proxy::NatProxy>()
-        .cloned();
-    let nat_rule = match &proxy {
-        Some(proxy) => match proxy.matching(request.headers()).await {
-            Ok(rule) => rule,
-            Err(error) => return error.into_response(),
-        },
-        None => None,
-    };
     let limit = match path {
         // 文件本身上限为 20 MB，额外预留 multipart 包装。
         "/api/v1/themes/import" => theme::PACKAGE_SIZE_LIMIT + 64 * 1024,
         "/mcp" => 8 * 1024 * 1024,
         _ => 1024 * 1024,
     };
-    let rejection = if group != Namespace::Data || nat_rule.is_some() {
+    let rejection = if group != Namespace::Data {
         let peer = request
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .expect("监听器提供直连地址")
             .0;
-        let ip_group = if nat_rule.is_some() {
-            Namespace::Web
-        } else {
-            group
-        };
-        let ip = ips.resolve(ip_group, peer.ip(), request.headers());
+        let ip = ips.resolve(group, peer.ip(), request.headers());
         let https = resolve_is_https(
             peer.ip(),
             request.headers(),
@@ -376,12 +360,6 @@ async fn common(State(ips): State<ClientIps>, mut request: Request, next: Next) 
     } else {
         None
     };
-    if let Some(rule) = nat_rule {
-        return match rejection {
-            Some(error) => error.into_response(),
-            None => proxy.expect("已匹配穿透代理").forward(rule, request).await,
-        };
-    }
     let rejected = rejection.is_some();
 
     let mut response = if let Some(error) = rejection {

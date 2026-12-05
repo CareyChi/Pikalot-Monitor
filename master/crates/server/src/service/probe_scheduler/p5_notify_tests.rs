@@ -307,7 +307,9 @@ async fn p5_monitor_scheduler_keeps_unverified_out_of_baseline_and_ignores_stale
         && message.contains("已变化")
         && !message.contains("untrusted")));
     assert!(f.records().await.is_empty());
-    let mut services = monitoring::list(&f.database, None).await.unwrap();
+    let mut services = monitoring::list(&f.database, None, Default::default())
+        .await
+        .unwrap();
     assert_eq!(services[0].certificate.as_ref().unwrap().issuer, "changed");
     let mut config = services.remove(0).config;
     config.target = "https://different.invalid/".into();
@@ -329,7 +331,9 @@ async fn p5_monitor_scheduler_keeps_unverified_out_of_baseline_and_ignores_stale
         Some(certificate("must ignore", end + 4 * DAY, Some(true))),
     )
     .await;
-    assert!(monitoring::list(&f.database, None).await.unwrap()[0]
+    assert!(monitoring::list(&f.database, None, Default::default())
+        .await
+        .unwrap()[0]
         .certificate
         .is_none());
     assert!(timeout(Duration::from_millis(100), f.messages.recv())

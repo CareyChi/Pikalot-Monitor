@@ -45,7 +45,6 @@ pub struct Config {
     pub disable_auto_update: bool,
     pub disable_command_execute: bool,
     pub disable_force_update: bool,
-    pub disable_nat: bool,
     pub disable_probe: bool,
     pub disable_remote_uninstall: bool,
 }
@@ -74,7 +73,6 @@ impl Config {
             disable_auto_update: false,
             disable_command_execute: false,
             disable_force_update: false,
-            disable_nat: false,
             disable_probe: false,
             disable_remote_uninstall: false,
         }
@@ -126,7 +124,6 @@ impl Config {
                 Some("--disable-auto-update") => config.disable_auto_update = true,
                 Some("--disable-command-execute") => config.disable_command_execute = true,
                 Some("--disable-force-update") => config.disable_force_update = true,
-                Some("--disable-nat") => config.disable_nat = true,
                 Some("--disable-probe") => config.disable_probe = true,
                 Some("--disable-remote-uninstall") => config.disable_remote_uninstall = true,
                 _ => return Err("未知节点端启动参数".into()),
@@ -200,6 +197,9 @@ impl Config {
         for mirror in mirrors {
             content.push_str(&mirror);
             content.push('\n');
+        }
+        if let Some(automatic) = policy.automatic {
+            content.push_str(&format!("automatic={automatic}\n"));
         }
         let path = self.path.with_file_name("update-policy");
         if fs::read_to_string(&path).as_deref().ok() != Some(content.as_str()) {
@@ -288,7 +288,6 @@ node_config_fields!(
     disable_auto_update,
     disable_command_execute,
     disable_force_update,
-    disable_nat,
     disable_probe,
     disable_remote_uninstall,
     temperature,
@@ -456,6 +455,39 @@ mod tests {
     const UUID: &str = "12345678-1234-4123-8123-123456789abc";
 
     #[test]
+    fn config_cache_update_policy_records_optional_automatic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::defaults();
+        config.path = dir.path().join("agent.toml");
+        fs::write(dir.path().join("update-policy"), "").unwrap();
+        let mut policy = UpdatePolicy {
+            channel: "dev".into(),
+            github_mirrors: vec!["https://mirror.example.com/".into()],
+            automatic: None,
+        };
+        for (automatic, expected) in [
+            (
+                Some(true),
+                "dev\nhttps://mirror.example.com/\nautomatic=true\n",
+            ),
+            (
+                Some(false),
+                "dev\nhttps://mirror.example.com/\nautomatic=false\n",
+            ),
+            (None, "dev\nhttps://mirror.example.com/\n"),
+        ] {
+            policy.automatic = automatic;
+            config.cache_update_policy(&policy).unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.path().join("update-policy")).unwrap(),
+                expected
+            );
+        }
+        policy.channel = "invalid".into();
+        assert!(config.cache_update_policy(&policy).is_err());
+    }
+
+    #[test]
     fn config_and_documented_arguments_supply_registration() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent.toml");
@@ -518,6 +550,46 @@ mod tests {
         assert_eq!(
             endpoint("[2001:db8::1]:00443", true).unwrap(),
             "wss://[2001:db8::1]:443/agent/v1/ws"
+        );
+    }
+
+    #[test]
+    fn removed_nat_argument_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.toml");
+        let result = Config::load_at(
+            &path,
+            ["--disable-nat".into()],
+            Err(env::VarError::NotPresent),
+        );
+        assert!(matches!(result, Err(error) if error.to_string() == "未知节点端启动参数"));
+    }
+
+    #[test]
+    fn legacy_config_key_survives_node_config_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.toml");
+        let legacy_key = "disable_nat";
+        fs::write(
+            &path,
+            format!("server = 'example.com:80'\nsecret = 'fixture-secret'\nuuid = '{UUID}'\n{legacy_key} = true\n"),
+        )
+        .unwrap();
+        let mut config = Config::load_at(&path, [], Err(env::VarError::NotPresent)).unwrap();
+        let mut next = config.node_config();
+        next.report_interval_secs = 2;
+        config.set_node_config(next).unwrap();
+        let rewritten: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            rewritten.get(legacy_key).and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(config.report_interval_secs, 2);
+        assert_eq!(
+            Config::load_at(&path, [], Err(env::VarError::NotPresent))
+                .unwrap()
+                .report_interval_secs,
+            2
         );
     }
 

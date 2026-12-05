@@ -44,7 +44,6 @@ function createUnchangedSwitches(): BatchSwitchTriStateMap {
     disable_auto_update: '',
     disable_command_execute: '',
     disable_force_update: '',
-    disable_nat: '',
     disable_probe: '',
     disable_remote_uninstall: '',
     temperature: '',

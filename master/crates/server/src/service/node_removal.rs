@@ -176,7 +176,11 @@ impl UninstallHandler {
         if hub.active_connection_info(node_id) != Some(conn_id) {
             return;
         }
-        if target.remote_uninstall_disabled {
+        if hub
+            .node_report(node_id)
+            .and_then(|report| report.remote_uninstall_disabled)
+            == Some(true)
+        {
             if let Err(error) =
                 node::record_pending_uninstall_disabled(&self.core.database, node_id).await
             {
@@ -244,6 +248,7 @@ impl UninstallHandler {
         &self,
         hub: &AgentHub,
         node_id: i64,
+        conn_id: u64,
         result: &UninstallResult,
     ) {
         let _guard = self.core.node_locks.lock(node_id).await;
@@ -297,7 +302,7 @@ impl UninstallHandler {
                     code: "NODE_DISABLED".into(),
                     detail: detail.clone(),
                 };
-                if let Err(error) = node::record_uninstall_disabled(
+                match node::record_uninstall_disabled(
                     &self.core.database,
                     node_id,
                     result.request_id,
@@ -305,12 +310,20 @@ impl UninstallHandler {
                 )
                 .await
                 {
-                    tracing::error!(
-                        node_id,
-                        request_id = result.request_id,
-                        %error,
-                        "记录节点禁用远程卸载失败"
-                    );
+                    Ok(true) => {
+                        hub.update_node_report(node_id, conn_id, |report| {
+                            report.remote_uninstall_disabled = Some(true);
+                        });
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(
+                            node_id,
+                            request_id = result.request_id,
+                            %error,
+                            "记录节点禁用远程卸载失败"
+                        );
+                    }
                 }
                 hub.finish_uninstall(node_id, result.request_id);
                 hub.clear_uninstall_blocked(node_id);
@@ -493,7 +506,15 @@ impl NodeRemovalService {
                 }
             };
 
-            if target.remote_uninstall_disabled {
+            let uninstall_disabled = if self.hub.active_connection_info(node_id).is_some() {
+                self.hub
+                    .node_report(node_id)
+                    .and_then(|report| report.remote_uninstall_disabled)
+                    == Some(true)
+            } else {
+                target.remote_uninstall_disabled
+            };
+            if uninstall_disabled {
                 return BatchDeleteItem::failed(node_id, ErrorCode::NodeDisabled, None);
             }
 
@@ -1419,7 +1440,15 @@ mod tests {
             server.uninstall_row(id_pre).await,
             Some((true, false, None))
         );
-        // 回报 disabled 置 remote_uninstall_disabled=1 并记错误
+        // 回报 disabled 同步更新内存与离线卸载使用的列。
+        assert_eq!(
+            server
+                .hub
+                .node_report(id_dis)
+                .unwrap()
+                .remote_uninstall_disabled,
+            Some(true)
+        );
         assert_eq!(
             server.uninstall_row(id_dis).await,
             Some((

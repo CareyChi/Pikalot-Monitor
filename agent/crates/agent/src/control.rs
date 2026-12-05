@@ -28,7 +28,6 @@ use crate::{
     data_stream,
     downlink::{disabled_result, invalid_result},
     lifecycle::AGENT_VERSION,
-    nat,
     queue::{Frame, Queue, Sender},
     terminal, tls, AgentError, Config, SendError, SendOutcome,
 };
@@ -437,7 +436,6 @@ struct DataTasks {
     files: JoinSet<()>,
     terminals: JoinSet<()>,
     commands: JoinSet<()>,
-    nats: JoinSet<()>,
     stop: watch::Sender<bool>,
 }
 
@@ -447,7 +445,6 @@ impl DataTasks {
             files: JoinSet::new(),
             terminals: JoinSet::new(),
             commands: JoinSet::new(),
-            nats: JoinSet::new(),
             stop: watch::Sender::new(false),
         }
     }
@@ -455,7 +452,6 @@ impl DataTasks {
     async fn shutdown(&mut self) {
         self.stop.send_replace(true);
         self.files.shutdown().await;
-        self.nats.shutdown().await;
         while self.terminals.join_next().await.is_some() {}
         while self.commands.join_next().await.is_some() {}
     }
@@ -551,7 +547,6 @@ async fn receive(
             _ = data_tasks.files.join_next(), if !data_tasks.files.is_empty() => {}
             _ = data_tasks.terminals.join_next(), if !data_tasks.terminals.is_empty() => {}
             _ = data_tasks.commands.join_next(), if !data_tasks.commands.is_empty() => {}
-            _ = data_tasks.nats.join_next(), if !data_tasks.nats.is_empty() => {}
             message = timeout_at(idle_deadline, stream.next()) => {
                 idle_deadline = Instant::now() + IDLE_TIMEOUT;
                 match message? {
@@ -731,19 +726,6 @@ async fn dispatch(
             session
                 .reply_config(Payload::ConfigSetResult(result))
                 .await?;
-        }
-        Payload::OpenStream(request) if request.kind == StreamKind::Nat as i32 => {
-            if uninstalling {
-                session
-                    .send(data_stream::error(
-                        request.token,
-                        StreamErrorCode::StreamErrorFailed,
-                        "节点正在卸载".into(),
-                    ))
-                    .await?;
-            } else {
-                nat::spawn(&mut data_tasks.nats, session.clone(), config, request);
-            }
         }
         Payload::OpenStream(request) if request.kind == StreamKind::File as i32 => {
             if uninstalling {

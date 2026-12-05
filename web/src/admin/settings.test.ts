@@ -76,7 +76,6 @@ function makeSystemSettings(
     agent_use_direct_ip: true,
     oauth2_callback_host: '',
     reserved_hosts: [],
-    ddns_dns_servers: [],
     ip_change_notify: { enabled: false, cover: 'exclude', server_ids: [], notification_group_id: null, show_full_ip: false },
     mcp_enabled: false,
     ...overrides,
@@ -491,7 +490,6 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       agent_use_direct_ip: true,
       oauth2_callback_host: '',
       reserved_hosts: [],
-      ddns_dns_servers: [],
       ip_change_notify: { enabled: false, cover: 'exclude', server_ids: [], notification_group_id: null, show_full_ip: false },
       mcp_enabled: false,
     })

@@ -94,9 +94,11 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('API 令牌表单契约', () => {
+  const repeatScopes = (count: number) => Array.from({ length: count }, (_, i) => API_TOKEN_SCOPES[i % API_TOKEN_SCOPES.length]!)
+
   test('固定权限与正式资源动作一致，默认90天且不预选权限', () => {
-    expect(API_TOKEN_SCOPES).toHaveLength(39)
-    expect(new Set(API_TOKEN_SCOPES).size).toBe(39)
+    expect(API_TOKEN_SCOPES).toHaveLength(31)
+    expect(new Set(API_TOKEN_SCOPES).size).toBe(31)
     expect(API_TOKEN_SCOPES).toContain('pikalot:inventory:*')
     expect(API_TOKEN_SCOPES).toContain('pikalot:cron:exec')
     expect(API_TOKEN_SCOPES).toContain('pikalot:notification-group:write')
@@ -111,10 +113,10 @@ describe('API 令牌表单契约', () => {
   test('UTF-8字节、权限数量、节点限制与有效期边界', () => {
     const form = createApiTokenForm()
     expect(Object.keys(validateApiTokenForm(form, (key) => key)).sort()).toEqual(['name', 'scopes'])
-    Object.assign(form, { name: '中'.repeat(42) + 'aa', scopes: API_TOKEN_SCOPES.slice(0, 32), server_ids: Array.from({ length: 1000 }, (_, i) => i + 1).join(','), expires_in_days: '3650' })
+    Object.assign(form, { name: '中'.repeat(42) + 'aa', scopes: repeatScopes(32), server_ids: Array.from({ length: 1000 }, (_, i) => i + 1).join(','), expires_in_days: '3650' })
     expect(validateApiTokenForm(form, (key) => key)).toEqual({})
     form.name += 'a'
-    form.scopes = API_TOKEN_SCOPES.slice(0, 33)
+    form.scopes = repeatScopes(33)
     form.server_ids += ',1001'
     form.expires_in_days = '3651'
     expect(Object.keys(validateApiTokenForm(form, (key) => key)).sort()).toEqual(['expires_in_days', 'name', 'scopes', 'server_ids'])
@@ -269,7 +271,7 @@ describe('API 令牌请求和列表', () => {
 
   test('表单 渲染全部权限、默认90天、448px宽度', async () => {
     const { html } = await renderComponent(ApiTokenFormDialog, { open: true, onCreate: vi.fn() })
-    expect(html.match(/type="checkbox"/g)).toHaveLength(39)
+    expect(html.match(/type="checkbox"/g)).toHaveLength(31)
     expect(html).toContain('value="90"')
     expect(html).toContain('448px')
     expect(html).toContain('有效天数（0 表示永不过期）')

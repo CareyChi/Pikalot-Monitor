@@ -94,7 +94,7 @@ fn valid_scope(scope: &str) -> bool {
     match resource {
         "inventory" => matches!(action, "read" | "delete" | "*"),
         "server" | "cron" => matches!(action, "read" | "write" | "delete" | "exec" | "*"),
-        "service" | "alertrule" | "notification" | "notification-group" | "ddns" | "nat" => {
+        "service" | "alertrule" | "notification" | "notification-group" => {
             matches!(action, "read" | "write" | "delete" | "*")
         }
         "admin" => action == "*",

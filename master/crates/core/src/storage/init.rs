@@ -115,7 +115,6 @@ pub fn initialize(
         ("default_agent_update_channel", json!("stable")),
         ("github_mirrors", json!(["https://gh-proxy.org/"])),
         ("dispatch_timeout_secs", json!(60)),
-        ("ddns_dns_servers", json!([])),
         ("web_real_ip_header", json!("")),
         ("web_use_direct_ip", json!(true)),
         ("agent_real_ip_header", json!("")),
@@ -238,7 +237,7 @@ mod tests {
             json!({
                 "site_name": "示例站点", "custom_code": "", "dashboard_custom_code": "",
                 "oauth2_callback_host": "", "reserved_hosts": [], "default_packet_size": 1200,
-                "default_probe_mode": "small", "default_probe_interval_secs": 6, "default_agent_update_channel": "stable", "github_mirrors": ["https://gh-proxy.org/"], "dispatch_timeout_secs": 60, "ddns_dns_servers": [],
+                "default_probe_mode": "small", "default_probe_interval_secs": 6, "default_agent_update_channel": "stable", "github_mirrors": ["https://gh-proxy.org/"], "dispatch_timeout_secs": 60,
                 "web_real_ip_header": "", "web_use_direct_ip": true,
                 "agent_real_ip_header": "", "agent_use_direct_ip": true,
                 "ip_change_notify": {

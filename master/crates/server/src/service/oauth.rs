@@ -18,7 +18,7 @@ use axum::{
 };
 use futures_util::FutureExt;
 use oauth2::{CsrfToken, RedirectUrl};
-use pikalot_core::{account::hash_token, nat::host_from_authority, oauth};
+use pikalot_core::{account::hash_token, oauth, settings::p5::host_from_authority};
 use serde::Deserialize;
 use serde_json::json;
 use state::{Flow, Pending, States};

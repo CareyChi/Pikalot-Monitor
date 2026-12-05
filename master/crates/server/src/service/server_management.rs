@@ -44,9 +44,6 @@ fn not_found() -> ApiError {
 
 fn internal<T>(result: CoreResult<T>) -> Result<T, ApiError> {
     result.map_err(|error| {
-        if let Some(pikalot_core::ddns::DdnsError::Validation(fields)) = error.downcast_ref() {
-            return ApiError::validation("请检查 DDNS 字段", fields.clone());
-        }
         tracing::error!(%error, "节点管理存储操作失败");
         ApiError::new(ErrorCode::Internal, "节点管理存储操作失败")
     })
@@ -60,12 +57,7 @@ pub(super) fn fill_live_fields(hub: &AgentHub, node: &mut ManagementNode, now: i
     node.online = hub
         .node_state(node.id)
         .is_some_and(|state| state.is_online(now));
-    if node.online {
-        if let Some(state) = hub.reported_update_state(node.id) {
-            node.reported_update_channel = Some(state.channel);
-            node.reported_auto_update = Some(state.automatic);
-        }
-    }
+    node.report = hub.node_report(node.id).unwrap_or_default();
 }
 
 async fn list(
@@ -160,9 +152,6 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
         auto_update_mode: field(&mut body, "auto_update_mode", &mut fields),
         weight: field(&mut body, "weight", &mut fields),
         region_manual: field(&mut body, "region_manual", &mut fields),
-        enable_ddns: field(&mut body, "enable_ddns", &mut fields),
-        ddns_profile_ids: field(&mut body, "ddns_profile_ids", &mut fields),
-        ddns_domain_override: field(&mut body, "ddns_domain_override", &mut fields),
         hidden_for_guest: field(&mut body, "hidden_for_guest", &mut fields),
         private_note: field(&mut body, "private_note", &mut fields),
         public_note: field(&mut body, "public_note", &mut fields),
@@ -195,26 +184,6 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
         .is_some_and(|code| !geo::valid_region(code))
     {
         fields.insert("region_manual".into(), "invalid".into());
-    }
-    if patch
-        .ddns_profile_ids
-        .as_ref()
-        .is_some_and(|ids| ids.iter().any(|id| *id <= 0))
-    {
-        fields.insert("ddns_profile_ids".into(), "invalid_reference".into());
-    }
-    if let Some(overrides) = patch
-        .ddns_domain_override
-        .as_ref()
-        .and_then(Option::as_ref)
-        .filter(|overrides| !overrides.is_empty())
-    {
-        if overrides
-            .keys()
-            .any(|key| key.parse::<i64>().map_or(true, |id| id <= 0))
-        {
-            fields.insert("ddns_domain_override".into(), "invalid".into());
-        }
     }
     validate(fields)?;
     Ok(patch)
@@ -557,13 +526,13 @@ mod tests {
             json!({
                 "id": 2, "uuid": "00000000-0000-4000-8000-000000000002", "name": "two", "weight": 9,
                 "owner": {"id": 2, "username": "member"}, "online": false,
+                "protocol_version": null, "use_ipv6_for_region": null,
                 "ipv4": null, "ipv6": null, "connected_address": null, "connected_tls": null, "agent_version": null,
                 "update_channel": "default", "auto_update_mode": "default", "default_update_channel": "stable",
                 "default_auto_update": true, "reported_update_channel": null, "reported_auto_update": null,
-                "update_error": null, "force_update_disabled": true,
-                "remote_uninstall_disabled": false, "uninstall_pending": false, "uninstall_error": null,
-                "supports_terminal": false, "supports_large_packet": false, "enable_ddns": false,
-                "ddns_profile_ids": [], "ddns_domain_override": null, "hidden_for_guest": false,
+                "update_error": null, "force_update_disabled": null,
+                "remote_uninstall_disabled": null, "uninstall_pending": false, "uninstall_error": null,
+                "supports_terminal": null, "supports_large_packet": null, "hidden_for_guest": false,
                 "private_note": "", "public_note": "", "region_manual": null, "region_detected": null,
                 "region_ip": null, "region_checked_at": null
             })
@@ -590,27 +559,24 @@ mod tests {
             assert_eq!(status, StatusCode::NOT_FOUND);
         }
         let path = "/api/v1/servers/3";
-        let (status, invalid) = app.request(&app.admin, "PATCH", path, json!({
-            "weight": "9", "name": " ", "region_manual": "XK", "ddns_profile_ids": [0],
-            "ddns_domain_override": {"1": "example.com"}, "public_note": {"planDataMod": {"trafficType": "out"}}
-        })).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(invalid["error"]["fields"].as_object().unwrap().len(), 6);
         let (status, invalid) = app
             .request(
                 &app.admin,
                 "PATCH",
                 path,
                 json!({
-                    "ddns_domain_override": {"1": ["example.com"]}
+                    "weight": "9", "name": " ", "region_manual": "XK",
+                    "public_note": {"planDataMod": {"trafficType": "out"}}
                 }),
             )
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(
-            invalid["error"]["fields"]["ddns_domain_override"],
-            "invalid_reference"
-        );
+        assert_eq!(invalid["error"]["fields"].as_object().unwrap().len(), 4);
+        let (status, ignored) = app
+            .request(&app.admin, "PATCH", path, json!({"unknown_field": true}))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(ignored["data"].get("unknown_field").is_none());
         let note = "{\"billingDataMod\":{\"startDate\":\"2024-02-29\",\"endDate\":\"0000-00-00\"}, \"planDataMod\":{\"IPv6\":\"1\"}}";
         let (status, updated) = app.request(&app.admin, "PATCH", path, json!({
             "region_manual": "TW", "name": "updated", "weight": 12, "hidden_for_guest": true,

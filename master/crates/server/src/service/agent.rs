@@ -296,7 +296,6 @@ struct OutboundFrame {
 
 struct ActiveConnection {
     conn_id: u64,
-    update_state: Option<pikalot_protocol::UpdateState>,
     port: u16,
     uninstall_blocked: bool,
     outbound: mpsc::Sender<OutboundFrame>,
@@ -315,6 +314,7 @@ struct ProbeConnection {
 
 struct LiveEntry {
     state: NodeLiveState,
+    report: node::NodeReport,
     dirty: bool,
     last_conn_id: Option<u64>,
     config_write: Arc<tokio::sync::Mutex<()>>,
@@ -467,14 +467,69 @@ impl AgentHub {
         let _ = self.inner.update_policy_changes.send(Some(id));
     }
 
-    pub(super) fn reported_update_state(&self, id: i64) -> Option<pikalot_protocol::UpdateState> {
+    pub(super) fn node_report(&self, id: i64) -> Option<node::NodeReport> {
         self.inner
             .hub_state
             .read()
             .unwrap()
-            .connections
+            .states
             .get(&id)
-            .and_then(|connection| connection.update_state.clone())
+            .map(|entry| entry.report.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_node_report(&self, id: i64, update: impl FnOnce(&mut node::NodeReport)) {
+        update(
+            &mut self
+                .inner
+                .hub_state
+                .write()
+                .unwrap()
+                .states
+                .get_mut(&id)
+                .unwrap()
+                .report,
+        );
+    }
+
+    pub(super) fn large_packet_support(&self) -> std::collections::BTreeMap<i64, bool> {
+        self.inner
+            .hub_state
+            .read()
+            .unwrap()
+            .states
+            .iter()
+            .filter_map(|(&id, entry)| {
+                entry
+                    .report
+                    .supports_large_packet
+                    .map(|supports| (id, supports))
+            })
+            .collect()
+    }
+
+    pub(super) fn fill_upgrade_report(&self, target: &mut node::NodeUpgradeTarget) {
+        if let Some(report) = self.node_report(target.id) {
+            target.agent_version = report.agent_version;
+            target.protocol_version = report.protocol_version;
+            target.force_update_disabled = report.force_update_disabled == Some(true);
+        }
+    }
+
+    pub(super) fn update_node_report<T>(
+        &self,
+        node_id: i64,
+        conn_id: u64,
+        update: impl FnOnce(&mut node::NodeReport) -> T,
+    ) -> Option<T> {
+        self.inner
+            .hub_state
+            .write()
+            .unwrap()
+            .states
+            .get_mut(&node_id)
+            .filter(|entry| entry.last_conn_id == Some(conn_id))
+            .map(|entry| update(&mut entry.report))
     }
 
     pub(super) async fn save_node_update_channel(
@@ -664,7 +719,6 @@ impl AgentHub {
     /// 启动时从数据库恢复离线节点的 `last_seen_at` 与 `last_metrics`。
     pub async fn load_from_db(&self) -> CoreResult<()> {
         let persisted = node::load_node_states(&self.inner.database).await?;
-        let master_version = self.master_protocol_version();
         let mut guard = self.inner.hub_state.write().unwrap();
         for item in persisted {
             guard.states.entry(item.id).or_insert_with(|| LiveEntry {
@@ -672,12 +726,13 @@ impl AgentHub {
                     node_id: item.id,
                     uuid: item.uuid,
                     connected: false,
-                    protocol_version: item.protocol_version,
-                    protocol_matched: item.protocol_version == Some(master_version),
+                    protocol_version: None,
+                    protocol_matched: false,
                     last_seen_at: item.last_seen_at,
                     metrics: item.last_metrics,
                 },
                 dirty: false,
+                report: node::NodeReport::default(),
                 last_conn_id: None,
                 config_write: Arc::default(),
             });
@@ -781,10 +836,13 @@ impl AgentHub {
             node::update_config_disable_flags(
                 &self.inner.database,
                 node_id,
-                force_update_disabled,
                 remote_uninstall_disabled,
             )
             .await?;
+            self.update_node_report(node_id, conn_id, |report| {
+                report.force_update_disabled = Some(force_update_disabled);
+                report.remote_uninstall_disabled = Some(remote_uninstall_disabled);
+            });
         }
         Ok(())
     }
@@ -1382,7 +1440,6 @@ impl AgentHub {
                 registered.id,
                 ActiveConnection {
                     conn_id,
-                    update_state: None,
                     port,
                     uninstall_blocked,
                     outbound,
@@ -1412,10 +1469,17 @@ impl AgentHub {
                         metrics: registered.last_metrics.clone(),
                     },
                     dirty: true,
+                    report: node::NodeReport::default(),
                     last_conn_id: None,
                     config_write: Arc::default(),
                 });
             entry.last_conn_id = Some(conn_id);
+            entry.report.agent_version = Some(hello.agent_version.clone());
+            entry.report.protocol_version = Some(hello.protocol_version);
+            entry.report.connected_address = Some(hello.server_address.clone());
+            entry.report.connected_tls = Some(hello.tls);
+            entry.report.force_update_disabled = Some(hello.force_update_disabled);
+            entry.report.remote_uninstall_disabled = Some(hello.remote_uninstall_disabled);
             entry.state.connected = true;
             entry.state.protocol_version = Some(hello.protocol_version);
             entry.state.protocol_matched = protocol_matched;
@@ -1454,9 +1518,6 @@ impl AgentHub {
     }
 
     fn unregister_connection(&self, node_id: i64, uuid: String, conn_id: u64) {
-        self.inner
-            .relays
-            .disconnect_nat_connection(node_id, conn_id);
         self.inner
             .relays
             .disconnect_mcp_connection(node_id, conn_id);
@@ -2157,14 +2218,10 @@ async fn handle_uplink_payload(
     match payload {
         Payload::UpdateState(state) => {
             if update_channels::valid_channel(&state.channel) {
-                let mut guard = hub.inner.hub_state.write().unwrap();
-                if let Some(connection) = guard
-                    .connections
-                    .get_mut(&node_id)
-                    .filter(|connection| connection.conn_id == conn_id)
-                {
-                    connection.update_state = Some(state);
-                }
+                hub.update_node_report(node_id, conn_id, |report| {
+                    report.update_channel = Some(state.channel);
+                    report.automatic = Some(state.automatic);
+                });
             }
             return;
         }
@@ -2188,7 +2245,9 @@ async fn handle_uplink_payload(
                 AgentResultPayload::UninstallResult(result.clone()),
             );
             if let Some(handler) = hub.inner.uninstall_handler.get() {
-                handler.handle_uninstall_result(hub, node_id, &result).await;
+                handler
+                    .handle_uninstall_result(hub, node_id, conn_id, &result)
+                    .await;
             }
             return;
         }
@@ -2215,24 +2274,21 @@ async fn handle_uplink_payload(
                     if !hub_check.is_active_connection(node_id, conn_id) {
                         return Ok(false);
                     }
-                    let previously_supported: bool = tx.query_row(
-                        "SELECT supports_large_packet FROM nodes WHERE id = ?1",
-                        [node_id],
-                        |row| row.get(0),
-                    )?;
-                    node::update_host_info_in_tx(
-                        tx,
-                        node_id,
-                        &stored,
-                        supports_terminal,
-                        supports_large_packet,
-                        received_at,
-                    )?;
-                    Ok(previously_supported != supports_large_packet)
+                    node::update_host_info_in_tx(tx, node_id, &stored, received_at)?;
+                    Ok(true)
                 })
                 .await
             {
-                Ok(true) => hub.node_monitoring_changed(node_id),
+                Ok(true) => {
+                    let changed = hub.update_node_report(node_id, conn_id, |report| {
+                        report.supports_terminal = Some(supports_terminal);
+                        report.supports_large_packet.replace(supports_large_packet)
+                            != Some(supports_large_packet)
+                    });
+                    if changed == Some(true) {
+                        hub.node_monitoring_changed(node_id);
+                    }
+                }
                 Ok(false) => {}
                 Err(error) => tracing::error!(node_id, %error, "持久化 HostInfo 失败"),
             }
@@ -2260,6 +2316,8 @@ async fn handle_uplink_payload(
                 return;
             }
             let selected_ip = geo::select_ip(ipv4.as_deref(), ipv6.as_deref(), use_ipv6_for_region);
+            let reported_ipv4 = ipv4.clone();
+            let reported_ipv6 = ipv6.clone();
             let hub_check = hub.clone();
             match hub
                 .inner
@@ -2288,10 +2346,17 @@ async fn handle_uplink_payload(
                 })
                 .await
             {
-                Ok(Some(change)) if change.changed => {
-                    hub.emit_public_ip_changed(node_id, conn_id, change, received_at);
+                Ok(Some(change)) => {
+                    hub.update_node_report(node_id, conn_id, |report| {
+                        report.ipv4 = reported_ipv4;
+                        report.ipv6 = reported_ipv6;
+                        report.use_ipv6_for_region = Some(use_ipv6_for_region);
+                    });
+                    if change.changed {
+                        hub.emit_public_ip_changed(node_id, conn_id, change, received_at);
+                    }
                 }
-                Ok(_) => {}
+                Ok(None) => {}
                 Err(error) => {
                     tracing::error!(node_id, %error, "持久化 PublicIp 失败");
                 }

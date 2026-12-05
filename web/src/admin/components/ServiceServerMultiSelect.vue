@@ -43,7 +43,7 @@ const selectedItems = computed(() => {
     return {
       id,
       name: found ? found.name : `#${id}`,
-      supports_large_packet: found ? found.supports_large_packet : true,
+      supports_large_packet: found ? found.supports_large_packet : null,
     }
   })
 })
@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
             <span class="pk-multi-select__option-name">{{ option.name }}</span>
             <span class="pk-multi-select__option-id">#{{ option.id }}</span>
             <span
-              v-if="highlightUnsupportedLargePacket && !option.supports_large_packet"
+              v-if="highlightUnsupportedLargePacket && option.supports_large_packet === false"
               class="pk-multi-select__option-warn"
             >
               {{ t('services.unsupportedLargePacket') }}

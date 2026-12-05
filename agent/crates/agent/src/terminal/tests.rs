@@ -8,7 +8,6 @@ async fn open(control: &mut Peer, token: &str, cols: Option<u32>, rows: Option<u
             kind: StreamKind::Terminal as i32,
             cols,
             rows,
-            local_address: None,
         }),
     )
     .await;

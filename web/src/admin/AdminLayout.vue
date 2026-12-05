@@ -460,9 +460,9 @@ defineExpose({
 
 .pk-admin-container {
   width: 100%;
-  max-width: calc(var(--pk-container-admin) + var(--pk-space-6) * 2);
+  max-width: var(--pk-container-admin);
   margin: 0 auto;
-  padding: 0 var(--pk-space-6);
+  padding: 0 var(--pk-space-4);
 }
 
 .pk-admin-header {
@@ -768,10 +768,6 @@ defineExpose({
 }
 
 @media (max-width: 889px) {
-  .pk-admin-container {
-    padding: 0 var(--pk-space-4);
-  }
-
   .pk-admin-header__middle {
     grid-template-columns: minmax(0, 1fr);
     justify-items: start;

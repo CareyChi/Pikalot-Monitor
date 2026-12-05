@@ -27,7 +27,6 @@ function createDefaultSwitches(): NodeConfigSwitchMap {
     disable_auto_update: false,
     disable_command_execute: false,
     disable_force_update: false,
-    disable_nat: false,
     disable_probe: false,
     disable_remote_uninstall: false,
     temperature: false,

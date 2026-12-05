@@ -336,7 +336,6 @@ config_fields! {
     disable_auto_update: bool,
     disable_command_execute: bool,
     disable_force_update: bool,
-    disable_nat: bool,
     disable_probe: bool,
     disable_remote_uninstall: bool,
     temperature: bool,

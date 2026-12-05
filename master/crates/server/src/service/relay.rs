@@ -1,7 +1,5 @@
 mod mcp;
-mod nat;
 pub(super) use mcp::{McpFile, MCP_TEXT_LIMIT};
-pub(super) use nat::{NatFailure, NatLease, NatTunnel};
 
 use super::{
     account::{ApiAuth, AuthContext, TokenAccess},
@@ -48,7 +46,6 @@ pub(super) struct Relays {
     registry: Arc<Mutex<Registry>>,
     tasks: TaskTracker,
     node_wait: Duration,
-    nat_wait: Duration,
     browser_wait: Duration,
     token_ttl: Duration,
 }
@@ -59,7 +56,6 @@ impl Default for Relays {
             registry: Arc::default(),
             tasks: TaskTracker::new(),
             node_wait: Duration::from_secs(10),
-            nat_wait: Duration::from_secs(30),
             browser_wait: Duration::from_secs(30),
             token_ttl: TOKEN_TTL,
         }
@@ -71,7 +67,6 @@ struct Registry {
     stopped: bool,
     sessions: HashMap<String, Entry>,
     tokens: HashMap<String, String>,
-    nats: HashMap<String, nat::NatEntry>,
     mcps: HashMap<String, mcp::McpEntry>,
 }
 
@@ -205,10 +200,6 @@ impl Relays {
             |entry| entry.relay.node_id == node_id,
             ErrorCode::NodeOffline,
         );
-        registry.revoke_nat(
-            |entry| entry.session.node_id == node_id,
-            ErrorCode::NodeOffline,
-        );
         registry.revoke_mcp(
             |entry| entry.session.node_id == node_id,
             ErrorCode::NodeOffline,
@@ -221,10 +212,6 @@ impl Relays {
             |entry| entry.endpoints().any(|endpoint| ips.contains(&endpoint.ip)),
             ErrorCode::Blocked,
         );
-        registry.revoke_nat(
-            |entry| entry.endpoints().any(|endpoint| ips.contains(&endpoint.ip)),
-            ErrorCode::Blocked,
-        );
         registry.revoke_mcp(
             |entry| entry.endpoints().any(|endpoint| ips.contains(&endpoint.ip)),
             ErrorCode::Blocked,
@@ -234,10 +221,6 @@ impl Relays {
     pub(super) fn disconnect_port(&self, port: u16) {
         let mut registry = self.registry.lock().unwrap();
         registry.revoke(
-            |entry| entry.endpoints().any(|endpoint| endpoint.port == port),
-            ErrorCode::NodeOffline,
-        );
-        registry.revoke_nat(
             |entry| entry.endpoints().any(|endpoint| endpoint.port == port),
             ErrorCode::NodeOffline,
         );
@@ -286,7 +269,6 @@ impl Relays {
         let mut registry = self.registry.lock().unwrap();
         registry.stopped = true;
         registry.revoke(|_| true, ErrorCode::NodeOffline);
-        registry.revoke_nat(|_| true, ErrorCode::NodeOffline);
         registry.revoke_mcp(|_| true, ErrorCode::NodeOffline);
         self.tasks.close();
     }
@@ -297,9 +279,7 @@ impl Relays {
 
     pub(super) fn stream_error(&self, node: i64, connection: u64, error: StreamError) {
         let mut registry = self.registry.lock().unwrap();
-        if registry.mcp_error(node, connection, &error)
-            || registry.nat_error(node, connection, &error)
-        {
+        if registry.mcp_error(node, connection, &error) {
             return;
         }
         let Some(id) = registry.tokens.get(&error.token).cloned() else {
@@ -504,16 +484,13 @@ async fn create(
         .filter(|&id| id > 0)
         .ok_or_else(node_missing)?;
     auth.require_nodes(&[node_id])?;
-    let supports_terminal: bool = ctx
-        .auth
+    ctx.auth
         .database()
         .read(move |db| {
             Ok(db
-                .query_row(
-                    "SELECT supports_terminal FROM nodes WHERE id = ?1",
-                    [node_id],
-                    |row| row.get(0),
-                )
+                .query_row("SELECT id FROM nodes WHERE id = ?1", [node_id], |row| {
+                    row.get::<_, i64>(0)
+                })
                 .optional()?)
         })
         .await
@@ -523,7 +500,14 @@ async fn create(
         &ctx.hub,
         node_id,
         || false,
-        || kind != StreamKind::Terminal || supports_terminal,
+        || {
+            kind != StreamKind::Terminal
+                || ctx
+                    .hub
+                    .node_report(node_id)
+                    .and_then(|report| report.supports_terminal)
+                    == Some(true)
+        },
     )?;
     let relays = ctx.hub.relays().clone();
     let token = account::random_token_hex().map_err(database_error)?;
@@ -579,7 +563,6 @@ async fn create(
         kind: kind.into(),
         cols,
         rows,
-        local_address: None,
     };
     // 先登记再复查，覆盖认证读与提交后回收回调之间的间隔。
     tokio::select! {
@@ -661,10 +644,6 @@ pub(super) async fn node_ws(
     ctx: RequestContext,
 ) -> Result<Response, ApiError> {
     let relays = ctx.hub.relays().clone();
-    let is_nat = relays.registry.lock().unwrap().nats.contains_key(&token);
-    if is_nat {
-        return relays.accept_nat(ctx, token, ws).await;
-    }
     let is_mcp = relays.registry.lock().unwrap().mcps.contains_key(&token);
     if is_mcp {
         return relays.accept_mcp(ctx, token, ws).await;

@@ -5,7 +5,11 @@ use crate::{
 };
 use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt, net::IpAddr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    net::IpAddr,
+};
 use tokio::sync::broadcast;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,7 +227,7 @@ impl ServiceConfig {
     fn validate(
         &self,
         connection: &Connection,
-        nodes: &BTreeMap<i64, bool>,
+        nodes: &BTreeSet<i64>,
         access: &NodeAccess,
     ) -> Result<()> {
         let mut fields = BTreeMap::new();
@@ -263,7 +267,7 @@ impl ServiceConfig {
                 fields.insert(field.into(), "invalid".into());
             }
         }
-        if !self.server_ids.iter().all(|id| nodes.contains_key(id)) {
+        if !self.server_ids.iter().all(|id| nodes.contains(id)) {
             fields.insert("server_ids".into(), "invalid_reference".into());
         }
         if let Some(id) = self.notification_group_id {
@@ -359,16 +363,14 @@ fn read_service(row: &Row<'_>) -> Result<MonitoringService> {
     })
 }
 
-fn owner_nodes(connection: &Connection, scope: Option<i64>) -> Result<BTreeMap<i64, bool>> {
+fn owner_nodes(connection: &Connection, scope: Option<i64>) -> Result<BTreeSet<i64>> {
     let sql = match scope {
-        Some(_) => "SELECT id, supports_large_packet FROM nodes WHERE owner_id = ?1",
-        None => "SELECT id, supports_large_packet FROM nodes",
+        Some(_) => "SELECT id FROM nodes WHERE owner_id = ?1",
+        None => "SELECT id FROM nodes",
     };
     let mut query = connection.prepare(sql)?;
     let nodes = query
-        .query_map(rusqlite::params_from_iter(scope), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
+        .query_map(rusqlite::params_from_iter(scope), |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(nodes)
 }
@@ -383,16 +385,21 @@ fn service_owner_scope(connection: &Connection, id: i64) -> Result<Option<i64>> 
 }
 
 impl MonitoringService {
-    fn derive(&mut self, default_size: i64, nodes: &BTreeMap<i64, bool>) {
+    fn derive(&mut self, default_size: i64, nodes: &BTreeSet<i64>, support: &BTreeMap<i64, bool>) {
         self.effective_packet_size = self.config.packet_size.unwrap_or(default_size);
         self.unsupported_server_ids = nodes
             .iter()
-            .filter_map(|(&id, &supports)| (!supports && self.config.covers(id)).then_some(id))
+            .copied()
+            .filter(|id| support.get(id) == Some(&false) && self.config.covers(*id))
             .collect();
     }
 }
 
-pub async fn list(database: &Database, scope: Option<i64>) -> Result<Vec<MonitoringService>> {
+pub async fn list(
+    database: &Database,
+    scope: Option<i64>,
+    support: BTreeMap<i64, bool>,
+) -> Result<Vec<MonitoringService>> {
     database
         .read(move |connection| {
             let tx = connection.unchecked_transaction()?;
@@ -417,7 +424,7 @@ pub async fn list(database: &Database, scope: Option<i64>) -> Result<Vec<Monitor
                         entry.insert(owner_nodes(&tx, scope)?)
                     }
                 };
-                service.derive(default_size, nodes);
+                service.derive(default_size, nodes, &support);
                 services.push(service);
             }
             Ok(services)
@@ -473,9 +480,20 @@ pub async fn save(
     config: ServiceConfig,
     now: i64,
 ) -> Result<MonitoringService> {
-    save_with_completion(database, events, write, NodeAccess::All, config, now, || {}).await
+    save_with_completion(
+        database,
+        events,
+        write,
+        NodeAccess::All,
+        config,
+        now,
+        BTreeMap::new(),
+        || {},
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn save_with_completion(
     database: &Database,
     events: &MonitoringEvents,
@@ -483,6 +501,7 @@ pub async fn save_with_completion(
     access: NodeAccess,
     mut config: ServiceConfig,
     now: i64,
+    support: BTreeMap<i64, bool>,
     after_commit: impl FnOnce() + Send + 'static,
 ) -> Result<MonitoringService> {
     events.write(database, MonitoringEvent::Changed, move |tx| {
@@ -547,7 +566,7 @@ pub async fn save_with_completion(
             tx.last_insert_rowid()
         };
         let mut service = find(tx, id, None)?;
-        service.derive(default_size, &nodes);
+        service.derive(default_size, &nodes, &support);
         Ok(service)
     }, after_commit)
     .await
@@ -613,7 +632,11 @@ pub(crate) const PROBE_COVERAGE: &str =
     )";
 
 /// 返回节点适用的配置。调度器在实际下发前判断在线与协议状态。
-pub async fn probes_for_node(database: &Database, node_id: i64) -> Result<Vec<ScheduledProbe>> {
+pub async fn probes_for_node(
+    database: &Database,
+    node_id: i64,
+    supports_large_packet: Option<bool>,
+) -> Result<Vec<ScheduledProbe>> {
     database
         .read(move |connection| {
             let tx = connection.unchecked_transaction()?;
@@ -629,7 +652,7 @@ pub async fn probes_for_node(database: &Database, node_id: i64) -> Result<Vec<Sc
             let probes = query
                 .query_map([node_id], |row| {
                     let mode: Option<String> = row.get(4)?;
-                    let large_packet = match mode.as_deref() {
+                    let large_packet = supports_large_packet != Some(false) && match mode.as_deref() {
                         Some("default") => default_mode == ProbeMode::Large,
                         Some("large") => true,
                         _ => false,
@@ -641,7 +664,6 @@ pub async fn probes_for_node(database: &Database, node_id: i64) -> Result<Vec<Sc
                         target: row.get(2)?,
                         interval_secs: row.get(3)?,
                         large_packet,
-                        // 不支持大包的节点仍接收相同参数，由节点端执行小包。
                         packet_size: large_packet.then_some(size_override.unwrap_or(size)),
                     })
                 })?

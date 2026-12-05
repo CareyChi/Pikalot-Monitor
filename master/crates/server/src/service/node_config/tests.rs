@@ -179,16 +179,23 @@ impl TestServer {
     }
 
     async fn flags(&self, id: i64) -> (bool, bool) {
-        self.db
+        let force = self
+            .hub
+            .node_report(id)
+            .and_then(|report| report.force_update_disabled)
+            == Some(true);
+        let remote = self
+            .db
             .read(move |conn| {
                 Ok(conn.query_row(
-                "SELECT force_update_disabled, remote_uninstall_disabled FROM nodes WHERE id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?)
+                    "SELECT remote_uninstall_disabled FROM nodes WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )?)
             })
             .await
-            .unwrap()
+            .unwrap();
+        (force, remote)
     }
 
     async fn shutdown(self) {
@@ -290,7 +297,7 @@ async fn reads_and_writes_config_and_persists_flags_after_save() {
                 "report_interval_secs": 1, "ip_report_period_secs": 30,
                 "disk_allowlist": ["/data"], "nic_allowlist": {"eth0": false},
                 "disable_auto_update": false, "disable_command_execute": true,
-                "disable_force_update": false, "disable_nat": false, "disable_probe": false,
+                "disable_force_update": false, "disable_probe": false,
                 "disable_remote_uninstall": false, "temperature": false,
                 "skip_connection_count": false, "skip_process_count": false, "debug": false,
                 "update_channel": "default", "default_update_channel": "stable"

@@ -14,6 +14,11 @@ import { text as t } from '../../copy'
 import { PkButton } from '../../ui'
 import type { InstallCommandOs } from '../servers'
 
+defineProps<{
+  /** 仅 supports_terminal 为 true 时可用；未知与不支持同样禁用 */
+  terminalEnabled: boolean
+}>()
+
 const emit = defineEmits<{
   terminal: []
   config: []
@@ -46,6 +51,7 @@ const emit = defineEmits<{
       >
         <DropdownMenuItem
           class="pk-row-menu__item"
+          :disabled="!terminalEnabled"
           @select="emit('terminal')"
         >
           <span class="pk-row-menu__item-main">
@@ -148,6 +154,11 @@ const emit = defineEmits<{
 .pk-row-menu__item[data-highlighted],
 .pk-row-menu__item[data-state='open'] {
   background-color: var(--pk-hover-bg);
+}
+
+.pk-row-menu__item[data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .pk-row-menu__item-main {

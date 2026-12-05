@@ -294,7 +294,7 @@ async fn node_update_policy_is_delivered_and_reported_state_is_independent() {
     )
     .await;
     let id = server.hub.snapshot_states()[0].node_id;
-    assert!(server.hub.reported_update_state(id).is_none());
+    assert!(server.hub.node_report(id).unwrap().update_channel.is_none());
     update_channels::save(&server.db, None, Some("dev".into()), None, Some(false))
         .await
         .unwrap();
@@ -310,7 +310,10 @@ async fn node_update_policy_is_delivered_and_reported_state_is_independent() {
     };
     client_send(&mut socket, Payload::UpdateState(actual.clone())).await;
     timeout(Duration::from_secs(3), async {
-        while server.hub.reported_update_state(id) != Some(actual.clone()) {
+        while !server.hub.node_report(id).is_some_and(|report| {
+            report.update_channel.as_deref() == Some(actual.channel.as_str())
+                && report.automatic == Some(actual.automatic)
+        }) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -341,8 +344,137 @@ async fn node_update_policy_is_delivered_and_reported_state_is_independent() {
         server.hub.now_ms(),
     );
     assert_eq!(node.update_channel, "stable");
-    assert_eq!(node.reported_update_channel.as_deref(), Some("dev"));
-    assert_eq!(node.reported_auto_update, Some(false));
+    assert_eq!(node.report.update_channel.as_deref(), Some("dev"));
+    assert_eq!(node.report.automatic, Some(false));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn api23_retains_node_reports_until_master_restart() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    let server = TestServer::start(AgentConfig::default()).await;
+    let now = server.hub.now_ms();
+    let session = pikalot_core::account::login(&server.db, "admin", "adminpass", "127.0.0.1", now)
+        .await
+        .unwrap();
+    let uuid = "550e8400-e29b-41d4-a716-446655440298";
+    let mut socket = monitor_node(&server, uuid, master_protocol_version()).await;
+    let id = server.hub.snapshot_states()[0].node_id;
+    let read = |hub: AgentHub, path: String| {
+        let app = crate::service::server_management::mount(Router::new())
+            .layer(Extension(hub))
+            .layer(Extension(AuthContext::with_clock(
+                server.db.clone(),
+                Arc::new(move || now),
+            )))
+            .layer(Extension(http::ClientIp("127.0.0.1".parse().unwrap())));
+        let request = Request::builder()
+            .uri(path)
+            .header("cookie", format!("pikalot_session={}", session.token))
+            .body(Body::empty())
+            .unwrap();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+
+    client_send(
+        &mut socket,
+        Payload::HostInfo(HostInfo {
+            platform: "Debian".into(),
+            platform_version: "12".into(),
+            cpu_model: "CPU".into(),
+            cpu_cores: 2,
+            mem_total: 2048,
+            disk_total: 10240,
+            supports_terminal: true,
+            supports_large_packet: false,
+            ..HostInfo::default()
+        }),
+    )
+    .await;
+    client_send(
+        &mut socket,
+        Payload::PublicIp(PublicIp {
+            ipv4: Some("192.0.2.10".into()),
+            ipv6: Some("2001:db8::10".into()),
+            use_ipv6_for_region: true,
+        }),
+    )
+    .await;
+    client_send(
+        &mut socket,
+        Payload::UpdateState(pikalot_protocol::UpdateState {
+            channel: "dev".into(),
+            automatic: false,
+        }),
+    )
+    .await;
+    timeout(Duration::from_secs(3), async {
+        while server.hub.node_report(id).unwrap().update_channel.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let reported = json!({
+        "agent_version": "0.1.0",
+        "protocol_version": master_protocol_version(),
+        "ipv4": "192.0.2.10",
+        "ipv6": "2001:db8::10",
+        "use_ipv6_for_region": true,
+        "connected_address": "example.com:8008",
+        "connected_tls": false,
+        "supports_terminal": true,
+        "supports_large_packet": false,
+        "force_update_disabled": false,
+        "remote_uninstall_disabled": false,
+        "reported_update_channel": "dev",
+        "reported_auto_update": false,
+    });
+
+    let list = read(server.hub.clone(), "/api/v1/servers".into()).await;
+    assert_eq!(list["data"][0]["online"], json!(true));
+    for (key, value) in reported.as_object().unwrap() {
+        assert_eq!(list["data"][0].get(key), Some(value), "{key}");
+    }
+
+    let mut target = node::load_upgrade_target(&server.db, id)
+        .await
+        .unwrap()
+        .unwrap();
+    server.hub.fill_upgrade_report(&mut target);
+    assert_eq!(target.agent_version.as_deref(), Some("0.1.0"));
+    assert_eq!(target.protocol_version, Some(master_protocol_version()));
+
+    assert!(server.hub.disconnect_node(id));
+    assert!(client_recv_payload(&mut socket).await.is_none());
+    server
+        .clock
+        .fetch_add(ONLINE_THRESHOLD_MS + 1, Ordering::SeqCst);
+    let path = "/api/v1/servers".to_owned();
+    let offline = read(server.hub.clone(), path.clone()).await;
+    assert_eq!(offline["data"][0]["online"], json!(false));
+    for (key, value) in reported.as_object().unwrap() {
+        assert_eq!(offline["data"][0].get(key), Some(value), "{key}");
+    }
+
+    let restarted = AgentHub::new(server.db.clone());
+    restarted.load_from_db().await.unwrap();
+    let fresh = read(restarted, path).await;
+    for key in reported.as_object().unwrap().keys() {
+        assert_eq!(fresh["data"][0].get(key), Some(&Value::Null), "{key}");
+    }
     server.shutdown().await;
 }
 
@@ -671,7 +803,9 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
     let old = next_probe(&mut socket).await;
     assert!(stored_probes(&server).await.is_empty());
     assert_eq!(
-        monitoring::list(&server.db, None).await.unwrap()[0]
+        monitoring::list(&server.db, None, server.hub.large_packet_support())
+            .await
+            .unwrap()[0]
             .certificate
             .as_ref()
             .unwrap()
@@ -691,7 +825,9 @@ async fn monitor_probe_results_keep_partial_group_across_reconnect_and_reject_ol
     let third = next_probe(&mut socket).await;
     assert_eq!(stored_probes(&server).await, vec![(last_ts, 20.0)]);
     assert_eq!(
-        monitoring::list(&server.db, None).await.unwrap()[0]
+        monitoring::list(&server.db, None, server.hub.large_packet_support())
+            .await
+            .unwrap()[0]
             .certificate
             .as_ref()
             .unwrap()
@@ -2205,20 +2341,13 @@ async fn serial_auth_registration_and_node_deletion() {
         other => panic!("expected [Online(new), Online(reconnect)], got {other:?}"),
     }
 
-    let (db_ver, db_addr, db_disabled): (String, String, bool) = server
-        .db
-        .read(move |conn| {
-            Ok(conn.query_row(
-                "SELECT agent_version, connected_address, force_update_disabled FROM nodes WHERE id = ?1",
-                [id_b],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?)
-        })
-        .await
-        .unwrap();
-    assert_eq!(db_ver, "0.2.0");
-    assert_eq!(db_addr, "example.com:9009");
-    assert!(!db_disabled);
+    let report = server.hub.node_report(id_b).unwrap();
+    assert_eq!(report.agent_version.as_deref(), Some("0.2.0"));
+    assert_eq!(
+        report.connected_address.as_deref(),
+        Some("example.com:9009")
+    );
+    assert_eq!(report.force_update_disabled, Some(false));
 
     server.shutdown().await;
 }
@@ -2319,8 +2448,6 @@ async fn flush_mutex_monotonic_last_seen_and_two_phase_metrics_sink() {
             virtualization: None,
             boot_time: 1_700_000_000_000,
         },
-        false,
-        false,
         5000,
     )
     .await
