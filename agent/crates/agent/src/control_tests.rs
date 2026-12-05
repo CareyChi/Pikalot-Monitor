@@ -640,6 +640,43 @@ fn envelope_ignores_unknown_payloads_and_rejects_multiple_known_payloads() {
     assert!(decode(&[0x12, 0x02, 0x08, 0x01, 0x1a, 0x00]).is_err());
 }
 
+#[test]
+fn decode_rejects_multiple_payloads_including_update_state() {
+    let update_policy = Envelope {
+        payload: Some(Payload::UpdatePolicy(pikalot_protocol::UpdatePolicy {
+            channel: "stable".into(),
+            github_mirrors: Vec::new(),
+            automatic: Some(true),
+        })),
+    }
+    .encode_to_vec();
+    let update_state = Envelope {
+        payload: Some(Payload::UpdateState(pikalot_protocol::UpdateState {
+            channel: "stable".into(),
+            automatic: true,
+        })),
+    }
+    .encode_to_vec();
+
+    let mut policy_then_state = update_policy.clone();
+    policy_then_state.extend_from_slice(&update_state);
+    assert!(decode(&policy_then_state).is_err());
+
+    let mut state_then_policy = update_state.clone();
+    state_then_policy.extend_from_slice(&update_policy);
+    assert!(decode(&state_then_policy).is_err());
+
+    let mut duplicate_state = update_state.clone();
+    duplicate_state.extend_from_slice(&update_state);
+    assert!(decode(&duplicate_state).is_err());
+
+    assert!(matches!(
+        decode(&update_policy),
+        Ok(Some(Payload::UpdatePolicy(policy)))
+            if policy.channel == "stable" && policy.automatic == Some(true)
+    ));
+}
+
 async fn get_config(peer: &mut Peer, request_id: u64) -> ConfigData {
     send(peer, Payload::ConfigGet(ConfigGet { request_id })).await;
     let Payload::ConfigData(result) = read(peer).await else {

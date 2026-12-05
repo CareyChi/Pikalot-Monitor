@@ -2557,7 +2557,7 @@ fn decode_envelope(bytes: &[u8]) -> Result<Option<Payload>, String> {
     let mut has_payload = false;
     while !fields.is_empty() {
         let (tag, wire) = encoding::decode_key(&mut fields).map_err(|e| e.to_string())?;
-        if matches!(tag, 1..=7 | 20..=35) {
+        if matches!(tag, 1..=7 | 20..=36) {
             if has_payload {
                 return Err("Envelope 包含多条消息".into());
             }
@@ -2567,6 +2567,30 @@ fn decode_envelope(bytes: &[u8]) -> Result<Option<Payload>, String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(Envelope::decode(bytes).map_err(|e| e.to_string())?.payload)
+}
+
+#[cfg(test)]
+#[test]
+fn decode_envelope_counts_update_state_as_payload() {
+    let metrics = Envelope {
+        payload: Some(Payload::Metrics(Metrics::default())),
+    }
+    .encode_to_vec();
+    let update_state = Envelope {
+        payload: Some(Payload::UpdateState(pikalot_protocol::UpdateState {
+            channel: "dev".into(),
+            automatic: true,
+        })),
+    }
+    .encode_to_vec();
+    let mut frame = metrics;
+    frame.extend_from_slice(&update_state);
+
+    assert_eq!(decode_envelope(&frame), Err("Envelope 包含多条消息".into()));
+    assert!(matches!(
+        decode_envelope(&update_state),
+        Ok(Some(Payload::UpdateState(state))) if state.channel == "dev" && state.automatic
+    ));
 }
 
 async fn run_cancellable_write<F, E>(

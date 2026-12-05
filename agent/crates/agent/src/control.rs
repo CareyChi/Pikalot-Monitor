@@ -416,7 +416,7 @@ fn decode(bytes: &[u8]) -> Result<Option<Payload>, AgentError> {
     let mut has_payload = false;
     while !fields.is_empty() {
         let (tag, wire) = encoding::decode_key(&mut fields)?;
-        if matches!(tag, 1..=7 | 20..=35) {
+        if matches!(tag, 1..=7 | 20..=36) {
             if has_payload {
                 return Err("Envelope 包含多条消息".into());
             }
