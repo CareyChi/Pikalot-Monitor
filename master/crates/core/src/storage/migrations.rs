@@ -129,6 +129,8 @@ mod tests {
                 (8, "hide_footer"),
                 (9, "remove_language"),
                 (10, "default_probe_mode"),
+                (11, "default_probe_interval"),
+                (12, "update_channels"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -166,6 +168,8 @@ mod tests {
                 (8, "hide_footer".to_owned()),
                 (9, "remove_language".to_owned()),
                 (10, "default_probe_mode".to_owned()),
+                (11, "default_probe_interval".to_owned()),
+                (12, "update_channels".to_owned()),
             ]
         );
 

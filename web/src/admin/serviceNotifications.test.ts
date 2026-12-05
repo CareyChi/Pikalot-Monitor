@@ -24,7 +24,7 @@ vi.mock('reka-ui', async (importOriginal) => {
 
 const pageHttp = { get: vi.fn(), post: vi.fn(), put: vi.fn() }
 vi.mock('./http', () => ({ useAdminHttp: () => pageHttp }))
-const defaults = { default_packet_size: 1200, default_probe_mode: 'large' as const }
+const defaults = { default_packet_size: 1200, default_probe_mode: 'large' as const, default_probe_interval_secs: 30 }
 const group = { id: 3, owner_id: 1, name: 'Example group', notification_ids: [], created_at: 0, updated_at: 0 }
 
 function makeService(overrides: Partial<AdminService> = {}): AdminService {
@@ -117,7 +117,7 @@ describe('P5 服务通知和触发字段', () => {
     expect(form).toMatchObject({
       notification_group_id: null, notify_failure: false, max_latency_ms: '0', min_latency_ms: '0',
       notify_latency: false, enable_trigger_tasks: false, failure_task_ids: '', recover_task_ids: '',
-      probe_mode: 'default', packet_size: '', interval_secs: '30', cover: 'exclude',
+      probe_mode: 'default', packet_size: '', interval_secs: '30', use_default_interval: true, cover: 'exclude',
     })
   })
 

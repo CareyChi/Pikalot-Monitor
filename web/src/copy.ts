@@ -393,6 +393,8 @@ const copy: TextTree = {
       deleteNodeDataNow: '立即删除节点数据',
     },
     configDialog: {
+      updateChannel: '更新通道',
+      defaultUpdateChannel: '默认（{channel}）',
       title: '节点配置',
       loading: '正在读取节点配置...',
       loadFailed: '读取失败',
@@ -486,6 +488,7 @@ const copy: TextTree = {
       exclude: '排除特定服务器',
       include: '仅特定服务器',
     },
+    defaultInterval: '系统默认（{seconds} 秒）',
     probeModes: {
       default: '系统默认（{mode}）',
       defaultPlain: '系统默认',
@@ -873,6 +876,12 @@ const copy: TextTree = {
       },
     },
     update: {
+      masterChannel: '主控更新通道',
+      defaultAgentChannel: '节点默认更新通道',
+      channels: { stable: '正式版', dev: 'dev' },
+      githubMirrors: 'GitHub 镜像优先级（仅中国大陆出口）',
+      githubMirrorsPlaceholder: '每行一个 HTTPS 镜像，按从上到下的顺序尝试',
+      saveMirrors: '保存镜像列表',
       title: '主控更新', current: '当前版本', automatic: '自动更新（每 6 小时检查）',
       check: '检测新版本', manual: '手动更新', confirm: '确定更新主控？更新期间面板可能短暂中断。',
       unavailable: '升级服务未安装，请先通过管理脚本升级主控。',
@@ -897,6 +906,7 @@ const copy: TextTree = {
       agentTls: '节点使用 TLS',
       defaultPacketSize: '默认大包尺寸（字节）',
       defaultProbeMode: '默认探测方式',
+      defaultProbeInterval: '默认探测间隔（秒）',
       dispatchTimeoutSecs: '下发无响应超时（秒）',
       webRealIpHeader: '前端真实 IP 请求头',
       agentRealIpHeader: '节点真实 IP 请求头',
@@ -910,6 +920,7 @@ const copy: TextTree = {
       panelPortRange: '面板服务端口必须为 1–65535 的整数',
       agentAddressFormat: '节点对接地址必须为“域名或 IP:端口”格式且端口在 1–65535 之间',
       defaultPacketSizeRange: '默认大包尺寸必须为 40–1400 的整数',
+      defaultProbeIntervalMin: '默认探测间隔必须为大于等于 1 的整数',
       dispatchTimeoutRange: '下发无响应超时必须为 10–3600 的整数',
     },
     actions: {

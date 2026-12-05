@@ -645,7 +645,7 @@ describe('图表与定时器/观察器资源释放', () => {
     expect(plot.series[1]?.scale).toBe('loss')
     expect(plot.series[1]?.stroke).toBe('transparent')
     expect(plot.series[1]?.width).toBe(0)
-    expect(plot.series[1]?.fill).toBe('rgba(234, 179, 8, 0.25)')
+    expect(plot.series[1]?.fill).toBe('rgba(234, 179, 8, 0.65)')
     expect(plot.series[2]?.scale).toBe('y')
     expect(plot.series[2]?.stroke).toBe('#2563eb')
     expect(plot.axes[2]?.scale).toBe('loss')

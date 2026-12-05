@@ -292,7 +292,8 @@ async fn reads_and_writes_config_and_persists_flags_after_save() {
                 "disable_auto_update": false, "disable_command_execute": true,
                 "disable_force_update": false, "disable_nat": false, "disable_probe": false,
                 "disable_remote_uninstall": false, "temperature": false,
-                "skip_connection_count": false, "skip_process_count": false, "debug": false
+                "skip_connection_count": false, "skip_process_count": false, "debug": false,
+                "update_channel": "default", "default_update_channel": "stable"
             }})
         )
     );

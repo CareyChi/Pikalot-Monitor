@@ -40,6 +40,7 @@ export interface SystemSettingsResponse {
   dashboard_custom_code: string
   default_packet_size: number
   default_probe_mode: ProbeMode
+  default_probe_interval_secs: number
   dispatch_timeout_secs: number
   web_real_ip_header: string
   web_use_direct_ip: boolean
@@ -113,6 +114,7 @@ export interface SettingsFormState {
   agent_tls: boolean
   default_packet_size: string
   default_probe_mode: ProbeMode
+  default_probe_interval_secs: string
   dispatch_timeout_secs: string
   web_real_ip_header: string
   web_use_direct_ip: boolean
@@ -281,6 +283,10 @@ function commaValues(value: string): string[] {
 
 export function validateP5Settings(form: SettingsFormState, t: (key: string) => string): Record<string, string> {
   const errors: Record<string, string> = {}
+  const interval = form.default_probe_interval_secs.trim()
+  if (!/^\d+$/.test(interval) || !Number.isSafeInteger(Number(interval)) || Number(interval) < 1) {
+    errors.default_probe_interval_secs = t('settings.validation.defaultProbeIntervalMin')
+  }
   if (normalizeCallbackHost(form.oauth2_callback_host) === null) errors.oauth2_callback_host = t('settingsP5.validation.callbackHost')
   if (commaValues(form.reserved_hosts).some((host) => normalizeSettingHostname(host) === null)) {
     errors.reserved_hosts = t('settingsP5.validation.reservedHosts')
@@ -306,6 +312,7 @@ function buildSystemSettingsPayload(
     dashboard_custom_code: form.dashboard_custom_code,
     default_packet_size: defaultPacketSize,
     default_probe_mode: normalizeProbeMode(form.default_probe_mode),
+    default_probe_interval_secs: Number(form.default_probe_interval_secs),
     dispatch_timeout_secs: dispatchTimeoutSecs,
     web_real_ip_header: form.web_real_ip_header,
     web_use_direct_ip: form.web_use_direct_ip,
@@ -330,6 +337,7 @@ function isSystemSettingsChanged(
     saved.dashboard_custom_code !== next.dashboard_custom_code ||
     saved.default_packet_size !== next.default_packet_size ||
     saved.default_probe_mode !== next.default_probe_mode ||
+    saved.default_probe_interval_secs !== next.default_probe_interval_secs ||
     saved.dispatch_timeout_secs !== next.dispatch_timeout_secs ||
     saved.web_real_ip_header !== next.web_real_ip_header ||
     saved.web_use_direct_ip !== next.web_use_direct_ip ||
@@ -380,6 +388,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     agent_tls: false,
     default_packet_size: String(DEFAULT_PACKET_SIZE),
     default_probe_mode: 'small',
+    default_probe_interval_secs: '30',
     dispatch_timeout_secs: '60',
     web_real_ip_header: '',
     web_use_direct_ip: true,
@@ -457,6 +466,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
       dashboard_custom_code: settings.dashboard_custom_code,
       default_packet_size: settings.default_packet_size,
       default_probe_mode: normalizeProbeMode(settings.default_probe_mode),
+      default_probe_interval_secs: settings.default_probe_interval_secs,
       dispatch_timeout_secs: settings.dispatch_timeout_secs,
       web_real_ip_header: settings.web_real_ip_header,
       web_use_direct_ip: settings.web_use_direct_ip,
@@ -480,6 +490,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
     form.dashboard_custom_code = savedSettings.value.dashboard_custom_code
     form.default_packet_size = String(savedSettings.value.default_packet_size)
     form.default_probe_mode = savedSettings.value.default_probe_mode
+    form.default_probe_interval_secs = String(savedSettings.value.default_probe_interval_secs)
     form.dispatch_timeout_secs = String(savedSettings.value.dispatch_timeout_secs)
     form.web_real_ip_header = savedSettings.value.web_real_ip_header
     form.web_use_direct_ip = savedSettings.value.web_use_direct_ip
@@ -634,6 +645,7 @@ export function createSettingsController(options: SettingsControllerOptions) {
       dashboard_custom_code: updated.dashboard_custom_code,
       default_packet_size: updated.default_packet_size,
       default_probe_mode: normalizeProbeMode(updated.default_probe_mode),
+      default_probe_interval_secs: updated.default_probe_interval_secs,
       dispatch_timeout_secs: updated.dispatch_timeout_secs,
       web_real_ip_header: updated.web_real_ip_header,
       web_use_direct_ip: updated.web_use_direct_ip,

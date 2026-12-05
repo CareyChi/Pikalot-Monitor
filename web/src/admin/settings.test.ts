@@ -68,6 +68,7 @@ function makeSystemSettings(
     dashboard_custom_code: '<style>.dash{}</style>',
     default_packet_size: 1200,
     default_probe_mode: 'large',
+    default_probe_interval_secs: 30,
     dispatch_timeout_secs: 60,
     web_real_ip_header: 'X-Forwarded-For',
     web_use_direct_ip: true,
@@ -190,6 +191,7 @@ interface SettingsPageSetupState {
     agent_address: string
     default_packet_size: string
     default_probe_mode: 'large' | 'small'
+    default_probe_interval_secs: string
     dispatch_timeout_secs: string
   }
 }
@@ -481,6 +483,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       dashboard_custom_code: '<style>.dash{}</style>',
       default_packet_size: 1200,
       default_probe_mode: 'large',
+      default_probe_interval_secs: 30,
       dispatch_timeout_secs: 60,
       web_real_ip_header: 'X-Forwarded-For',
       web_use_direct_ip: true,
@@ -524,6 +527,7 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       makeSystemSettings({
         default_packet_size: 800,
         default_probe_mode: 'small',
+        default_probe_interval_secs: 2,
       }),
     )
 
@@ -545,6 +549,10 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
     expect(http.patch).not.toHaveBeenCalled()
 
     ctrl.form.default_packet_size = '800'
+    ctrl.form.default_probe_interval_secs = '0'
+    expect(await ctrl.submitForm()).toBe(false)
+    expect(ctrl.fieldErrors.value.default_probe_interval_secs).toContain('1')
+    ctrl.form.default_probe_interval_secs = '2'
     ctrl.form.default_probe_mode = 'small'
     expect(await ctrl.submitForm()).toBe(true)
     expect(http.patch).toHaveBeenCalledWith(
@@ -552,10 +560,12 @@ describe('保存路径、弹窗分支与端口监听失败处理', () => {
       expect.objectContaining({
         default_packet_size: 800,
         default_probe_mode: 'small',
+        default_probe_interval_secs: 2,
       }),
     )
     expect(ctrl.savedSettings.value?.default_packet_size).toBe(800)
     expect(ctrl.savedSettings.value?.default_probe_mode).toBe('small')
+    expect(ctrl.savedSettings.value?.default_probe_interval_secs).toBe(2)
     expect(onToast).toHaveBeenCalledWith('保存成功', 'success')
     ctrl.dispose()
   })

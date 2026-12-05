@@ -6,6 +6,15 @@
 
 脚本从仓库实时获取并在内存中执行，不保存到本地。安装完成后输入 `pika` 打开程序内置管理菜单。更新旧版时也可直接使用以下命令，不依赖旧版管理脚本。
 
+指定本次更新的 GitHub 镜像（域名或 HTTPS URL）：
+
+```bash
+pika upgrade master --proxy mirror.example.com
+pika upgrade agent --proxy https://mirror.example.com/
+```
+
+指定后，版本查询、管理脚本、安装包和校验文件均通过该镜像获取。直接运行管理脚本也支持 `--proxy`；Windows 使用 `pika upgrade agent --proxy mirror.example.com`。旧版 `pika` 内置加载器不支持指定首次脚本下载地址时，先使用下方在线更新命令，并给脚本传入 `--proxy`。
+
 ### Linux
 
 使用 root 的 Bash 终端。Alpine Linux 先执行：
@@ -43,7 +52,7 @@ s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/s
 GitHub 镜像
 
 ```bash
-s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade master --proxy gh-proxy.org
 ```
 
 **卸载**
@@ -87,7 +96,7 @@ s=$(curl -fsSL https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/s
 GitHub 镜像
 
 ```bash
-s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent
+s=$(curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh) && bash -n <<< "$s" && bash <(printf '%s\n' "$s") upgrade agent --proxy gh-proxy.org
 ```
 
 **卸载**
@@ -133,7 +142,7 @@ GitHub 原链
 GitHub 镜像
 
 ```powershell
-& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent') }
+& { . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString((iwr -UseBasicParsing -EA Stop 'https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))); Invoke-PikalotMain -CliArgs @('upgrade','agent','--proxy','gh-proxy.org') }
 ```
 
 **卸载**

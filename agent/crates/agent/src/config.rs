@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use pikalot_protocol::NodeConfig;
+use pikalot_protocol::{NodeConfig, UpdatePolicy};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -189,6 +189,23 @@ impl Config {
     /// 返回随下发配置变化的日志过滤条件。
     pub fn log_filter(&self) -> impl Fn(&tracing::Metadata<'_>) -> bool + Send + Sync + 'static {
         log_filter(Arc::clone(&self.log_debug))
+    }
+
+    pub(crate) fn cache_update_policy(&self, policy: &UpdatePolicy) -> Result<(), AgentError> {
+        if !matches!(policy.channel.as_str(), "stable" | "dev") {
+            return Err("节点更新通道无效".into());
+        }
+        let mirrors = crate::github::normalize_mirrors(policy.github_mirrors.clone())?;
+        let mut content = format!("{}\n", policy.channel);
+        for mirror in mirrors {
+            content.push_str(&mirror);
+            content.push('\n');
+        }
+        let path = self.path.with_file_name("update-policy");
+        if fs::read_to_string(&path).as_deref().ok() != Some(content.as_str()) {
+            write_config(&path, &content, path.is_file())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn read_node_config(&self) -> Result<NodeConfig, AgentError> {

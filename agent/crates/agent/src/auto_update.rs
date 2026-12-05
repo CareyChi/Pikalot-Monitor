@@ -69,18 +69,25 @@ async fn find_target(
     download_base: &str,
     current: &str,
     channel: &str,
+    mirrors: &[String],
 ) -> Result<Option<String>, AgentError> {
     let (current_base, current_dev) = parse_version(current).ok_or("当前程序版本号格式无效")?;
     let client = reqwest::Client::builder()
         .user_agent("Pikalot-Agent")
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
         .retry(reqwest::retry::never())
         .build()?;
+    let prefixes = crate::github::prefixes_for(&client, api_base, mirrors).await;
     let dev = channel == "dev";
     let mut best = None;
     for page in 1.. {
-        let url = format!("{api_base}/releases?per_page={PAGE_SIZE}&page={page}");
-        let releases: Vec<Release> =
-            fetch_json(&client, &url, "发布列表", 16 * 1024 * 1024).await?;
+        let client = &client;
+        let releases: Vec<Release> = crate::github::try_prefixes(&prefixes, |prefix| async move {
+            let url = format!("{prefix}{api_base}/releases?per_page={PAGE_SIZE}&page={page}");
+            fetch_json(client, &url, "发布列表", 16 * 1024 * 1024).await
+        })
+        .await?;
         let last_page = releases.len() < PAGE_SIZE;
         for release in releases {
             if release.draft || release.prerelease != dev {
@@ -120,7 +127,12 @@ async fn find_target(
     }
 
     let url = release_url(download_base, &version, "agent-manifest.json")?;
-    let manifest: Manifest = fetch_json(&client, &url, "agent-manifest.json", 1024 * 1024).await?;
+    let manifest: Manifest = crate::github::try_prefixes(&prefixes, |prefix| {
+        let url = format!("{prefix}{url}");
+        let client = &client;
+        async move { fetch_json(client, &url, "agent-manifest.json", 1024 * 1024).await }
+    })
+    .await?;
     if manifest.version != version {
         return Err("节点端发布清单版本不一致".into());
     }
@@ -183,13 +195,19 @@ async fn check(lifecycle: &Arc<LifecycleManager>, session: &Session, channel: &s
         return;
     }
 
+    let policy = session.update_policy();
+    let (channel, mirrors) = match &policy {
+        Some(policy) => (policy.channel.as_str(), policy.github_mirrors.clone()),
+        None => (channel, vec![crate::github::DEFAULT_MIRROR.into()]),
+    };
     let target = timeout(
-        CHECK_TIMEOUT,
+        CHECK_TIMEOUT.saturating_mul(mirrors.len().max(1) as u32),
         find_target(
             lifecycle.release_api(),
             lifecycle.download_base(),
             lifecycle.current_version(),
             channel,
+            &mirrors,
         ),
     )
     .await;

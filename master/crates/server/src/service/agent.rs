@@ -33,12 +33,14 @@ use pikalot_core::{
         NodeMetrics, PreAuthOutcome, PublicIpChange, RegisteredNode, StoredHostInfo,
     },
     node_management,
+    settings::update_channels,
     storage::{Database, Result as CoreResult},
 };
 use pikalot_protocol::{
     envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
     Hello, HostInfo, Metrics, OpenStream, ProbeResult, PublicIp, Reject, RejectReason, StreamError,
-    StreamErrorCode, TaskErrorCode, TaskResult, UninstallResult, UpdateResult, Welcome,
+    StreamErrorCode, TaskErrorCode, TaskResult, UninstallResult, UpdatePolicy, UpdateResult,
+    Welcome,
 };
 use prost::{encoding, Message as _};
 use std::{
@@ -343,6 +345,7 @@ struct AgentHubInner {
     uuid_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     events: broadcast::Sender<NodeEvent>,
     results: broadcast::Sender<AgentResult>,
+    update_policy_changes: broadcast::Sender<Option<i64>>,
     task_results: task_channel::TaskReplies,
     probe_results: OnceLock<mpsc::Sender<super::probe_scheduler::ReceivedProbe>>,
     monitoring_events: OnceLock<pikalot_core::monitoring::MonitoringEvents>,
@@ -423,6 +426,7 @@ impl AgentHub {
                 uuid_locks: Mutex::new(HashMap::new()),
                 events,
                 results,
+                update_policy_changes: broadcast::channel(64).0,
                 task_results: task_channel::TaskReplies::default(),
                 probe_results: OnceLock::new(),
                 monitoring_events: OnceLock::new(),
@@ -452,6 +456,28 @@ impl AgentHub {
 
     pub fn config(&self) -> &AgentConfig {
         &self.inner.config
+    }
+
+    pub(super) fn notify_update_policy(&self) {
+        let _ = self.inner.update_policy_changes.send(None);
+    }
+
+    pub(super) async fn save_node_update_channel(
+        &self,
+        id: i64,
+        selection: String,
+    ) -> CoreResult<()> {
+        update_channels::save_node(&self.inner.database, id, selection).await?;
+        let _ = self.inner.update_policy_changes.send(Some(id));
+        Ok(())
+    }
+
+    async fn update_policy(&self, id: i64) -> CoreResult<UpdatePolicy> {
+        let settings = update_channels::load_node(&self.inner.database, id).await?;
+        Ok(UpdatePolicy {
+            channel: settings.effective().to_owned(),
+            github_mirrors: settings.github_mirrors,
+        })
     }
 
     pub fn master_protocol_version(&self) -> u32 {
@@ -1859,6 +1885,7 @@ async fn handle_probe(
         &mut socket,
         Payload::Welcome(Welcome {
             protocol_version: hub.master_protocol_version(),
+            update_policy: None,
         }),
         write_timeout,
         None,
@@ -1913,11 +1940,21 @@ async fn handle_control(
     let write_timeout = hub.config().write_timeout;
     let node_id = registered.id;
     let uuid = registered.uuid;
+    let mut policy_changes = hub.inner.update_policy_changes.subscribe();
+    let mut policy = match hub.update_policy(node_id).await {
+        Ok(policy) => policy,
+        Err(error) => {
+            tracing::error!(node_id, %error, "读取节点更新策略失败");
+            hub.unregister_connection(node_id, uuid, conn_id);
+            return;
+        }
+    };
 
     if send_envelope(
         &mut socket,
         Payload::Welcome(Welcome {
             protocol_version: master_version,
+            update_policy: Some(policy.clone()),
         }),
         write_timeout,
         Some(&conn_close),
@@ -1960,6 +1997,25 @@ async fn handle_control(
             biased;
             () = conn_close.cancelled() => break,
             () = port_closing.cancelled() => break,
+            change = policy_changes.recv() => {
+                match change {
+                    Ok(Some(id)) if id != node_id => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                    _ => {}
+                }
+                match hub.update_policy(node_id).await {
+                    Ok(next) if next != policy => {
+                        policy = next;
+                        let bytes = Envelope { payload: Some(Payload::UpdatePolicy(policy.clone())) }.encode_to_vec();
+                        if run_cancellable_write(write_timeout, Some(&conn_close), &port_closing, sink.send(Message::Binary(bytes.into()))).await.is_err() {
+                            skip_close_frame = true;
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::error!(node_id, %error, "刷新节点更新策略失败"),
+                }
+            }
             outbound = outbound_rx.recv() => match outbound {
                 Some(frame) => {
                     let write_res = run_cancellable_write(
@@ -2471,7 +2527,7 @@ fn decode_envelope(bytes: &[u8]) -> Result<Option<Payload>, String> {
     let mut has_payload = false;
     while !fields.is_empty() {
         let (tag, wire) = encoding::decode_key(&mut fields).map_err(|e| e.to_string())?;
-        if matches!(tag, 1..=7 | 20..=34) {
+        if matches!(tag, 1..=7 | 20..=35) {
             if has_payload {
                 return Err("Envelope 包含多条消息".into());
             }

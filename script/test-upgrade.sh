@@ -88,7 +88,7 @@ fake_command() {
                 fi
                 ;;
             */nexttrace_linux_amd64) cp -- "$fixture/nexttrace" "$3" ;;
-            https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh|https://gh-proxy.org/https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh)
+            *https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh)
                 case "$scenario" in
                     script-download-failure) return 22 ;;
                     script-invalid) printf '<html>invalid</html>\n' ;;
@@ -288,9 +288,10 @@ run_case() {
     export scenario="$1" component="$2"
     local expected="$3" requested_version="${4:-2.0.0}"
     export test_region="${5:-JP}"
-    local prefix=""
-    if [[ "$test_region" == CN ]]; then prefix="https://gh-proxy.org/"; fi
-    export fixture="$test_dir/$scenario" events="$test_dir/$scenario/events"
+    local prefix="" override="${6:-}"
+    if [[ -n "$override" ]]; then prefix="https://$override/"; elif [[ "$test_region" == CN ]]; then prefix="https://gh-proxy.org/"; fi
+    export fixture="$test_dir/$scenario${override:+-proxy}"
+    export events="$fixture/events"
     local data_dir="$fixture/data dir" db="$fixture/data dir/pikalot.db" history="$fixture/history/pikalot.db"
     local binary="$fixture/opt/$component/pikalot-$component"
     mkdir -p "$fixture/opt/$component" "$fixture/etc" "$data_dir/backup" "$fixture/history"
@@ -397,6 +398,7 @@ EOF
         latest) options=() ;;
         switch-channel|invalid-version) options=(--channel dev) ;;
     esac
+    if [[ -n "$override" ]]; then options+=(--proxy "$override"); fi
     bash "$script_dir/online.sh" upgrade "$component" "${options[@]+"${options[@]}"}" > "$fixture/output" 2>&1 || status=$?
     if [[ "$status" != "$expected" ]]; then
         cat "$fixture/output" >&2
@@ -404,6 +406,11 @@ EOF
         exit 1
     fi
     grep -Fxq "curl ${prefix}https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh" "$events"
+    if [[ -n "$override" ]]; then
+        ! grep -Fq 'curl https://blog.cloudflare.com/cdn-cgi/trace' "$events" || return 1
+        grep -Fxq "curl ${prefix}https://example.com/releases/download/agent-v2.0.0/pikalot-agent-linux-amd64.tar.gz" "$events"
+        grep -Fxq "curl ${prefix}https://example.com/releases/download/agent-v2.0.0/SHA256SUMS" "$events"
+    fi
     if [[ "$scenario" == success ]]; then
         grep -Fxq "curl ${prefix}https://example.com/releases/download/master-v2.0.0/pikalot-master-linux-amd64.tar.gz" "$events"
         grep -Fxq "curl ${prefix}https://example.com/releases/download/master-v2.0.0/SHA256SUMS" "$events"
@@ -532,6 +539,8 @@ EOF
 }
 
 run_case success master 0 2.0.0 CN
+run_case agent-success agent 0
+run_case agent-success agent 0 2.0.0 CN mirror.example.com
 run_case script-download-failure master 4
 run_case script-invalid master 4
 run_case download-failure master 1
@@ -547,7 +556,6 @@ run_case latest agent 0 2.0.0 CN
 run_case switch-channel agent 0
 run_case invalid-version agent 1
 run_case locked master 1
-run_case agent-success agent 0
 run_case agent-failure agent 1
 run_case agent-restarted-success agent 0
 run_case agent-restarted-failure agent 1

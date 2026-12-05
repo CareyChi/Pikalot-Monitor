@@ -1,10 +1,16 @@
 use super::{
     account::AdminUser,
+    agent::AgentHub,
     http::{ok_data, ApiError, ApiJson, ErrorCode},
 };
-use axum::{response::Response, routing::get, Extension, Router};
+use axum::{
+    response::Response,
+    routing::{get, patch},
+    Extension, Router,
+};
+use pikalot_core::{settings::update_channels, storage::Database};
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path, process::Command, time::Duration};
+use std::{fs, io, path::Path, process::Command, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time};
 
 const ROOT: &str = "/opt/pikalot/master-update";
@@ -24,7 +30,20 @@ const OPENRC_UNIT: &str = "/etc/init.d/pikalot-master-update";
 static AUTO_CHANGE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone)]
-pub(super) struct UpdateChannel(pub String);
+pub(super) struct UpdateChannel(pub String, pub Arc<Database>);
+
+fn storage_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
+    tracing::error!(%error, "读取或保存更新设置失败");
+    ApiError::new(ErrorCode::Internal, "更新设置操作失败")
+}
+
+impl UpdateChannel {
+    async fn read(&self) -> Result<update_channels::Channels, ApiError> {
+        update_channels::load(&self.1, self.0.clone())
+            .await
+            .map_err(storage_error)
+    }
+}
 
 pub(super) fn mount(router: Router) -> Router {
     router
@@ -33,12 +52,15 @@ pub(super) fn mount(router: Router) -> Router {
             get(status).patch(set_auto).post(update),
         )
         .route("/api/v1/settings/update/check", get(check))
+        .route("/api/v1/settings/update/channels", patch(set_channels))
 }
 
 #[derive(Serialize)]
 struct UpdateStatus {
     version: &'static str,
     channel: String,
+    default_agent_channel: String,
+    github_mirrors: Vec<String>,
     available: bool,
     automatic: bool,
     automatic_state: &'static str,
@@ -170,17 +192,20 @@ fn automatic_state() -> &'static str {
     }
 }
 
-async fn current(channel: UpdateChannel) -> UpdateStatus {
+async fn current(channel: UpdateChannel) -> Result<UpdateStatus, ApiError> {
+    let channels = channel.read().await?;
     let automatic_state = automatic_state();
     let (available, automatic, state) = tokio::join!(supported(), automatic_enabled(), state(),);
-    UpdateStatus {
+    Ok(UpdateStatus {
         version: crate::PANEL_VERSION,
-        channel: channel.0,
+        channel: channels.master,
+        default_agent_channel: channels.default_agent,
+        github_mirrors: channels.github_mirrors,
         available,
         automatic,
         automatic_state,
         state,
-    }
+    })
 }
 
 async fn require_supported() -> Result<(), ApiError> {
@@ -199,8 +224,68 @@ fn io_error(error: io::Error) -> ApiError {
     ApiError::new(ErrorCode::Internal, "主控升级状态写入失败")
 }
 
-async fn status(_admin: AdminUser, Extension(channel): Extension<UpdateChannel>) -> Response {
-    ok_data(current(channel).await)
+async fn status(
+    _admin: AdminUser,
+    Extension(channel): Extension<UpdateChannel>,
+) -> Result<Response, ApiError> {
+    Ok(ok_data(current(channel).await?))
+}
+
+#[derive(Deserialize)]
+struct ChannelPatch {
+    channel: Option<String>,
+    default_agent_channel: Option<String>,
+    github_mirrors: Option<Vec<String>>,
+}
+
+async fn set_channels(
+    _admin: AdminUser,
+    Extension(channel): Extension<UpdateChannel>,
+    Extension(hub): Extension<AgentHub>,
+    ApiJson(body): ApiJson<ChannelPatch>,
+) -> Result<Response, ApiError> {
+    let mut fields = std::collections::BTreeMap::new();
+    for (name, value) in [
+        ("channel", &body.channel),
+        ("default_agent_channel", &body.default_agent_channel),
+    ] {
+        if value
+            .as_deref()
+            .is_some_and(|value| !update_channels::valid_channel(value))
+        {
+            fields.insert(name.into(), "invalid".into());
+        }
+    }
+    let mirrors = body
+        .github_mirrors
+        .map(crate::github::normalize_mirrors)
+        .transpose()
+        .unwrap_or_else(|_| {
+            fields.insert("github_mirrors".into(), "invalid".into());
+            None
+        });
+    if !fields.is_empty() {
+        return Err(ApiError::validation("请检查更新设置", fields));
+    }
+    let _change = AUTO_CHANGE.try_lock().map_err(|_| auto_busy())?;
+    if body.channel.is_some()
+        && (auto_pending()? || matches!(state().await.as_str(), "pending" | "running"))
+    {
+        return Err(auto_busy());
+    }
+    let notify = body.default_agent_channel.is_some() || mirrors.is_some();
+    update_channels::save(
+        &channel.1,
+        body.channel,
+        body.default_agent_channel,
+        mirrors,
+    )
+    .await
+    .map_err(storage_error)?;
+    if notify {
+        hub.notify_update_policy();
+    }
+    Ok(ok_data(current(channel).await?))
 }
 
 #[derive(Deserialize)]
@@ -242,13 +327,13 @@ async fn set_auto(
                 ));
             }
             if auto_pending()? {
-                return Ok(ok_data(current(channel).await));
+                return Ok(ok_data(current(channel).await?));
             }
         }
     }
     let result = fs::read_to_string(AUTO_RESULT).map_err(io_error)?;
     if result.trim() == expected {
-        let status = current(channel).await;
+        let status = current(channel).await?;
         if status.available
             && status.automatic == body.automatic
             && (body.automatic || !request_pending(automatic_marker())?)
@@ -336,7 +421,7 @@ async fn update(
     create_request(REQUEST, || {
         ApiError::new(ErrorCode::Conflict, "主控升级已在进行")
     })?;
-    Ok(ok_data(current(channel).await))
+    Ok(ok_data(current(channel).await?))
 }
 
 #[derive(Deserialize)]
@@ -397,26 +482,30 @@ async fn check(
         .user_agent("Pikalot-Monitor")
         .build()
         .map_err(upstream)?;
+    let api = "https://api.github.com/repos/CareyChi/Pikalot-Monitor/releases";
+    let channels = channel.read().await?;
+    let prefixes = crate::github::prefixes_for(&client, api, &channels.github_mirrors).await;
     let mut releases = Vec::new();
     for page in 1u32.. {
-        let mut items = client
-            .get("https://api.github.com/repos/CareyChi/Pikalot-Monitor/releases")
-            .query(&[("per_page", 100), ("page", page)])
-            .send()
-            .await
-            .map_err(upstream)?
-            .error_for_status()
-            .map_err(upstream)?
-            .json::<Vec<Release>>()
-            .await
-            .map_err(upstream)?;
+        let client = &client;
+        let mut items = crate::github::try_prefixes(&prefixes, |prefix| async move {
+            client
+                .get(format!("{prefix}{api}?per_page=100&page={page}"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Vec<Release>>()
+                .await
+        })
+        .await
+        .map_err(upstream)?;
         let end = items.len() < 100;
         releases.append(&mut items);
         if end {
             break;
         }
     }
-    let latest = latest_release(&releases, &channel.0);
+    let latest = latest_release(&releases, &channels.master);
     Ok(ok_data(serde_json::json!({
         "latest": latest,
         "update_available": latest.is_some_and(|version| newer(crate::PANEL_VERSION, version)),

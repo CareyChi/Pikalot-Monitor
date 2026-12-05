@@ -518,13 +518,15 @@
 | 任务来源 | N13、N17 |
 | 完成状态 | 未开始 |
 
+读取结果另外包含 `update_channel`（默认 `default`）和 `default_update_channel`（`stable` 或 `dev`），两者为主控持久化的更新设置。
+
 ### API28 修改节点配置
 
 | 项目 | 内容 |
 | --- | --- |
 | 方法与路径 | `PUT /api/v1/servers/<id>/config` |
 | 权限 | 管理员 |
-| 请求 | API27 的全部字段；`report_interval_secs` 整数 1–4；`ip_report_period_secs` 整数 ≥ 30 |
+| 请求 | API27 的节点本机可写字段及可选 `update_channel`（`default`、`stable`、`dev`）；`report_interval_secs` 整数 1–4；`ip_report_period_secs` 整数 ≥ 30 |
 | 响应 | 204 |
 | 错误 | 422：数值超范围或白名单类型错误；§1.9；502：节点保存失败 |
 | 幂等与副作用 | 节点校验并写入本机配置后应用。节点本机禁用项开启后，被禁用的能力随即拒绝新请求。节点回报保存成功后，主控将 `force_update_disabled` 与 `remote_uninstall_disabled` 更新为本次下发配置中的值（[dev-master.md](dev-master.md) §9.1） |
@@ -546,6 +548,10 @@
 | 任务来源 | N13、A02 |
 | 完成状态 | 未开始 |
 
+### 更新通道与 GitHub 镜像
+
+`GET /api/v1/settings/update` 返回主控更新状态，并含 `channel`、`default_agent_channel`、`github_mirrors`。管理员 `PATCH /api/v1/settings/update/channels` 可独立保存这三个字段：两个通道为 `stable` 或 `dev`，镜像为按优先级排列的 HTTPS 域名或 URL 数组（规范化末尾斜线并去重）。节点连接时 `Welcome.update_policy` 携带 `channel`（生效通道）与 `github_mirrors`；配置变化后同一结构经 `UpdatePolicy` 消息下发。旧版本忽略未知字段与消息。节点缓存当前策略供本机管理脚本读取。
+
 ### API30 强制升级
 
 | 项目 | 内容 |
@@ -555,7 +561,7 @@
 | 请求 | `ids` |
 | 响应 | 逐节点结果；`ok` 表示指令已送达 |
 | 错误 | 503 `NODE_RELEASE_UNAVAILABLE`：无法查询节点端发布信息；逐节点 `NODE_RELEASE_UNAVAILABLE`（无对应渠道发布）、`NODE_OFFLINE`、`NODE_DISABLED`、`CONFLICT`（待卸载或卸载中） |
-| 幂等与副作用 | 查询节点端发布列表，按节点当前版本所属渠道选择最新节点端版本，下发 `UpdateAgent`；执行结果经 `UpdateResult` 更新 `update_error` |
+| 幂等与副作用 | 查询节点端发布列表，按节点生效的更新通道选择最新节点端版本，下发 `UpdateAgent`；执行结果经 `UpdateResult` 更新 `update_error` |
 | 任务来源 | N14、M23 |
 | 完成状态 | 未开始 |
 
@@ -695,7 +701,7 @@
 
 分类字段：`operator`（`ct` 电信、`cu` 联通、`cm` 移动、`other` 其他，默认 `other`）；`ip_family`（`ipv4` 默认、`ipv6`）。用于卡片自动分组，旧服务迁移时采用默认值。
 
-对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（整数 ≥ 1，默认 30）；`probe_mode`（`default` 跟随系统默认、`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖管理员可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
+对象：`name`；`weight`（默认 0）；`type`（`http` 默认、`icmp`、`tcp`）；`target`（HTTP 网址、主机名、`主机:端口`）；`interval_secs`（独立间隔，整数 ≥ 1，默认 30）；`use_default_interval`（布尔，默认 false；true 时继承系统间隔）；`probe_mode`（`default` 跟随系统默认、`large`、`small`，仅 `tcp`）；`packet_size`（40–1400 或 `null` 跟随默认）；`cover`（`exclude` 默认，覆盖管理员可操作节点中除所列以外的全部；`include` 仅覆盖所列）；`server_ids`；`hidden_for_guest`；`notification_group_id`；`notify_failure`；`max_latency_ms`、`min_latency_ms`（默认 0）；`notify_latency`；`enable_trigger_tasks`；`failure_task_ids`、`recover_task_ids`。只读字段：`effective_interval_secs`、`effective_packet_size`、`unsupported_server_ids`（覆盖范围内不支持大包的节点）、`certificate`（`not_after`、`issuer`、`sha256`，仅 HTTPS 且已探测到时）。
 
 ### API40 监测服务列表
 
@@ -1078,7 +1084,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 方法与路径 | `GET /api/v1/settings` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `small`）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
+| 响应 | `site_name`、`hide_footer`（布尔，默认 `false`）、`custom_code`、`dashboard_custom_code`、`oauth2_callback_host`、`reserved_hosts`、`default_packet_size`（出厂 1200）、`default_probe_mode`（出厂 `small`）、`default_probe_interval_secs`（正整数，出厂 30）、`dispatch_timeout_secs`（默认 60）、`ddns_dns_servers`、`web_real_ip_header`、`web_use_direct_ip`、`agent_real_ip_header`、`agent_use_direct_ip`、`ip_change_notify`（`enabled`、`cover`（`exclude` 默认、`include`）、`server_ids`、`notification_group_id`、`show_full_ip`）、`mcp_enabled`（默认 `false`）。两个“使用直连 IP”出厂为开启 |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | A05、M13、M22 |
@@ -1093,7 +1099,7 @@ MCP文件资源上限：最多1024张未消费票据，路径及绑定令牌身�
 | 请求 | API61 任意字段子集。连接三项走 API32，主题走 API65 |
 | 响应 | 修改后的设置 |
 | 错误 | 422：`default_packet_size` 不在 40–1400、`dispatch_timeout_secs` 不在 10–3600、DNS 地址非法、请求头名非法，或下列P5字段非法 |
-| 幂等与副作用 | 幂等。默认尺寸只影响跟随默认的监测点（重新下发后生效）；默认探测方式只影响之后新增的监测点；P5设置修改立即生效 |
+| 幂等与副作用 | 幂等。默认尺寸只影响跟随默认的监测点（重新下发后生效）；默认探测方式及间隔影响选择继承的监测点，显式配置不变；P5设置修改立即生效 |
 | 任务来源 | A05、M07、N09 |
 | 完成状态 | 进行中 |
 
@@ -1429,6 +1435,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 32 | `ConfigGet` | 主控 → 节点 |
 | 33 | `ConfigSet` | 主控 → 节点 |
 | 34 | `OpenStream` | 主控 → 节点 |
+| 35 | `UpdatePolicy` | 主控 → 节点 |
 
 #### HostInfo（编号 20，节点 → 主控）
 
@@ -1543,7 +1550,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | --- | --- | --- | --- |
 | 1 | `CONFIG_ERROR_FAILED` | `failed` | 读取节点配置失败 |
 
-`NodeConfig`（`ConfigData.config` 与 `ConfigSet.config` 共用，字段与 [api.md](api.md) API27 一致）：
+`NodeConfig`（`ConfigData.config` 与 `ConfigSet.config` 共用，字段为 API27 的节点本机配置，不含主控持久化的更新通道字段）：
 
 | 字段编号 | 字段 | 类型 | 可选 | 单位 | 含义 |
 | --- | --- | --- | --- | --- | --- |

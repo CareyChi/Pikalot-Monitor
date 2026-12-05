@@ -98,6 +98,7 @@ async fn accept_control(
         &mut peer,
         Payload::Welcome(Welcome {
             protocol_version: registration.protocol_version,
+            update_policy: None,
         }),
     )
     .await;
@@ -137,7 +138,7 @@ async fn samples_local_host_and_metrics_over_loopback() {
         send(
             &mut peer,
             Payload::Welcome(Welcome {
-                protocol_version: registration.protocol_version,
+                protocol_version: registration.protocol_version, update_policy: None,
             }),
         )
         .await;
@@ -230,6 +231,7 @@ async fn switch_persists_then_reports_before_closing_and_connecting_to_new_maste
             &mut probe,
             Payload::Welcome(Welcome {
                 protocol_version: registration.protocol_version,
+                update_policy: None,
             }),
         )
         .await;
@@ -436,6 +438,7 @@ async fn rejects_then_reconnects_and_registers_with_the_actual_version() {
             &mut peer,
             Payload::Welcome(Welcome {
                 protocol_version: version,
+                update_policy: None,
             }),
         )
         .await;
@@ -451,6 +454,7 @@ async fn rejects_then_reconnects_and_registers_with_the_actual_version() {
             &mut peer,
             Payload::Welcome(Welcome {
                 protocol_version: version,
+                update_policy: None,
             }),
         )
         .await;
@@ -478,7 +482,7 @@ async fn different_protocol_versions_preserve_known_messages_and_reject_bad_fram
         let agent = tokio::spawn(run(config, Handler(event_sender)));
         let mut peer = accept(&listener).await;
         let version = hello(&mut peer).await.protocol_version;
-        send(&mut peer, Payload::Welcome(Welcome { protocol_version: version + 1 })).await;
+        send(&mut peer, Payload::Welcome(Welcome { protocol_version: version + 1 , update_policy: None,})).await;
         let session = connected(&mut events).await;
         assert_eq!(session.master_protocol_version(), version + 1);
         assert_eq!(session.send(Payload::Metrics(Metrics::default())).await, Ok(SendOutcome::Queued));
@@ -496,7 +500,7 @@ async fn different_protocol_versions_preserve_known_messages_and_reject_bad_fram
         peer.send(Message::Binary(vec![0x12, 0x02, 0x08].into())).await.unwrap();
         let mut peer = accept(&listener).await;
         hello(&mut peer).await;
-        send(&mut peer, Payload::Welcome(Welcome { protocol_version: version })).await;
+        send(&mut peer, Payload::Welcome(Welcome { protocol_version: version , update_policy: None,})).await;
         connected(&mut events).await;
         send(&mut peer, Payload::SwitchEndpoint(SwitchEndpoint {
             seq: 43, address: "example.com:0".into(), tls: false,
@@ -532,6 +536,7 @@ async fn sends_ping_and_disconnects_when_the_peer_is_silent() {
                 &mut peer,
                 Payload::Welcome(Welcome {
                     protocol_version: version,
+                    update_policy: None,
                 }),
             )
             .await;
@@ -546,6 +551,7 @@ async fn sends_ping_and_disconnects_when_the_peer_is_silent() {
             master_protocol_version: 1,
             sender: Arc::clone(&queue.sender),
             settings: watch::Sender::new(config.node_config()),
+            update_policy: watch::Sender::new(None),
         };
         let (event_sender, _events) = mpsc::unbounded_channel();
         let control = tokio::spawn(async move {
@@ -714,6 +720,7 @@ async fn config_set_is_live_and_preserved_across_endpoint_switch() {
             &mut probe,
             Payload::Welcome(Welcome {
                 protocol_version: registration.protocol_version,
+                update_policy: None,
             }),
         )
         .await;

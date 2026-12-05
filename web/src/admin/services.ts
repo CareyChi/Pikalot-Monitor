@@ -37,6 +37,7 @@ export interface AdminService {
   operator: ServiceOperator
   ip_family: ServiceIpFamily
   interval_secs: number
+  use_default_interval?: boolean
   /** http / icmp 类型后端返回 null */
   probe_mode?: ServiceProbeMode | null
   packet_size?: number | null
@@ -51,6 +52,7 @@ export interface AdminService {
   enable_trigger_tasks: boolean
   failure_task_ids: number[]
   recover_task_ids: number[]
+  effective_interval_secs?: number
   effective_packet_size?: number
   unsupported_server_ids?: number[]
   certificate?: ServiceCertificate | null
@@ -65,6 +67,7 @@ export interface ServiceWritePayload {
   operator: ServiceOperator
   ip_family: ServiceIpFamily
   interval_secs: number
+  use_default_interval?: boolean
   probe_mode?: ServiceProbeMode
   packet_size?: number | null
   cover: ServiceCover
@@ -88,6 +91,7 @@ export interface ServiceFormState {
   operator: ServiceOperator
   ip_family: ServiceIpFamily
   interval_secs: string
+  use_default_interval: boolean
   probe_mode: ServiceProbeMode | ''
   packet_size: string
   cover: ServiceCover
@@ -112,6 +116,7 @@ export interface ServiceServerOption {
 export interface ServiceDefaults {
   default_packet_size: number | null
   default_probe_mode: ProbeMode | null
+  default_probe_interval_secs: number | null
 }
 
 export function createDefaultServiceForm(defaults: ServiceDefaults): ServiceFormState {
@@ -122,7 +127,8 @@ export function createDefaultServiceForm(defaults: ServiceDefaults): ServiceForm
     target: '',
     operator: 'other',
     ip_family: 'ipv4',
-    interval_secs: '30',
+    interval_secs: String(defaults.default_probe_interval_secs ?? 30),
+    use_default_interval: defaults.default_probe_interval_secs !== null,
     probe_mode: defaults.default_probe_mode === null ? '' : 'default',
     packet_size: '',
     cover: 'exclude',
@@ -151,6 +157,7 @@ export function createEditServiceForm(
     operator: service.operator,
     ip_family: service.ip_family,
     interval_secs: String(service.interval_secs),
+    use_default_interval: service.use_default_interval === true,
     probe_mode:
       service.probe_mode ?? (defaults.default_probe_mode === null ? '' : 'default'),
     packet_size: service.packet_size != null ? String(service.packet_size) : '',
@@ -230,7 +237,7 @@ export function validateServiceForm(
     errors.target = t('services.validation.targetTcp')
   }
 
-  if (parsePositiveInteger(form.interval_secs) === null) {
+  if (!form.use_default_interval && parsePositiveInteger(form.interval_secs) === null) {
     errors.interval_secs = t('services.validation.intervalMin')
   }
 
@@ -275,6 +282,7 @@ export function buildServiceWritePayload(form: ServiceFormState): ServiceWritePa
     operator: form.operator,
     ip_family: form.ip_family,
     interval_secs: parsePositiveInteger(form.interval_secs) ?? 30,
+    use_default_interval: form.use_default_interval,
     cover: form.cover,
     server_ids: [...form.server_ids],
     hidden_for_guest: form.hidden_for_guest,
@@ -343,6 +351,7 @@ export function createServicesController(options: ServicesControllerOptions) {
   const defaults = ref<ServiceDefaults>({
     default_packet_size: null,
     default_probe_mode: null,
+    default_probe_interval_secs: null,
   })
   const loading = ref(true)
   const loadError = ref('')
@@ -387,6 +396,7 @@ export function createServicesController(options: ServicesControllerOptions) {
     const settings = await options.http.get<SystemSettingsResponse>('/api/v1/settings')
     return {
       default_packet_size: settings.default_packet_size ?? null,
+      default_probe_interval_secs: settings.default_probe_interval_secs ?? null,
       default_probe_mode:
         settings.default_probe_mode === 'small' || settings.default_probe_mode === 'large'
           ? settings.default_probe_mode

@@ -11,6 +11,7 @@ readonly EXIT_VERIFY=4
 readonly REPO_URL="https://github.com/CareyChi/Pikalot-Monitor"
 readonly REPO_API_URL="https://api.github.com/repos/CareyChi/Pikalot-Monitor"
 GITHUB_PROXY_PREFIX=""
+GITHUB_PROXY_PREFIXES=('')
 GITHUB_PROXY_READY=0
 
 readonly OPT_BASE_DIR="/opt/pikalot"
@@ -144,13 +145,60 @@ write_manager_launcher() {
 set -euo pipefail
 url='https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.sh'
 prefix=''
-if trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then
-    if grep -Fxq 'loc=CN' <<< "$trace"; then prefix='https://gh-proxy.org/'; fi
+proxy=''
+args=()
+while (( $# )); do
+    if [[ "$1" == --proxy ]]; then
+        if [[ -n "$proxy" || $# -lt 2 || ! "$2" =~ ^(https://)?[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?(/[a-zA-Z0-9._~/-]*)?$ ]]; then
+            printf '%s\n' '--proxy 需要一个 HTTPS 镜像域名或 URL，且只能指定一次。' >&2
+            exit 2
+        fi
+        proxy="$2"
+        shift 2
+    else
+        args+=("$1")
+        shift
+    fi
+done
+set -- "${args[@]}"
+if [[ -n "$proxy" && "${1:-}" != install && "${1:-}" != upgrade ]]; then
+    printf '%s\n' '--proxy 仅适用于 install 和 upgrade。' >&2
+    exit 2
+fi
+configured_github_mirrors() {
+    local component="${1:-}" mirrors
+    if [[ -v PIKALOT_GITHUB_MIRRORS ]]; then
+        printf '%s\n' "$PIKALOT_GITHUB_MIRRORS"
+    elif [[ "$component" == master && -x /opt/pikalot/master/pikalot-master ]] &&
+        mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
+        printf '%s\n' "$mirrors"
+    elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
+        tail -n +2 /etc/pikalot/update-policy
+    else
+        printf '%s\n' 'https://gh-proxy.org/'
+    fi
+}
+prefixes=('')
+if [[ -n "$proxy" ]]; then
+    prefix="https://${proxy#https://}"
+    prefixes=("${prefix%/}/")
+elif trace=$(curl -fsSL --connect-timeout 3 --max-time 5 https://blog.cloudflare.com/cdn-cgi/trace); then
+    if grep -Fxq 'loc=CN' <<< "$trace"; then
+        mapfile -t prefixes < <(configured_github_mirrors "${2:-}")
+        if (( ${#prefixes[@]} == 0 )); then prefixes=(''); fi
+    fi
 else
     printf '%s\n' '无法判断公网 IP 地区，直接访问 GitHub。' >&2
 fi
-if ! code=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "${prefix}${url}") ||
-    [[ "$code" != *$'\n# Linux 管理脚本入口。\n'* ]] || ! printf '%s\n' "$code" | /bin/bash -n; then
+loaded=0
+for prefix in "${prefixes[@]}"; do
+    if code=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -H 'Cache-Control: no-cache' -- "${prefix}${url}") &&
+        [[ "$code" == *$'\n# Linux 管理脚本入口。\n'* ]] && printf '%s\n' "$code" | /bin/bash -n; then
+        loaded=1
+        break
+    fi
+done
+if (( loaded == 0 )); then
     printf '%s\n' '管理脚本下载或校验失败' >&2
     exit 4
 fi
@@ -158,6 +206,8 @@ fi
 source <(printf '%s\n' "$code")
 # shellcheck disable=SC2034
 GITHUB_PROXY_PREFIX="$prefix"
+# shellcheck disable=SC2034
+GITHUB_PROXY_PREFIXES=("${prefixes[@]}")
 # shellcheck disable=SC2034
 GITHUB_PROXY_READY=1
 main "$@"
@@ -186,16 +236,44 @@ sync_manager_entry() {
     fi
 }
 
+configured_github_mirrors() {
+    local component="${1:-}" mirrors
+    if [[ -v PIKALOT_GITHUB_MIRRORS ]]; then
+        printf '%s\n' "$PIKALOT_GITHUB_MIRRORS"
+    elif [[ "$component" == master && -x /opt/pikalot/master/pikalot-master ]] &&
+        mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
+        printf '%s\n' "$mirrors"
+    elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
+        tail -n +2 /etc/pikalot/update-policy
+    else
+        printf '%s\n' 'https://gh-proxy.org/'
+    fi
+}
+
 configure_github_proxy() {
     local trace
     GITHUB_PROXY_PREFIX=""
+    GITHUB_PROXY_PREFIXES=('')
     if ! trace="$(curl -fsSL --connect-timeout 3 --max-time 5 -- https://blog.cloudflare.com/cdn-cgi/trace)"; then
         err "无法判断公网 IP 地区，直接访问 GitHub。"
         return
     fi
     if grep -Fxq 'loc=CN' <<< "$trace"; then
-        GITHUB_PROXY_PREFIX="https://gh-proxy.org/"
+        mapfile -t GITHUB_PROXY_PREFIXES < <(configured_github_mirrors "${1:-}")
+        if (( ${#GITHUB_PROXY_PREFIXES[@]} == 0 )); then GITHUB_PROXY_PREFIXES=(''); fi
+        GITHUB_PROXY_PREFIX="${GITHUB_PROXY_PREFIXES[0]}"
     fi
+}
+github_curl() {
+    local url="${!#}" prefix output
+    local -a options=("${@:1:$#-1}")
+    for prefix in "${GITHUB_PROXY_PREFIXES[@]}"; do
+        if output=$(curl "${options[@]}" --connect-timeout 10 --max-time 600 "${prefix}${url}"); then
+            printf '%s' "$output"
+            return 0
+        fi
+    done
+    return 1
 }
 
 check_service_commands() {
@@ -1323,7 +1401,7 @@ resolve_target_version() {
         return 0
     fi
     local json url="${REPO_API_URL}/releases?per_page=100"
-    if ! json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${GITHUB_PROXY_PREFIX}${url}")"; then
+    if ! json="$(github_curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${url}")"; then
         die "$EXIT_FAIL" "获取 ${component} 发布列表失败"
     fi
     local page_json="$json" page=1 count
@@ -1332,7 +1410,7 @@ resolve_target_version() {
             die "$EXIT_FAIL" "解析 ${component} 发布列表失败"
         (( count >= 100 )) || break
         page=$((page + 1))
-        if ! page_json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${GITHUB_PROXY_PREFIX}${url}&page=$page")"; then
+        if ! page_json="$(github_curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Pikalot-Script" "${url}&page=$page")"; then
             die "$EXIT_FAIL" "获取 ${component} 发布列表第 ${page} 页失败"
         fi
         json+=$'\n'"$page_json"
@@ -1414,10 +1492,10 @@ download_and_extract_component() {
     local sums_path="${work_dir}/SHA256SUMS"
     local extract_dir="${work_dir}/extract-${component}"
 
-    if ! curl -fsSL -o "$archive_path" "${GITHUB_PROXY_PREFIX}${asset_url}"; then
+    if ! github_curl -fsSL -o "$archive_path" "${asset_url}"; then
         die "$EXIT_FAIL" "下载 ${asset_url} 失败"
     fi
-    if ! curl -fsSL -o "$sums_path" "${GITHUB_PROXY_PREFIX}${sums_url}"; then
+    if ! github_curl -fsSL -o "$sums_path" "${sums_url}"; then
         die "$EXIT_FAIL" "下载 ${sums_url} 失败"
     fi
     if ! verify_sha256sums "$archive_path" "$sums_path" "$asset"; then
@@ -1446,7 +1524,7 @@ download_and_verify_nexttrace() {
     expected_sha="$(nexttrace_sha256_for_arch "$arch")"
     local out_path="${work_dir}/${asset}"
 
-    if ! curl -fsSL -o "$out_path" "${GITHUB_PROXY_PREFIX}${url}"; then
+    if ! github_curl -fsSL -o "$out_path" "${url}"; then
         die "$EXIT_FAIL" "下载 nexttrace (${url}) 失败"
     fi
     if ! verify_sha256_literal "$out_path" "$expected_sha"; then
@@ -2789,6 +2867,17 @@ cmd_upgrade() {
         (( channel_explicit == 0 )) && [[ "$existing_channel" == stable || "$existing_channel" == dev ]]; then
         channel="$existing_channel"
     fi
+    if (( channel_explicit == 0 )); then
+        if [[ "$component" == master ]]; then
+            local configured_channel
+            if configured_channel="$(run_as_master_user "$bin_dir/$bin_name" update-channel --config "$config" 2>/dev/null)" &&
+                [[ "$configured_channel" == stable || "$configured_channel" == dev ]]; then
+                channel="$configured_channel"
+            fi
+        elif [[ -f "${config%/*}/update-policy" ]]; then
+            IFS= read -r channel < "${config%/*}/update-policy"
+        fi
+    fi
     version_output="$("$bin_dir/$bin_name" --version)" || die "$EXIT_FAIL" "无法读取已安装版本"
     if [[ "$component" == master ]]; then
         current_version="$(awk '/^主控版本: / { print $2; exit }' <<< "$version_output")"
@@ -2811,6 +2900,11 @@ cmd_upgrade() {
     if [[ -z "$target_version" ]]; then
         if [[ -n "$staged_config" ]]; then
             mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
+        fi
+        if [[ "$component" == master ]] && (( channel_explicit == 1 )) &&
+            run_as_master_user "$bin_dir/$bin_name" update-channel --config "$config" >/dev/null 2>&1; then
+            run_as_master_user "$bin_dir/$bin_name" update-channel --config "$config" --channel "$channel" >/dev/null ||
+                die "$EXIT_FAIL" "写入主控更新通道失败"
         fi
         if [[ "$component" == master ]]; then
             if ! install_master_update_service; then
@@ -2900,6 +2994,11 @@ cmd_upgrade() {
     trap '' HUP INT TERM
     if [[ -n "$staged_config" ]]; then
         mv -fT -- "$staged_config" "$config" || die "$EXIT_FAIL" "写入升级渠道失败"
+    fi
+    if [[ "$component" == master ]] && (( channel_explicit == 1 )) &&
+        run_as_master_user "$bin_dir/$bin_name" update-channel --config "$config" >/dev/null 2>&1; then
+        run_as_master_user "$bin_dir/$bin_name" update-channel --config "$config" --channel "$channel" >/dev/null ||
+            die "$EXIT_FAIL" "写入主控更新通道失败"
     fi
     service_stopping=0
     if [[ "$component" == master ]]; then
@@ -3420,12 +3519,42 @@ config_agent_interactive() {
 main() {
     check_bash_version
 
+    local proxy=''
+    local -a args=()
+    while (( $# )); do
+        if [[ "$1" == --proxy ]]; then
+            if [[ -n "$proxy" || $# -lt 2 || ! "$2" =~ ^(https://)?[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?(/[a-zA-Z0-9._~/-]*)?$ ]]; then
+                printf '%s\n' '--proxy 需要一个 HTTPS 镜像域名或 URL，且只能指定一次。' >&2
+                return "$EXIT_ARG"
+            fi
+            proxy="$2"
+            shift 2
+        else
+            args+=("$1")
+            shift
+        fi
+    done
+    set -- "${args[@]}"
+    if [[ -n "$proxy" && "${1:-}" != install && "${1:-}" != upgrade ]]; then
+        printf '%s\n' '--proxy 仅适用于 install 和 upgrade。' >&2
+        return "$EXIT_ARG"
+    fi
+    if [[ -n "$proxy" ]]; then
+        GITHUB_PROXY_PREFIX="https://${proxy#https://}"
+        GITHUB_PROXY_PREFIX="${GITHUB_PROXY_PREFIX%/}/"
+        GITHUB_PROXY_PREFIXES=("$GITHUB_PROXY_PREFIX")
+        GITHUB_PROXY_READY=1
+    fi
     if (( $# == 0 )); then
         die "$EXIT_ARG" "请指定 install、upgrade 或 uninstall 及组件；已安装时输入 pika 打开菜单"
     fi
     case "$1" in
         install|upgrade|--interactive-install)
-            if (( GITHUB_PROXY_READY == 0 )); then configure_github_proxy; fi ;;
+            if (( GITHUB_PROXY_READY == 0 )); then
+                configure_github_proxy "${2:-}"
+            elif [[ -n "$GITHUB_PROXY_PREFIX" && -z "${GITHUB_PROXY_PREFIXES[0]}" ]]; then
+                GITHUB_PROXY_PREFIXES=("$GITHUB_PROXY_PREFIX")
+            fi ;;
     esac
     if [[ "$1" == --interactive-* && $# == 2 && -t 0 && -t 1 ]]; then
         case "$1:$2" in

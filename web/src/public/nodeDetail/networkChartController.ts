@@ -102,7 +102,7 @@ export function createNetworkChartController(
       seriesOpts.push({
         scale: 'loss',
         stroke: 'transparent',
-        fill: withAlpha(lossColor, 0.25),
+        fill: withAlpha(lossColor, 0.65),
         width: 0,
         points: { show: false },
         spanGaps: false,

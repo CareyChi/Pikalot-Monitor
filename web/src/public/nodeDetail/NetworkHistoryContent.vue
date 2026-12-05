@@ -344,7 +344,7 @@ defineExpose({
 }
 
 .pk-net-cell--dimmed {
-  opacity: 0.45;
+  opacity: 0.8;
 }
 
 .pk-net-cell-name {
@@ -442,7 +442,7 @@ defineExpose({
 }
 
 .pk-net-legend-item--dimmed {
-  opacity: 0.45;
+  opacity: 0.8;
 }
 
 .pk-net-legend-swatch {

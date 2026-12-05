@@ -12,7 +12,7 @@ use axum::{
     Router,
 };
 use futures_util::future::join_all;
-use pikalot_core::node;
+use pikalot_core::{node, settings::update_channels};
 use pikalot_protocol::{envelope::Payload, ConfigGet, ConfigSet, NodeConfig};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Map, Value};
@@ -65,7 +65,13 @@ async fn read(
     }
     check_nodes_exist(&context, &[id]).await?;
     let conn_id = config_connection(&hub, id)?;
-    Ok(ok_data(config_json(get_config(&hub, id, conn_id).await?)))
+    let mut data = config_json(get_config(&hub, id, conn_id).await?);
+    let channel = update_channels::load_node(context.database(), id)
+        .await
+        .map_err(channel_error)?;
+    data["update_channel"] = json!(channel.selection);
+    data["default_update_channel"] = json!(channel.default_channel);
+    Ok(ok_data(data))
 }
 
 async fn write(
@@ -209,7 +215,18 @@ async fn write_config(
     .map_err(|error| {
         tracing::error!(node_id = id, %error, "保存节点配置禁用状态失败");
         ApiError::new(ErrorCode::Internal, "保存节点配置禁用状态失败")
-    })
+    })?;
+    if let Some(selection) = &patch.update_channel {
+        hub.save_node_update_channel(id, selection.clone())
+            .await
+            .map_err(channel_error)?;
+    }
+    Ok(())
+}
+
+fn channel_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
+    tracing::error!(%error, "节点更新通道操作失败");
+    ApiError::new(ErrorCode::Internal, "节点更新通道操作失败")
 }
 
 fn upstream_error(message: &str, detail: Option<String>) -> ApiError {
@@ -263,6 +280,7 @@ fn validate(fields: Fields) -> Result<(), ApiError> {
 macro_rules! config_fields {
     ($($name:ident: $ty:ty),+ $(,)?) => {
         struct ConfigPatch {
+            update_channel: Option<String>,
             $($name: Option<$ty>,)+
         }
 
@@ -287,7 +305,12 @@ macro_rules! config_fields {
                 return Err(field_error("config", "invalid"));
             };
             let mut fields = Fields::new();
+            let update_channel = body.remove("update_channel").and_then(|value| match value.as_str() {
+                Some(value) if update_channels::valid_selection(value) => Some(value.to_owned()),
+                _ => { fields.insert(format!("{prefix}update_channel"), "invalid".into()); None }
+            });
             let patch = ConfigPatch {
+                update_channel,
                 $($name: take_field(&mut body, stringify!($name), prefix, &mut fields),)+
             };
             if patch.report_interval_secs.is_some_and(|value| !(1..=4).contains(&value)) {
@@ -296,7 +319,7 @@ macro_rules! config_fields {
             if patch.ip_report_period_secs.is_some_and(|value| value < 30) {
                 fields.insert(format!("{prefix}ip_report_period_secs"), "invalid".into());
             }
-            if !prefix.is_empty() && fields.is_empty() $(&& patch.$name.is_none())+ {
+            if !prefix.is_empty() && fields.is_empty() && patch.update_channel.is_none() $(&& patch.$name.is_none())+ {
                 fields.insert("config".into(), "required".into());
             }
             validate(fields)?;

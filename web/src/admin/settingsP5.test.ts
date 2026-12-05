@@ -37,6 +37,7 @@ function makeSystemSettings(
     dashboard_custom_code: '<style>.dash{}</style>',
     default_packet_size: 1200,
     default_probe_mode: 'large',
+    default_probe_interval_secs: 30,
     dispatch_timeout_secs: 60,
     web_real_ip_header: 'X-Forwarded-For',
     web_use_direct_ip: true,

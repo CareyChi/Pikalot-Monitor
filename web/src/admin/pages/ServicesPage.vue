@@ -276,7 +276,7 @@ defineExpose({
           {{ serviceTypeLabel(service) }}
         </td>
         <td class="pk-col-interval pk-cell-nowrap">
-          {{ service.interval_secs }}
+          {{ service.effective_interval_secs ?? service.interval_secs }}
         </td>
         <td>{{ service.notification_group_id ?? '—' }}</td>
         <td>{{ t(service.enable_trigger_tasks ? 'notifications.yes' : 'notifications.no') }}</td>

@@ -11,7 +11,7 @@ async fn fixture() -> (tempfile::TempDir, Database, MonitoringEvents) {
         tx.execute_batch(
             "INSERT INTO users(id,username,password_hash,role,agent_secret)
              VALUES(1,'admin','fake','admin','admin-fake'),(2,'legacy','fake','member','legacy-fake');
-             INSERT INTO settings(key,value) VALUES('default_packet_size','1200'),('default_probe_mode','\"large\"');
+             INSERT INTO settings(key,value) VALUES('default_packet_size','1200'),('default_probe_mode','\"large\"'),('default_probe_interval_secs','30');
              INSERT INTO nodes(id,uuid,owner_id,name) VALUES(1,'one',2,'one'),(2,'two',1,'two');
              INSERT INTO notification_groups(id,owner_id,name,created_at,updated_at) VALUES(1,2,'legacy group',0,0);
              INSERT INTO tasks(id,owner_id,name,type,command,cover,server_ids,created_at,updated_at)
@@ -350,6 +350,61 @@ async fn inherited_probe_mode_tracks_system_settings_without_overriding_fixed_mo
                 Some(ProbeMode::Large),
                 Some(ProbeMode::Small)
             ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn inherited_probe_interval_tracks_system_settings_and_keeps_explicit_intervals() {
+    let (_dir, db, events) = fixture().await;
+    let mut changes = events.subscribe();
+    for inherit in [true, false] {
+        let saved = save(
+            &db,
+            &events,
+            ServiceWrite::Create { owner_id: 1 },
+            ServiceConfig {
+                name: format!("interval-{inherit}"),
+                target: "https://example.com/".into(),
+                interval_secs: 15,
+                use_default_interval: inherit,
+                ..ServiceConfig::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.config.use_default_interval, inherit);
+        assert_eq!(saved.config.interval_secs, 15);
+        assert_eq!(saved.effective_interval_secs, if inherit { 30 } else { 15 });
+        assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
+    }
+    for interval in [2, 5] {
+        crate::settings::update_system_settings_and_monitoring(
+            &db,
+            serde_json::json!({"default_probe_interval_secs": interval})
+                .as_object()
+                .unwrap()
+                .clone(),
+            events.clone(),
+            |_| Ok(|| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changes.try_recv().unwrap(), MonitoringEvent::Changed);
+        let probes = probes_for_node(&db, 1).await.unwrap();
+        assert_eq!(
+            probes.iter().map(|p| p.interval_secs).collect::<Vec<_>>(),
+            [interval, 15]
+        );
+        assert_eq!(
+            list(&db, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|s| s.effective_interval_secs)
+                .collect::<Vec<_>>(),
+            [interval, 15]
         );
     }
 }

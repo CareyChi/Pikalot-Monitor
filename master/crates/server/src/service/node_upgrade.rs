@@ -73,8 +73,8 @@ impl AgentReleases {
         }
     }
 
-    fn latest(&self, current: &str) -> Option<&str> {
-        let entry = if current.contains('+') {
+    fn latest(&self, channel: &str) -> Option<&str> {
+        let entry = if channel == "dev" {
             &self.dev
         } else {
             &self.stable
@@ -83,20 +83,28 @@ impl AgentReleases {
     }
 }
 
-async fn fetch_agent_releases(api: &str) -> Result<AgentReleases, reqwest::Error> {
+async fn fetch_agent_releases(
+    api: &str,
+    mirrors: &[String],
+) -> Result<AgentReleases, reqwest::Error> {
     let client = reqwest::Client::builder()
         .user_agent("Pikalot-Master")
         .timeout(Duration::from_secs(15))
         .build()?;
+    let prefixes = crate::github::prefixes_for(&client, api, mirrors).await;
     let mut catalog = AgentReleases::default();
     for page in 1.. {
-        let releases = client
-            .get(format!("{api}/releases?per_page=100&page={page}"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Vec<Release>>()
-            .await?;
+        let client = &client;
+        let releases = crate::github::try_prefixes(&prefixes, |prefix| async move {
+            client
+                .get(format!("{prefix}{api}/releases?per_page=100&page={page}"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Vec<Release>>()
+                .await
+        })
+        .await?;
         let last_page = releases.len() < 100;
         for release in releases {
             catalog.add(release);
@@ -351,8 +359,14 @@ async fn force_update(
         }
 
         if releases.is_none() {
+            let mirrors = pikalot_core::settings::update_channels::mirrors(context.database())
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "读取 GitHub 镜像列表失败");
+                    ApiError::new(ErrorCode::Internal, "读取 GitHub 镜像列表失败")
+                })?;
             releases = Some(
-                fetch_agent_releases(&upgrade.inner.release_api)
+                fetch_agent_releases(&upgrade.inner.release_api, &mirrors)
                     .await
                     .map_err(|error| {
                         tracing::warn!(%error, "查询节点端发布列表失败");
@@ -362,7 +376,7 @@ async fn force_update(
         }
         let Some(version) = releases
             .as_ref()
-            .and_then(|catalog| catalog.latest(target.agent_version.as_deref().unwrap_or("")))
+            .and_then(|catalog| catalog.latest(&target.effective_update_channel))
         else {
             results.push(ForceUpdateItem::err(
                 target.id,

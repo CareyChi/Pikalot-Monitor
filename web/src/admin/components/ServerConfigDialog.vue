@@ -5,6 +5,7 @@ import {
   PkButton,
   PkDialog,
   PkInput,
+  PkSelect,
   PkSpinner,
   PkSwitch,
   PkTextarea,
@@ -33,6 +34,12 @@ const cfg = useServerConfig({
     emit('update:open', false)
   },
 })
+
+const channelOptions = computed(() => [
+  { value: 'default', label: t('servers.configDialog.defaultUpdateChannel', { channel: t('settings.update.channels.' + cfg.defaultUpdateChannel.value) }) },
+  { value: 'stable', label: t('settings.update.channels.stable') },
+  { value: 'dev', label: t('settings.update.channels.dev') },
+])
 
 const dialogTitle = computed(() => {
   const base = t('servers.configDialog.title')
@@ -173,6 +180,17 @@ async function onSubmit() {
           :disabled="cfg.submitting.value"
           :placeholder="t('servers.configDialog.nicAllowlistPlaceholder')"
           :error="cfg.fieldErrors.value.nic_allowlist"
+        />
+      </div>
+
+      <div class="pk-config-field">
+        <label class="pk-config-label" for="pk-cfg-update-channel">{{ t('servers.configDialog.updateChannel') }}</label>
+        <PkSelect
+          id="pk-cfg-update-channel"
+          v-model="cfg.updateChannel.value"
+          :options="channelOptions"
+          :disabled="cfg.submitting.value"
+          :error="cfg.fieldErrors.value.update_channel"
         />
       </div>
 

@@ -72,6 +72,7 @@ async fn write_settings(
             "dispatch_timeout_secs" => matches!(value.as_u64(), Some(10..=3600)),
             "default_packet_size" => matches!(value.as_u64(), Some(40..=1400)),
             "default_probe_mode" => matches!(value.as_str(), Some("large" | "small")),
+            "default_probe_interval_secs" => value.as_i64().is_some_and(|seconds| seconds >= 1),
             "web_use_direct_ip" | "agent_use_direct_ip" | "hide_footer" => value.is_boolean(),
             "web_real_ip_header" | "agent_real_ip_header" => value
                 .as_str()
@@ -264,6 +265,7 @@ mod tests {
             "reserved_hosts": [],
             "default_packet_size": 1200,
             "default_probe_mode": "small",
+            "default_probe_interval_secs": 30,
             "dispatch_timeout_secs": 60,
             "ddns_dns_servers": [],
             "web_real_ip_header": "",
@@ -305,6 +307,8 @@ mod tests {
             ("default_packet_size", json!(40.5)),
             ("default_probe_mode", json!("other")),
             ("default_probe_mode", json!("default")),
+            ("default_probe_interval_secs", json!(0)),
+            ("default_probe_interval_secs", json!(1.5)),
             ("panel_port", json!(9000)),
             ("agent_address", json!("example.com:9000")),
             ("agent_tls", json!(true)),
@@ -332,7 +336,7 @@ mod tests {
         let (status, response) = request(
             &router,
             "PATCH",
-            json!({"site_name": "新站点", "hide_footer": true, "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "large"}),
+            json!({"site_name": "新站点", "hide_footer": true, "dispatch_timeout_secs": 120, "default_packet_size": 1400, "default_probe_mode": "large", "default_probe_interval_secs": 2}),
             Some(&admin),
             true,
         )
@@ -344,6 +348,7 @@ mod tests {
         expected["dispatch_timeout_secs"] = json!(120);
         expected["default_packet_size"] = json!(1400);
         expected["default_probe_mode"] = json!("large");
+        expected["default_probe_interval_secs"] = json!(2);
         assert_eq!(
             changes.try_recv().unwrap(),
             pikalot_core::monitoring::MonitoringEvent::Changed

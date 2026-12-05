@@ -773,7 +773,11 @@ impl LifecycleManager {
     fn spawn_update(self: &Arc<Self>, version: String, session: Session, automatic: bool) {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
-            let (status, error) = match manager.execute_update(&version).await {
+            let mirrors = session
+                .update_policy()
+                .map(|policy| policy.github_mirrors)
+                .unwrap_or_else(|| vec![crate::github::DEFAULT_MIRROR.into()]);
+            let (status, error) = match manager.execute_update(&version, &mirrors).await {
                 Ok(process) => {
                     *manager.state.lock().unwrap() = LifecycleState::ApplyingUpdate(process);
                     return;
@@ -799,6 +803,7 @@ impl LifecycleManager {
     async fn execute_update(
         &self,
         version: &str,
+        mirrors: &[String],
     ) -> Result<Box<dyn UpdateProcess>, (UpdateStatus, String)> {
         let asset =
             asset_name().map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
@@ -809,7 +814,7 @@ impl LifecycleManager {
             .resolve_result_file()
             .map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
 
-        let prepared = download_and_prepare(&self.download_base, version, asset)
+        let prepared = download_and_prepare(&self.download_base, version, asset, mirrors)
             .await
             .map_err(|error| match error {
                 PrepareError::Download(msg) => (UpdateStatus::DownloadFailed, msg),
@@ -950,6 +955,7 @@ pub(crate) async fn download_and_prepare(
     download_base: &str,
     version: &str,
     asset_name: &str,
+    mirrors: &[String],
 ) -> Result<PreparedUpdate, PrepareError> {
     let sums_url = release_url(download_base, version, CHECKSUMS_NAME)
         .map_err(|error| PrepareError::Download(error.to_string()))?;
@@ -963,6 +969,22 @@ pub(crate) async fn download_and_prepare(
         .build()
         .map_err(|error| PrepareError::Download(format!("创建下载客户端失败：{error}")))?;
 
+    let prefixes = crate::github::prefixes_for(&client, download_base, mirrors).await;
+    crate::github::try_prefixes(&prefixes, |prefix| {
+        let sums_url = format!("{prefix}{sums_url}");
+        let asset_url = format!("{prefix}{asset_url}");
+        let client = &client;
+        async move { prepare_from_mirror(client, &sums_url, &asset_url, asset_name).await }
+    })
+    .await
+}
+
+async fn prepare_from_mirror(
+    client: &reqwest::Client,
+    sums_url: &str,
+    asset_url: &str,
+    asset_name: &str,
+) -> Result<PreparedUpdate, PrepareError> {
     let staging_dir = tempfile::Builder::new()
         .prefix("pikalot-update-")
         .tempdir()
@@ -971,11 +993,11 @@ pub(crate) async fn download_and_prepare(
     let asset_path = staging_dir.path().join(asset_name);
 
     let (expected_hash, actual_hash) = timeout(DOWNLOAD_TIMEOUT, async {
-        let sums_text = download_text(&client, &sums_url, CHECKSUMS_NAME, CHECKSUMS_LIMIT).await?;
+        let sums_text = download_text(client, sums_url, CHECKSUMS_NAME, CHECKSUMS_LIMIT).await?;
         let expected = parse_sha256sums(&sums_text, asset_name).ok_or_else(|| {
             PrepareError::Verify(format!("SHA256SUMS 中缺少资产 {asset_name} 的摘要"))
         })?;
-        let actual = download_file_and_hash(&client, &asset_url, &asset_path).await?;
+        let actual = download_file_and_hash(client, asset_url, &asset_path).await?;
         Ok::<_, PrepareError>((expected, actual))
     })
     .await

@@ -357,6 +357,7 @@ pub(crate) async fn run(config: Config, path: PathBuf) -> Result<()> {
                 .layer(axum::Extension(oauth))
                 .layer(axum::Extension(master_update::UpdateChannel(
                     config.channel.clone(),
+                    database.clone(),
                 )))
                 .layer(axum::Extension(mcp)),
         );

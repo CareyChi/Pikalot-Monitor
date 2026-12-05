@@ -6,6 +6,8 @@ mod control;
 mod data_stream;
 mod downlink;
 mod file_management;
+#[path = "../../../../script/github.rs"]
+mod github;
 mod lifecycle;
 #[cfg(any(windows, test))]
 mod log_rotate;

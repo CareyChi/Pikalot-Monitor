@@ -7,7 +7,7 @@ use futures_util::{
 use pikalot_protocol::{
     envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
     Hello, NodeConfig, Reject, RejectReason, StreamErrorCode, StreamKind, SwitchEndpoint,
-    UninstallStatus,
+    UninstallStatus, UpdatePolicy, Welcome,
 };
 use prost::{encoding, Message as _};
 use tokio::{
@@ -63,6 +63,7 @@ pub struct Session {
     local_protocol_version: u32,
     sender: Arc<Sender>,
     settings: watch::Sender<NodeConfig>,
+    update_policy: watch::Sender<Option<UpdatePolicy>>,
 }
 
 impl Session {
@@ -76,7 +77,12 @@ impl Session {
             local_protocol_version: 1,
             sender: Queue::default().sender.clone(),
             settings,
+            update_policy: watch::Sender::new(None),
         }
+    }
+
+    pub(crate) fn update_policy(&self) -> Option<UpdatePolicy> {
+        self.update_policy.borrow().clone()
     }
 
     pub fn master_protocol_version(&self) -> u32 {
@@ -195,7 +201,13 @@ pub(crate) async fn run_with_shutdown(
             result = establish(hello, config.insecure_tls) => result,
         };
         let error = match establish_result {
-            Ok((socket, master_version)) => {
+            Ok((socket, welcome)) => {
+                let master_version = welcome.protocol_version;
+                if let Some(policy) = &welcome.update_policy {
+                    if let Err(error) = config.cache_update_policy(policy) {
+                        tracing::warn!(%error, "保存节点更新策略失败");
+                    }
+                }
                 retry = FIRST_RETRY;
                 let queue = Queue::default();
                 let session = Session {
@@ -203,6 +215,7 @@ pub(crate) async fn run_with_shutdown(
                     local_protocol_version: protocol_version,
                     sender: Arc::clone(&queue.sender),
                     settings: settings.clone(),
+                    update_policy: watch::Sender::new(welcome.update_policy),
                 };
                 tracing::info!(master_version, "节点控制连接已建立");
                 handler.connected(&session, &config);
@@ -288,7 +301,7 @@ fn registration(
     }
 }
 
-async fn establish(hello: Hello, insecure_tls: bool) -> Result<(Socket, u32), AgentError> {
+async fn establish(hello: Hello, insecure_tls: bool) -> Result<(Socket, Welcome), AgentError> {
     let url = endpoint(&hello.server_address, hello.tls)?;
     let connector = hello
         .tls
@@ -327,14 +340,14 @@ async fn probe_endpoint(hello: Hello, insecure_tls: bool) -> Result<(), AgentErr
     Ok(())
 }
 
-async fn welcome(stream: &mut Socket) -> Result<u32, AgentError> {
+async fn welcome(stream: &mut Socket) -> Result<Welcome, AgentError> {
     let mut ping = ping_clock();
     loop {
         tokio::select! {
             message = stream.next() => match message.ok_or("主控在握手期间断开")?? {
                 Message::Binary(bytes) => match decode(&bytes)? {
                     Some(Payload::Welcome(welcome)) if welcome.protocol_version > 0 => {
-                        return Ok(welcome.protocol_version);
+                        return Ok(welcome);
                     }
                     Some(Payload::Welcome(_)) => return Err("Welcome 协议版本须大于 0".into()),
                     Some(Payload::Reject(reject)) => return Err(Rejected(reject).into()),
@@ -382,7 +395,7 @@ fn decode(bytes: &[u8]) -> Result<Option<Payload>, AgentError> {
     let mut has_payload = false;
     while !fields.is_empty() {
         let (tag, wire) = encoding::decode_key(&mut fields)?;
-        if matches!(tag, 1..=7 | 20..=34) {
+        if matches!(tag, 1..=7 | 20..=35) {
             if has_payload {
                 return Err("Envelope 包含多条消息".into());
             }
@@ -602,6 +615,13 @@ async fn dispatch(
     match &payload {
         Payload::Reject(reject) => return Err(Rejected(reject.clone()).into()),
         Payload::Welcome(_) => return Err("控制连接已完成握手".into()),
+        Payload::UpdatePolicy(policy) => {
+            if let Err(error) = config.cache_update_policy(policy) {
+                tracing::warn!(%error, "保存节点更新策略失败");
+            }
+            session.update_policy.send_replace(Some(policy.clone()));
+            return Ok(());
+        }
         Payload::UpdateAgent(_) | Payload::Uninstall(_) => {}
         Payload::ProbeTask(_)
         | Payload::RunTask(_)

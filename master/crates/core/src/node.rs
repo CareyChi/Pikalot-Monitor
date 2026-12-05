@@ -189,6 +189,7 @@ pub struct NodeUpgradeTarget {
     pub owner_id: i64,
     pub protocol_version: Option<u32>,
     pub agent_version: Option<String>,
+    pub effective_update_channel: String,
     pub force_update_disabled: bool,
     pub uninstall_pending: bool,
 }
@@ -655,6 +656,7 @@ fn read_upgrade_target(row: &rusqlite::Row<'_>) -> Result<NodeUpgradeTarget> {
         force_update_disabled: row.get(3)?,
         uninstall_pending: row.get(4)?,
         agent_version: row.get(5)?,
+        effective_update_channel: row.get(6)?,
     })
 }
 
@@ -666,7 +668,8 @@ pub async fn load_upgrade_target(
     database
         .read(move |connection| {
             let mut stmt = connection.prepare(
-                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version
+                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version,
+                    CASE WHEN update_channel = 'default' THEN COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key = 'default_agent_update_channel'), 'stable') ELSE update_channel END
                  FROM nodes WHERE id = ?1",
             )?;
             let mut rows = stmt.query([node_id])?;
@@ -687,7 +690,8 @@ pub async fn load_upgrade_targets(
     database
         .read(move |connection| {
             let mut stmt = connection.prepare(
-                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version
+                "SELECT id, owner_id, protocol_version, force_update_disabled, uninstall_pending, agent_version,
+                    CASE WHEN update_channel = 'default' THEN COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key = 'default_agent_update_channel'), 'stable') ELSE update_channel END
                  FROM nodes WHERE id = ?1 AND (?2 IS NULL OR owner_id = ?2)",
             )?;
             let mut targets = Vec::with_capacity(ids.len());
@@ -1444,6 +1448,7 @@ mod tests {
                 owner_id: 2,
                 protocol_version: Some(2),
                 agent_version: None,
+                effective_update_channel: "stable".into(),
                 force_update_disabled: true,
                 uninstall_pending: true,
             }

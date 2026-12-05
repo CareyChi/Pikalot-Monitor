@@ -1,3 +1,5 @@
+#[path = "../../../../script/github.rs"]
+mod github;
 #[path = "../../../../script/manager.rs"]
 mod manager;
 #[cfg(test)]
@@ -91,7 +93,14 @@ fn run(args: &[String]) -> Result<(), String> {
     let command = args.first().ok_or("缺少子命令")?.as_str();
     if !matches!(
         command,
-        "serve" | "init" | "migrate" | "set-connection" | "panel-port" | "reset-admin"
+        "serve"
+            | "init"
+            | "migrate"
+            | "set-connection"
+            | "panel-port"
+            | "reset-admin"
+            | "update-channel"
+            | "github-mirrors"
     ) {
         return Err("未知子命令".into());
     }
@@ -115,7 +124,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 | "--admin-user"
                 | "--admin-password-file",
             ) => true,
-            ("reset-admin", "--admin-user") => true,
+            ("reset-admin", "--admin-user") | ("update-channel", "--channel") => true,
             ("reset-admin", "--admin-password-stdin") => false,
             ("init", "--agent-tls") | ("migrate", "--check") => false,
             _ => return Err(format!("未知参数: {option}")),
@@ -245,6 +254,30 @@ fn run(args: &[String]) -> Result<(), String> {
             )
             .map_err(|error| format!("修改管理员账户失败: {error}"))?;
             println!("管理员账户已更新，原有登录会话已注销。");
+            Ok(())
+        }
+        "github-mirrors" => {
+            let connection = open_read_only(&database).map_err(|error| error.to_string())?;
+            let mirrors = pikalot_core::settings::update_channels::read_mirrors(&connection)
+                .map_err(|error| error.to_string())?;
+            for mirror in mirrors {
+                println!("{mirror}");
+            }
+            Ok(())
+        }
+        "update-channel" => {
+            use pikalot_core::settings::update_channels;
+            if let Some(channel) = values.get("--channel") {
+                update_channels::set_master_channel(
+                    &open_writable(&database).map_err(|error| error.to_string())?,
+                    channel,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            let connection = open_read_only(&database).map_err(|error| error.to_string())?;
+            let channels = update_channels::read(&connection, &config.channel)
+                .map_err(|error| error.to_string())?;
+            println!("{}", channels.master);
             Ok(())
         }
         "panel-port" => {
@@ -439,7 +472,7 @@ mod tests {
             assert!(!migrations::check(&path, &groups).unwrap());
             let connection = open_read_only(&path).unwrap();
             for (table, expected) in [
-                ("schema_migrations_core", 10),
+                ("schema_migrations_core", 12),
                 ("schema_migrations_traffic", 2),
                 ("schema_migrations_netcard", 2),
             ] {

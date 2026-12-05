@@ -82,7 +82,9 @@ async fn selects_newer_versions_by_channel() {
         ]))
         .await;
         assert_eq!(
-            find_target(&base, &base, current, channel).await.unwrap(),
+            find_target(&base, &base, current, channel, &[])
+                .await
+                .unwrap(),
             expected.then(|| target.to_owned()),
             "{current} -> {target}"
         );

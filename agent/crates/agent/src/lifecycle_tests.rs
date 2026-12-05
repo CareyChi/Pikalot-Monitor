@@ -388,7 +388,7 @@ async fn download_verify_and_extract_succeeds_over_loopback() {
     );
     let base = start_http_server(routes).await;
 
-    let prepared = download_and_prepare(&base, "1.2.3+dev1", asset)
+    let prepared = download_and_prepare(&base, "1.2.3+dev1", asset, &[])
         .await
         .unwrap();
     assert_eq!(fs::read(&prepared.new_bin).unwrap(), payload_bytes);
@@ -411,7 +411,7 @@ async fn sha256sums_missing_or_mismatch_rejects_without_replacing() {
     );
     let base_missing = start_http_server(routes_missing).await;
     assert!(matches!(
-        download_and_prepare(&base_missing, "2.0.0", asset).await,
+        download_and_prepare(&base_missing, "2.0.0", asset, &[]).await,
         Err(PrepareError::Verify(_))
     ));
 
@@ -426,7 +426,7 @@ async fn sha256sums_missing_or_mismatch_rejects_without_replacing() {
     );
     let base_mismatch = start_http_server(routes_mismatch).await;
     assert!(matches!(
-        download_and_prepare(&base_mismatch, "2.0.1", asset).await,
+        download_and_prepare(&base_mismatch, "2.0.1", asset, &[]).await,
         Err(PrepareError::Verify(_))
     ));
 }
@@ -535,6 +535,7 @@ async fn disabled_flags_reject_update_and_uninstall_and_keep_running() {
             &mut peer,
             Payload::Welcome(Welcome {
                 protocol_version: hello.protocol_version + 1,
+                update_policy: None,
             }),
         )
         .await;
@@ -608,6 +609,7 @@ async fn pending_update_result_reported_on_welcome_and_deleted() {
             &mut peer,
             Payload::Welcome(Welcome {
                 protocol_version: hello.protocol_version + 1,
+                update_policy: None,
             }),
         )
         .await;
@@ -678,6 +680,7 @@ async fn update_helper_exit_allows_another_update_and_uninstall() {
             &mut peer,
             Payload::Welcome(Welcome {
                 protocol_version: hello.protocol_version + 1,
+                update_policy: None,
             }),
         )
         .await;
@@ -770,6 +773,7 @@ async fn uninstall_accepted_stops_reconnect_and_deduplicates_requests() {
             &mut peer,
             Payload::Welcome(Welcome {
                 protocol_version: hello.protocol_version + 1,
+                update_policy: None,
             }),
         )
         .await;

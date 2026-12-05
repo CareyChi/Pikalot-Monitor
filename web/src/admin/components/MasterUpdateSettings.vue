@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { text as t } from '../../copy'
-import { PkButton, PkCheckbox } from '../../ui'
+import { PkButton, PkCheckbox, PkSelect, PkTextarea } from '../../ui'
 import { useAdminHttp } from '../http'
 
 interface UpdateStatus {
   version: string
   channel: string
+  default_agent_channel: string
+  github_mirrors: string[]
   available: boolean
   automatic: boolean
   automatic_state: string
@@ -21,6 +23,12 @@ const http = useAdminHttp()
 const endpoint = '/api/v1/settings/update'
 const status = ref<UpdateStatus>()
 const checked = ref<VersionCheck>()
+const mirrorText = ref('')
+const channelOptions = [
+  { value: 'stable', label: t('settings.update.channels.stable') },
+  { value: 'dev', label: t('settings.update.channels.dev') },
+]
+const mirrorsChanged = computed(() => mirrorText.value !== status.value?.github_mirrors?.join('\n'))
 const busy = ref(false)
 const error = ref('')
 const checkboxKey = ref(0)
@@ -30,7 +38,9 @@ let timer: ReturnType<typeof setInterval> | undefined
 
 async function load(): Promise<void> {
   try {
-    status.value = await http.get<UpdateStatus>(endpoint)
+    const next = await http.get<UpdateStatus>(endpoint)
+    if (!status.value || !mirrorsChanged.value) mirrorText.value = (next.github_mirrors ?? []).join('\n')
+    status.value = next
     error.value = ''
   } catch (e) {
     if (!updating.value) error.value = e instanceof Error ? e.message : String(e)
@@ -53,6 +63,18 @@ function check(): void {
   void run(async () => {
     checked.value = await http.get<VersionCheck>(`${endpoint}/check`)
   })
+}
+
+function saveChannels(patch: Partial<Pick<UpdateStatus, 'channel' | 'default_agent_channel' | 'github_mirrors'>>): void {
+  void run(async () => {
+    status.value = await http.patch<UpdateStatus>(`${endpoint}/channels`, patch)
+    if (patch.channel !== undefined) checked.value = undefined
+    if (patch.github_mirrors !== undefined) mirrorText.value = status.value.github_mirrors.join('\n')
+  })
+}
+
+function saveMirrors(): void {
+  saveChannels({ github_mirrors: mirrorText.value.split('\n').map((line) => line.trim()).filter(Boolean) })
 }
 
 function setAutomatic(automatic: boolean): void {
@@ -87,7 +109,24 @@ onUnmounted(() => clearInterval(timer))
   <section class="master-update">
     <h3>{{ t('settings.update.title') }}</h3>
     <template v-if="status">
-      <p>{{ t('settings.update.current') }}: v{{ status.version }} · {{ status.channel }}</p>
+      <p>{{ t('settings.update.current') }}: v{{ status.version }}</p>
+      <div class="master-update__fields">
+        <div class="master-update__field">
+          <label for="master-update-channel">{{ t('settings.update.masterChannel') }}</label>
+          <PkSelect id="master-update-channel" :model-value="status.channel" :options="channelOptions" :disabled="busy || updating" @update:model-value="saveChannels({ channel: $event })" />
+        </div>
+        <div class="master-update__field">
+          <label for="default-agent-update-channel">{{ t('settings.update.defaultAgentChannel') }}</label>
+          <PkSelect id="default-agent-update-channel" :model-value="status.default_agent_channel ?? 'stable'" :options="channelOptions" :disabled="busy" @update:model-value="saveChannels({ default_agent_channel: $event })" />
+        </div>
+      </div>
+      <div class="master-update__field">
+        <label for="github-mirror-priority">{{ t('settings.update.githubMirrors') }}</label>
+        <PkTextarea id="github-mirror-priority" v-model="mirrorText" :disabled="busy" :placeholder="t('settings.update.githubMirrorsPlaceholder')" :rows="4" />
+        <div class="master-update__actions">
+          <PkButton variant="outline" :disabled="busy || !mirrorsChanged" @click="saveMirrors">{{ t('settings.update.saveMirrors') }}</PkButton>
+        </div>
+      </div>
       <PkCheckbox
         :key="checkboxKey"
         :model-value="status.automatic"
@@ -122,6 +161,15 @@ onUnmounted(() => clearInterval(timer))
   display: grid;
   gap: 8px;
   margin-bottom: 24px;
+}
+.master-update__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--pk-space-4);
+}
+.master-update__field {
+  display: grid;
+  gap: var(--pk-space-2);
 }
 .master-update__actions {
   display: flex;

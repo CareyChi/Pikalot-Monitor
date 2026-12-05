@@ -51,6 +51,9 @@ export function useServerConfig(options: UseServerConfigOptions) {
   const ipReportPeriodSecs = ref('')
   const diskAllowlist = ref('[]')
   const nicAllowlist = ref('{}')
+  const updateChannel = ref('default')
+  const defaultUpdateChannel = ref('stable')
+  let channelSupported = false
   const switches = ref<NodeConfigSwitchMap>(createDefaultSwitches())
 
   let loadAbort: AbortController | null = null
@@ -77,6 +80,9 @@ export function useServerConfig(options: UseServerConfigOptions) {
     ipReportPeriodSecs.value = ''
     diskAllowlist.value = '[]'
     nicAllowlist.value = '{}'
+    updateChannel.value = 'default'
+    defaultUpdateChannel.value = 'stable'
+    channelSupported = false
     switches.value = createDefaultSwitches()
     formError.value = ''
     fieldErrors.value = {}
@@ -87,6 +93,9 @@ export function useServerConfig(options: UseServerConfigOptions) {
     ipReportPeriodSecs.value = String(config.ip_report_period_secs)
     diskAllowlist.value = JSON.stringify(config.disk_allowlist, null, 2)
     nicAllowlist.value = JSON.stringify(config.nic_allowlist, null, 2)
+    channelSupported = config.update_channel !== undefined
+    updateChannel.value = config.update_channel ?? 'default'
+    defaultUpdateChannel.value = config.default_update_channel ?? 'stable'
     const nextSwitches = createDefaultSwitches()
     for (const key of NODE_CONFIG_BOOLEAN_KEYS) {
       nextSwitches[key] = Boolean(config[key])
@@ -176,6 +185,7 @@ export function useServerConfig(options: UseServerConfigOptions) {
       disk_allowlist: disk.value,
       nic_allowlist: nic.value,
       ...switches.value,
+      ...(channelSupported ? { update_channel: updateChannel.value as NodeConfig['update_channel'] } : {}),
     }
   }
 
@@ -232,6 +242,8 @@ export function useServerConfig(options: UseServerConfigOptions) {
     ipReportPeriodSecs,
     diskAllowlist,
     nicAllowlist,
+    updateChannel,
+    defaultUpdateChannel,
     switches,
     canSubmit,
     openFor,

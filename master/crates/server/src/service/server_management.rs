@@ -268,18 +268,20 @@ async fn install_command(
     let os = query.as_deref().and_then(Os::from_query).ok_or_else(|| {
         ApiError::validation("请选择节点端系统", [("os".into(), "invalid".into())].into())
     })?;
-    let channel = if env!("PANEL_VERSION").contains('+') {
-        "dev"
-    } else {
-        "stable"
-    };
+    let channels =
+        pikalot_core::settings::update_channels::load(context.database(), "stable".into())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "读取节点默认更新通道失败");
+                ApiError::new(ErrorCode::Internal, "读取节点默认更新通道失败")
+            })?;
     const SCRIPT_BASE: &str =
         "https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script";
     let settings =
         internal(settings::agent_install_settings(context.database(), auth.user().id).await)?
             .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated, "用户不存在"))?;
     Ok(ok_data(
-        json!({ "command": command(os, SCRIPT_BASE, channel, &settings) }),
+        json!({ "command": command(os, SCRIPT_BASE, &channels.default_agent, &channels.github_mirrors, &settings) }),
     ))
 }
 
@@ -297,7 +299,13 @@ fn ps_quote(value: &str) -> String {
     )
 }
 
-fn command(os: Os, script_base: &str, channel: &str, settings: &AgentInstallSettings) -> String {
+fn command(
+    os: Os,
+    script_base: &str,
+    channel: &str,
+    mirrors: &[String],
+    settings: &AgentInstallSettings,
+) -> String {
     let tls = if settings.tls { " --tls" } else { "" };
     match os {
         Os::Linux => {
@@ -311,17 +319,31 @@ fn command(os: Os, script_base: &str, channel: &str, settings: &AgentInstallSett
             let loader = sh_quote(&loader);
             let server = sh_quote(&settings.address);
             let secret = sh_quote(&settings.secret);
+            let mirrors = sh_quote(&mirrors.join("\n").replace('\n', "\\n"));
             format!(
-                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && PIKALOT_AGENT_SECRET={secret} bash -c \"$(printf '%b' {loader})\" pika install agent --server {server}{tls} --channel {channel} --non-interactive)"
+                "(if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi && PIKALOT_GITHUB_MIRRORS=\"$(printf '%b' {mirrors})\" PIKALOT_AGENT_SECRET={secret} bash -c \"$(printf '%b' {loader})\" pika install agent --server {server}{tls} --channel {channel} --non-interactive)"
             )
         }
         Os::Windows => {
-            let url = ps_quote(&format!("{script_base}/pikalot.ps1"));
             let server = ps_quote(&settings.address);
             let secret = ps_quote(&settings.secret);
             let tls = if settings.tls { ", '--tls'" } else { "" };
+            let mirrors = mirrors
+                .iter()
+                .map(|value| ps_quote(value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let loader = include_str!("../../../../../script/online.ps1")
+                .trim_start_matches('\u{feff}')
+                .replace("https://raw.githubusercontent.com/CareyChi/Pikalot-Monitor/main/script/pikalot.ps1", &format!("{script_base}/pikalot.ps1"))
+                .replace("exit $rc", "if ($rc -ne 0) { throw \"Pikalot installation failed ($rc)\" }");
+            let loader = ps_quote(
+                &loader
+                    .replace("\r\n", "\n")
+                    .replace('\n', "__PIKALOT_LINE__"),
+            );
             format!(
-                r#"& {{ $prev = $env:PIKALOT_AGENT_SECRET; try {{ $url = {url}; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $prefix = ''; try {{ $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content; if ($trace -cmatch '(?m)^loc=CN\r?$') {{ $prefix = 'https://gh-proxy.org/' }} }} catch {{ Write-Warning '无法判断公网 IP 地区，直接访问 GitHub。' }}; $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop -Headers @{{ 'Cache-Control' = 'no-cache' }} -Uri ($prefix + $url); $code = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()).TrimStart([char]0xFEFF); if (-not $code.StartsWith('# Pikalot Windows 节点端管理脚本。')) {{ throw '管理脚本内容无效' }}; . ([ScriptBlock]::Create($code)); $script:GitHubProxyPrefix = $prefix; $script:GitHubProxyReady = $true; $env:PIKALOT_AGENT_SECRET = {secret}; $rc = Invoke-PikalotMain -CliArgs @('install', 'agent', '--server', {server}{tls}, '--channel', '{channel}', '--non-interactive'); if ($rc -ne 0) {{ throw "Pikalot installation failed ($rc)" }} }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev }} }}"#
+                r#"& {{ $prev = $env:PIKALOT_AGENT_SECRET; $prevMirrors = $env:PIKALOT_GITHUB_MIRRORS; $prevArgs = $env:PIKALOT_MANAGER_ARGS; try {{ $env:PIKALOT_AGENT_SECRET = {secret}; $env:PIKALOT_GITHUB_MIRRORS = (@({mirrors}) -join [char]10) + [char]10; $env:PIKALOT_MANAGER_ARGS = ConvertTo-Json -Compress -InputObject @('install', 'agent', '--server', {server}{tls}, '--channel', '{channel}', '--non-interactive'); . ([ScriptBlock]::Create(({loader}).Replace('__PIKALOT_LINE__', [string][char]10))) }} finally {{ $env:PIKALOT_AGENT_SECRET = $prev; $env:PIKALOT_GITHUB_MIRRORS = $prevMirrors; $env:PIKALOT_MANAGER_ARGS = $prevArgs }} }}"#
             )
         }
     }
@@ -688,7 +710,11 @@ mod tests {
             secret: "fake'$(example);$env:VAR".into(),
             tls: true,
         };
-        let linux = command(Os::Linux, repo, "dev", &settings);
+        let mirrors = vec![
+            "https://mirror.example.com/".into(),
+            "https://gh-proxy.org/".into(),
+        ];
+        let linux = command(Os::Linux, repo, "dev", &mirrors, &settings);
         assert!(linux.contains(
             "if [ -f /etc/alpine-release ]; then apk add --no-cache bash curl ca-certificates coreutils; fi"
         ));
@@ -705,10 +731,11 @@ mod tests {
         assert_eq!(linux.lines().count(), 1);
         settings.tls = false;
         settings.address = "example'quoted.com:8008".into();
-        let windows = command(Os::Windows, repo, "stable", &settings);
-        assert!(windows.contains("$url = 'https://example.com/project/pikalot.ps1'"));
-        assert!(windows.contains("$prefix = 'https://gh-proxy.org/'"));
-        assert!(windows.contains("[ScriptBlock]::Create($code)"));
+        let windows = command(Os::Windows, repo, "stable", &mirrors, &settings);
+        assert!(windows.contains("https://example.com/project/pikalot.ps1"));
+        assert!(windows.contains("https://mirror.example.com/"));
+        assert!(windows.contains("https://gh-proxy.org/"));
+        assert!(windows.contains("[ScriptBlock]::Create"));
         assert!(!windows.contains("-OutFile") && !windows.contains("Pikalot Manager"));
         assert!(!windows.contains("/releases/download/"));
         assert!(windows.contains("$env:PIKALOT_AGENT_SECRET = 'fake''$(example);$env:VAR'"));

@@ -1,4 +1,5 @@
 pub mod p5;
+pub mod update_channels;
 
 use crate::{
     api_token::NodeAccess,
@@ -48,7 +49,7 @@ fn load_system_settings_in_conn(connection: &Connection) -> Result<Map<String, V
             'site_name', 'hide_footer', 'custom_code', 'dashboard_custom_code',
             'dispatch_timeout_secs', 'web_real_ip_header', 'web_use_direct_ip',
             'agent_real_ip_header', 'agent_use_direct_ip', 'oauth2_callback_host',
-            'reserved_hosts', 'default_packet_size', 'default_probe_mode',
+            'reserved_hosts', 'default_packet_size', 'default_probe_mode', 'default_probe_interval_secs',
             'ddns_dns_servers', 'ip_change_notify', 'mcp_enabled'
         )",
     )?;
@@ -123,9 +124,12 @@ where
                 let mut monitor_defaults_changed = false;
                 for (key, value) in updates {
                     let changed = update.execute(params![value.to_string(), key])?;
-                    monitor_defaults_changed |=
-                        matches!(key.as_str(), "default_packet_size" | "default_probe_mode")
-                            && changed != 0;
+                    monitor_defaults_changed |= matches!(
+                        key.as_str(),
+                        "default_packet_size"
+                            | "default_probe_mode"
+                            | "default_probe_interval_secs"
+                    ) && changed != 0;
                 }
                 let settings = load_system_settings_in_conn(tx)?;
                 let publish = prepare(&settings)?;

@@ -396,11 +396,19 @@ defineExpose({
       <div class="pk-service-form__field">
         <label
           class="pk-service-form__label"
-          for="service-interval"
+          :for="form.use_default_interval ? 'service-default-interval' : 'service-interval'"
         >
           {{ t('services.fields.intervalSecs') }}
         </label>
+        <PkCheckbox
+          v-if="defaults.default_probe_interval_secs !== null"
+          id="service-default-interval"
+          v-model="form.use_default_interval"
+          :label="t('services.defaultInterval', { seconds: defaults.default_probe_interval_secs })"
+          :disabled="submitting"
+        />
         <PkInput
+          v-if="!form.use_default_interval"
           id="service-interval"
           v-model="form.interval_secs"
           type="number"

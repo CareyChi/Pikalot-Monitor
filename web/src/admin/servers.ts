@@ -115,6 +115,8 @@ export type NodeConfigBooleanKey = (typeof NODE_CONFIG_BOOLEAN_KEYS)[number]
 
 /** API27 / API28 节点配置 */
 export interface NodeConfig {
+  update_channel?: 'default' | 'stable' | 'dev'
+  default_update_channel?: 'stable' | 'dev'
   report_interval_secs: number
   ip_report_period_secs: number
   disk_allowlist: string[]

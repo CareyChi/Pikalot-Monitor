@@ -444,6 +444,22 @@ onUnmounted(() => {
         <div class="settings-form__field">
           <label
             class="settings-form__label"
+            for="settings-default-probe-interval"
+          >
+            {{ t('settings.fields.defaultProbeInterval') }}
+          </label>
+          <PkInput
+            id="settings-default-probe-interval"
+            v-model="form.default_probe_interval_secs"
+            type="number"
+            :disabled="saving"
+            :error="fieldErrors.default_probe_interval_secs"
+          />
+        </div>
+
+        <div class="settings-form__field">
+          <label
+            class="settings-form__label"
             for="settings-dispatch-timeout"
           >
             {{ t('settings.fields.dispatchTimeoutSecs') }}

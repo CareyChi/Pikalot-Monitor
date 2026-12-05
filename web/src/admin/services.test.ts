@@ -113,11 +113,13 @@ afterEach(() => {
 const ADMIN_DEFAULTS = {
   default_packet_size: 1200,
   default_probe_mode: 'large' as const,
+  default_probe_interval_secs: 30,
 }
 
 const EMPTY_DEFAULTS = {
   default_packet_size: null,
   default_probe_mode: null,
+  default_probe_interval_secs: null,
 }
 
 describe('服务表单纯函数：请求体构造、校验与大包联动', () => {
@@ -128,6 +130,7 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     httpForm.type = 'http'
     httpForm.target = '  https://example.com  '
     httpForm.interval_secs = '60'
+    httpForm.use_default_interval = false
     httpForm.cover = 'exclude'
     httpForm.server_ids = [1, 2]
     httpForm.hidden_for_guest = true
@@ -140,6 +143,7 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
       target: 'https://example.com',
       operator: 'other', ip_family: 'ipv4',
       interval_secs: 60,
+      use_default_interval: false,
       cover: 'exclude',
       server_ids: [1, 2],
       hidden_for_guest: true,
@@ -166,6 +170,7 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     const tcpDefaultSize = createDefaultServiceForm({
       default_packet_size: 1200,
       default_probe_mode: 'large',
+      default_probe_interval_secs: 30,
     })
     tcpDefaultSize.name = 'TCP Default'
     tcpDefaultSize.type = 'tcp'
@@ -219,11 +224,14 @@ describe('服务表单纯函数：请求体构造、校验与大包联动', () =
     badTcp.probe_mode = 'large'
     badTcp.target = 'example.com'
     badTcp.packet_size = '39'
+    badTcp.use_default_interval = false
     badTcp.interval_secs = '0'
     const badTcpErrors = validateServiceForm(badTcp, t)
     expect(badTcpErrors.target).toContain('主机:端口')
     expect(badTcpErrors.packet_size).toContain('40–1400')
     expect(badTcpErrors.interval_secs).toContain('1')
+    badTcp.use_default_interval = true
+    expect(validateServiceForm(badTcp, t).interval_secs).toBeUndefined()
 
     badTcp.target = '203.0.113.5:80'
     badTcp.packet_size = '1401'
@@ -346,7 +354,7 @@ describe('ServiceFormDialog 联动、标注与 422 回显', () => {
           service: tcpService,
           servers: makeServers(),
           groups: [],
-          defaults: { default_packet_size: 1100, default_probe_mode: 'large' },
+          defaults: { default_packet_size: 1100, default_probe_mode: 'large', default_probe_interval_secs: 30 },
           onSubmitService,
         }),
     })
@@ -525,6 +533,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
         .mockResolvedValueOnce({
           default_packet_size: 960,
           default_probe_mode: 'small',
+          default_probe_interval_secs: 2,
         })
         .mockResolvedValueOnce([]),
       post: vi.fn(),
@@ -540,8 +549,12 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
     expect(ctrl.defaults.value).toEqual({
       default_packet_size: 960,
       default_probe_mode: 'small',
+      default_probe_interval_secs: 2,
     })
     const form = createDefaultServiceForm(ctrl.defaults.value)
+    expect(form.use_default_interval).toBe(true)
+    expect(form.interval_secs).toBe('2')
+    expect(buildServiceWritePayload(form).use_default_interval).toBe(true)
     expect(form.probe_mode).toBe('default')
   })
 
@@ -571,7 +584,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
     mockPageHttp.get
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce({ default_packet_size: 960, default_probe_mode: 'small' })
+      .mockResolvedValueOnce({ default_packet_size: 960, default_probe_mode: 'small', default_probe_interval_secs: 2 })
       .mockResolvedValueOnce([])
 
     const emptyApp = createSSRApp({ render: () => h(ServicesPage) })
@@ -594,7 +607,7 @@ describe('ServicesPage 列表控制器、渲染与删除弹窗', () => {
     mockPageHttp.get
       .mockResolvedValueOnce([makeService()])
       .mockResolvedValueOnce(makeServers())
-      .mockResolvedValueOnce({ default_packet_size: 960, default_probe_mode: 'small' })
+      .mockResolvedValueOnce({ default_packet_size: 960, default_probe_mode: 'small', default_probe_interval_secs: 2 })
       .mockResolvedValueOnce([])
 
     const listApp = createSSRApp({ render: () => h(ServicesPage) })

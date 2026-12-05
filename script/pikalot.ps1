@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 $script:RepoUrl = 'https://github.com/CareyChi/Pikalot-Monitor'
 $script:RepoApiBase = 'https://api.github.com/repos/CareyChi/Pikalot-Monitor'
 $script:GitHubProxyPrefix = ''
+$script:GitHubProxyPrefixes = @('')
 $script:GitHubProxyReady = $false
 $script:ManagerDir = Join-Path $env:ProgramFiles 'Pikalot Manager'
 $script:ManagerPath = Join-Path $script:ManagerDir 'pikalot.ps1'
@@ -135,18 +136,49 @@ function Install-PikalotManagerEntry {
     }
 }
 
+function Get-ConfiguredGitHubMirrors {
+    if (Test-Path Env:PIKALOT_GITHUB_MIRRORS) {
+        $env:PIKALOT_GITHUB_MIRRORS -split '\r?\n' | Where-Object { $_ }
+    } else {
+        $policy = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Pikalot Agent\update-policy'
+        if (Test-Path -LiteralPath $policy -PathType Leaf) {
+            Get-Content -LiteralPath $policy | Select-Object -Skip 1
+        } else {
+            'https://gh-proxy.org/'
+        }
+    }
+}
+
 function Initialize-GitHubProxy {
     $script:GitHubProxyPrefix = ''
+    $script:GitHubProxyPrefixes = @('')
     Enable-Tls12
     try {
         $trace = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop -Uri 'https://blog.cloudflare.com/cdn-cgi/trace').Content
         if ($trace -cmatch '(?m)^loc=CN\r?$') {
-            $script:GitHubProxyPrefix = 'https://gh-proxy.org/'
+            $script:GitHubProxyPrefixes = @(Get-ConfiguredGitHubMirrors)
+            if ($script:GitHubProxyPrefixes.Count -eq 0) { $script:GitHubProxyPrefixes = @('') }
+            $script:GitHubProxyPrefix = $script:GitHubProxyPrefixes[0]
         }
     }
     catch {
         Write-PikalotError '无法判断公网 IP 地区，直接访问 GitHub。'
     }
+}
+
+function Invoke-GitHubRequest {
+    param([string]$Uri, [hashtable]$Headers, [string]$OutFile)
+    $lastError = $null
+    foreach ($prefix in $script:GitHubProxyPrefixes) {
+        try {
+            if ($OutFile) {
+                Invoke-WebRequest -Uri ($prefix + $Uri) -OutFile $OutFile -Headers $Headers -UseBasicParsing -TimeoutSec 600 -ErrorAction Stop
+                return
+            }
+            return (Invoke-RestMethod -Uri ($prefix + $Uri) -Headers $Headers -Method Get -TimeoutSec 30 -ErrorAction Stop)
+        } catch { $lastError = $_ }
+    }
+    throw $lastError
 }
 
 function Remove-PikalotManagerEntry {
@@ -996,7 +1028,7 @@ function Resolve-TargetAgentVersion {
     $page = 1
     do {
         $pageUrl = if ($page -eq 1) { $url } else { "$url&page=$page" }
-        $response = Invoke-RestMethod -Uri ($script:GitHubProxyPrefix + $pageUrl) -Headers $headers -Method Get
+        $response = Invoke-GitHubRequest -Uri $pageUrl -Headers $headers
         $entries = @($response)
         foreach ($entry in $entries) {
             $releases.Add($entry)
@@ -1085,7 +1117,7 @@ function Invoke-DownloadAndVerifyAgent {
     $headers = @{ 'User-Agent' = 'Pikalot-Agent-Script' }
 
     try {
-        Invoke-WebRequest -Uri ($script:GitHubProxyPrefix + $zipUrl) -OutFile $zipPath -Headers $headers -UseBasicParsing
+        Invoke-GitHubRequest -Uri $zipUrl -OutFile $zipPath -Headers $headers
     }
     catch {
         return @{
@@ -1096,7 +1128,7 @@ function Invoke-DownloadAndVerifyAgent {
     }
 
     try {
-        Invoke-WebRequest -Uri ($script:GitHubProxyPrefix + $sumsUrl) -OutFile $sumsPath -Headers $headers -UseBasicParsing
+        Invoke-GitHubRequest -Uri $sumsUrl -OutFile $sumsPath -Headers $headers
     }
     catch {
         return @{
@@ -1891,6 +1923,11 @@ function Invoke-AgentUpgrade {
         }
     }
 
+    $policyFile = Join-Path (Split-Path -Parent $paths.ConfigFile) 'update-policy'
+    if (-not $Options['ChannelExplicit'] -and (Test-Path -LiteralPath $policyFile -PathType Leaf)) {
+        $channel = Get-Content -LiteralPath $policyFile -TotalCount 1
+    }
+
     $requestedVersion = [string]$Options['Version']
     $currentVersion = ''
     if ([string]::IsNullOrWhiteSpace($requestedVersion)) {
@@ -2285,6 +2322,36 @@ function Invoke-InteractiveAgentConfig {
 function Invoke-PikalotMain {
     param([object[]]$CliArgs)
 
+    try {
+        $cli = @($CliArgs)
+        $proxy = ''
+        $filtered = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $cli.Count; $i++) {
+            if ($cli[$i] -ceq '--proxy') {
+                if ($proxy -or ($i + 1) -ge $cli.Count -or [string]$cli[$i + 1] -cnotmatch '^(https://)?[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?(/[a-zA-Z0-9._~/-]*)?$') {
+                    throw '--proxy 需要一个 HTTPS 镜像域名或 URL，且只能指定一次。'
+                }
+                $i++
+                $proxy = [string]$cli[$i]
+            } else {
+                $filtered.Add($cli[$i])
+            }
+        }
+        $cli = $filtered.ToArray()
+        if ($proxy -and ($cli.Count -eq 0 -or $cli[0] -notin @('install', 'upgrade'))) {
+            throw '--proxy 仅适用于 install 和 upgrade。'
+        }
+        $CliArgs = $cli
+        if ($proxy) {
+            $script:GitHubProxyPrefix = 'https://' + ($proxy -creplace '^https://', '').TrimEnd('/') + '/'
+            $script:GitHubProxyPrefixes = @($script:GitHubProxyPrefix)
+            $script:GitHubProxyReady = $true
+        }
+    } catch {
+        Write-PikalotError $_.Exception.Message
+        return $script:ExitArgError
+    }
+
     if ($CliArgs.Count -eq 0) {
         Write-PikalotError '请指定 install、upgrade 或 uninstall 及组件；已安装时输入 pika 打开菜单。'
         return $script:ExitArgError
@@ -2296,6 +2363,8 @@ function Invoke-PikalotMain {
     }
     if ($CliArgs[0] -in @('install', 'upgrade', '--interactive-install') -and -not $script:GitHubProxyReady) {
         Initialize-GitHubProxy
+    } elseif ($script:GitHubProxyReady -and $script:GitHubProxyPrefix -and -not $script:GitHubProxyPrefixes[0]) {
+        $script:GitHubProxyPrefixes = @($script:GitHubProxyPrefix)
     }
     if ($CliArgs.Count -eq 2 -and $CliArgs[1] -eq 'agent' -and $CliArgs[0] -in @('--interactive-install','--interactive-logs','--interactive-config')) {
         if (-not (Test-IsInteractiveSession)) { return $script:ExitArgError }
