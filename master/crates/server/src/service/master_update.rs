@@ -60,6 +60,7 @@ struct UpdateStatus {
     version: &'static str,
     channel: String,
     default_agent_channel: String,
+    default_agent_automatic: bool,
     github_mirrors: Vec<String>,
     available: bool,
     automatic: bool,
@@ -200,6 +201,7 @@ async fn current(channel: UpdateChannel) -> Result<UpdateStatus, ApiError> {
         version: crate::PANEL_VERSION,
         channel: channels.master,
         default_agent_channel: channels.default_agent,
+        default_agent_automatic: channels.default_agent_automatic,
         github_mirrors: channels.github_mirrors,
         available,
         automatic,
@@ -235,6 +237,7 @@ async fn status(
 struct ChannelPatch {
     channel: Option<String>,
     default_agent_channel: Option<String>,
+    default_agent_automatic: Option<bool>,
     github_mirrors: Option<Vec<String>>,
 }
 
@@ -273,12 +276,13 @@ async fn set_channels(
     {
         return Err(auto_busy());
     }
-    let notify = body.default_agent_channel.is_some() || mirrors.is_some();
+    let notify = body.default_agent_channel.is_some() || mirrors.is_some() || body.default_agent_automatic.is_some();
     update_channels::save(
         &channel.1,
         body.channel,
         body.default_agent_channel,
         mirrors,
+        body.default_agent_automatic,
     )
     .await
     .map_err(storage_error)?;

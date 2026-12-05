@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 pub struct Channels {
     pub master: String,
     pub default_agent: String,
+    pub default_agent_automatic: bool,
     pub github_mirrors: Vec<String>,
 }
 
@@ -12,10 +13,20 @@ pub struct Channels {
 pub struct NodeChannel {
     pub selection: String,
     pub default_channel: String,
+    pub auto_update_mode: String,
+    pub default_automatic: bool,
     pub github_mirrors: Vec<String>,
 }
 
 impl NodeChannel {
+    pub fn automatic(&self) -> bool {
+        match self.auto_update_mode.as_str() {
+            "enabled" => true,
+            "disabled" => false,
+            _ => self.default_automatic,
+        }
+    }
+
     pub fn effective(&self) -> &str {
         if self.selection == "default" {
             &self.default_channel
@@ -31,6 +42,17 @@ pub fn valid_channel(channel: &str) -> bool {
 
 pub fn valid_selection(channel: &str) -> bool {
     channel == "default" || valid_channel(channel)
+}
+
+pub fn valid_auto_update_mode(mode: &str) -> bool {
+    matches!(mode, "default" | "enabled" | "disabled")
+}
+
+pub fn read_default_automatic(connection: &Connection) -> Result<bool> {
+    let raw: Option<String> = connection.query_row(
+        "SELECT value FROM settings WHERE key='default_agent_automatic'", [], |row| row.get(0),
+    ).optional()?;
+    Ok(raw.map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or(true))
 }
 
 fn read_setting(connection: &Connection, key: &str, fallback: &str) -> Result<String> {
@@ -67,6 +89,7 @@ pub fn read(connection: &Connection, master_fallback: &str) -> Result<Channels> 
     Ok(Channels {
         master: read_setting(connection, "master_update_channel", master_fallback)?,
         default_agent: read_setting(connection, "default_agent_update_channel", "stable")?,
+        default_agent_automatic: read_default_automatic(connection)?,
         github_mirrors: read_mirrors(connection)?,
     })
 }
@@ -98,10 +121,14 @@ pub async fn save(
     master: Option<String>,
     default_agent: Option<String>,
     github_mirrors: Option<Vec<String>>,
+    default_agent_automatic: Option<bool>,
 ) -> Result<()> {
     database.write(move |tx| {
         if let Some(channel) = master { set_master_channel(tx, &channel)?; }
         if let Some(channel) = default_agent { write_setting(tx, "default_agent_update_channel", &channel)?; }
+        if let Some(automatic) = default_agent_automatic {
+            tx.execute("INSERT INTO settings(key,value) VALUES ('default_agent_automatic',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(&automatic)?])?;
+        }
         if let Some(mirrors) = github_mirrors {
             tx.execute("INSERT INTO settings(key,value) VALUES ('github_mirrors',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(&mirrors)?])?;
         }
@@ -112,16 +139,18 @@ pub async fn save(
 pub async fn load_node(database: &Database, id: i64) -> Result<NodeChannel> {
     database
         .read(move |connection| {
-            let selection = connection.query_row(
-                "SELECT update_channel FROM nodes WHERE id = ?1",
+            let (selection, auto_update_mode) = connection.query_row(
+                "SELECT update_channel, auto_update_mode FROM nodes WHERE id = ?1",
                 [id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let default_channel =
                 read_setting(connection, "default_agent_update_channel", "stable")?;
             Ok(NodeChannel {
                 selection,
                 default_channel,
+                auto_update_mode,
+                default_automatic: read_default_automatic(connection)?,
                 github_mirrors: read_mirrors(connection)?,
             })
         })
@@ -176,12 +205,14 @@ mod tests {
             Some("stable".into()),
             Some("dev".into()),
             Some(ordered.clone()),
+            Some(false),
         )
         .await
         .unwrap();
         let inherited = load_node(&db, 1).await.unwrap();
         assert_eq!(inherited.selection, "default");
         assert_eq!(inherited.effective(), "dev");
+        assert!(!inherited.automatic());
         assert_eq!(inherited.github_mirrors, ordered);
         assert_eq!(load_node(&db, 2).await.unwrap().effective(), "stable");
         assert_eq!(
@@ -194,7 +225,7 @@ mod tests {
         );
         assert_eq!(load(&db, "dev".into()).await.unwrap().master, "stable");
         assert!(save_node(&db, 1, "invalid".into()).await.is_err());
-        save(&db, None, Some("stable".into()), Some(vec![]))
+        save(&db, None, Some("stable".into()), Some(vec![]), None)
             .await
             .unwrap();
         assert_eq!(load_node(&db, 1).await.unwrap().effective(), "stable");

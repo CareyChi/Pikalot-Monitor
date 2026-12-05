@@ -131,6 +131,7 @@ mod tests {
                 (10, "default_probe_mode"),
                 (11, "default_probe_interval"),
                 (12, "update_channels"),
+                (13, "node_auto_update"),
             ]
         );
         assert!(check(&path, &groups).unwrap());
@@ -170,6 +171,7 @@ mod tests {
                 (10, "default_probe_mode".to_owned()),
                 (11, "default_probe_interval".to_owned()),
                 (12, "update_channels".to_owned()),
+                (13, "node_auto_update".to_owned()),
             ]
         );
 

@@ -26,6 +26,7 @@ message Envelope {
     ConfigSet config_set = 33;
     OpenStream open_stream = 34;
     UpdatePolicy update_policy = 35;
+    UpdateState update_state = 36;
   }
   reserved 8 to 19;
 }
@@ -43,7 +44,8 @@ message Hello {
   bool probe = 11;
 }
 message Welcome { uint32 protocol_version = 1; optional UpdatePolicy update_policy = 2; }
-message UpdatePolicy { string channel = 1; repeated string github_mirrors = 2; }
+message UpdatePolicy { string channel = 1; repeated string github_mirrors = 2; optional bool automatic = 3; }
+message UpdateState { string channel = 1; bool automatic = 2; }
 message Reject { RejectReason reason = 1; string detail = 2; }
 enum RejectReason {
   REJECT_REASON_UNSPECIFIED = 0;

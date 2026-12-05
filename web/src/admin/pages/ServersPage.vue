@@ -357,6 +357,8 @@ onUnmounted(() => {
           <th>{{ t('servers.columns.ip') }}</th>
           <th>{{ t('servers.columns.connected') }}</th>
           <th>{{ t('servers.columns.version') }}</th>
+          <th>{{ t('servers.columns.updateChannel') }}</th>
+          <th>{{ t('servers.columns.autoUpdate') }}</th>
           <th>{{ t('servers.columns.enableDdns') }}</th>
           <th>{{ t('servers.columns.hiddenForGuest') }}</th>
           <th>{{ t('servers.columns.note') }}</th>
@@ -503,6 +505,8 @@ onUnmounted(() => {
           </div>
         </td>
 
+        <td>{{ server.reported_update_channel ? t('settings.update.channels.' + server.reported_update_channel) : '—' }}</td>
+        <td>{{ server.reported_auto_update == null ? '—' : t(server.reported_auto_update ? 'settings.update.enabled' : 'settings.update.disabled') }}</td>
         <td class="pk-mono">
           {{ server.enable_ddns ? t('servers.booleanTrue') : t('servers.booleanFalse') }}
         </td>

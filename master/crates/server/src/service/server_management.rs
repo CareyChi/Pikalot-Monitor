@@ -60,6 +60,12 @@ pub(super) fn fill_live_fields(hub: &AgentHub, node: &mut ManagementNode, now: i
     node.online = hub
         .node_state(node.id)
         .is_some_and(|state| state.is_online(now));
+    if node.online {
+        if let Some(state) = hub.reported_update_state(node.id) {
+            node.reported_update_channel = Some(state.channel);
+            node.reported_auto_update = Some(state.automatic);
+        }
+    }
 }
 
 async fn list(
@@ -97,10 +103,14 @@ async fn update(
         }
     };
     let update_hub = hub.clone();
+    let policy_changed = patch.update_channel.is_some() || patch.auto_update_mode.is_some();
     let mut node = internal(
         node_management::update_with_completion(database, id, None, patch, move || {
             snapshot.evict_node_history(id);
             update_hub.node_monitoring_changed(id);
+            if policy_changed {
+                update_hub.notify_node_update_policy(id);
+            }
         })
         .await,
     )?
@@ -146,6 +156,8 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
     let mut fields = Fields::new();
     let patch = NodePatch {
         name: field(&mut body, "name", &mut fields),
+        update_channel: field(&mut body, "update_channel", &mut fields),
+        auto_update_mode: field(&mut body, "auto_update_mode", &mut fields),
         weight: field(&mut body, "weight", &mut fields),
         region_manual: field(&mut body, "region_manual", &mut fields),
         enable_ddns: field(&mut body, "enable_ddns", &mut fields),
@@ -155,6 +167,12 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
         private_note: field(&mut body, "private_note", &mut fields),
         public_note: field(&mut body, "public_note", &mut fields),
     };
+    if patch.update_channel.as_deref().is_some_and(|value| !settings::update_channels::valid_selection(value)) {
+        fields.insert("update_channel".into(), "invalid".into());
+    }
+    if patch.auto_update_mode.as_deref().is_some_and(|value| !settings::update_channels::valid_auto_update_mode(value)) {
+        fields.insert("auto_update_mode".into(), "invalid".into());
+    }
     if patch
         .name
         .as_ref()
@@ -532,6 +550,8 @@ mod tests {
                 "id": 2, "uuid": "00000000-0000-4000-8000-000000000002", "name": "two", "weight": 9,
                 "owner": {"id": 2, "username": "member"}, "online": false,
                 "ipv4": null, "ipv6": null, "connected_address": null, "connected_tls": null, "agent_version": null,
+                "update_channel": "default", "auto_update_mode": "default", "default_update_channel": "stable",
+                "default_auto_update": true, "reported_update_channel": null, "reported_auto_update": null,
                 "protocol_state": "current", "update_error": null, "force_update_disabled": true,
                 "remote_uninstall_disabled": false, "uninstall_pending": false, "uninstall_error": null,
                 "supports_terminal": false, "supports_large_packet": false, "enable_ddns": false,

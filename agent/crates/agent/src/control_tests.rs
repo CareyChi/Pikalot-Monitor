@@ -126,6 +126,28 @@ async fn endpoint_result(peer: &mut Peer) -> EndpointResult {
 }
 
 #[tokio::test]
+async fn reports_applied_update_policy_on_connect_and_change() {
+    timeout(Duration::from_secs(5), async {
+        let (listener, config, _dir) = setup().await;
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (shutdown, receiver) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(events_tx), receiver));
+        let mut peer = accept(&listener).await;
+        let registration = hello(&mut peer).await;
+        let policy = UpdatePolicy { channel: "dev".into(), github_mirrors: vec![], automatic: Some(false) };
+        send(&mut peer, Payload::Welcome(Welcome { protocol_version: registration.protocol_version, update_policy: Some(policy) })).await;
+        let session = connected(&mut events).await;
+        assert_eq!(read(&mut peer).await, Payload::UpdateState(pikalot_protocol::UpdateState { channel: "dev".into(), automatic: false }));
+        assert!(!session.automatic_update_enabled());
+        send(&mut peer, Payload::UpdatePolicy(UpdatePolicy { channel: "stable".into(), github_mirrors: vec![], automatic: Some(true) })).await;
+        assert_eq!(read(&mut peer).await, Payload::UpdateState(pikalot_protocol::UpdateState { channel: "stable".into(), automatic: true }));
+        assert!(session.automatic_update_enabled());
+        shutdown.send_replace(true);
+        agent.await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "本机实际采样，手动运行"]
 async fn samples_local_host_and_metrics_over_loopback() {
     timeout(Duration::from_secs(15), async {

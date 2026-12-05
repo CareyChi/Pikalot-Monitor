@@ -284,6 +284,39 @@ async fn stored_probes(server: &TestServer) -> Vec<(i64, f64)> {
 }
 
 #[tokio::test]
+async fn node_update_policy_is_delivered_and_reported_state_is_independent() {
+    use pikalot_core::{node_management, settings::update_channels};
+    let server = TestServer::start(AgentConfig::default()).await;
+    let mut socket = monitor_node(&server, "550e8400-e29b-41d4-a716-446655440299", master_protocol_version()).await;
+    let id = server.hub.snapshot_states()[0].node_id;
+    assert!(server.hub.reported_update_state(id).is_none());
+    update_channels::save(&server.db, None, Some("dev".into()), None, Some(false)).await.unwrap();
+    server.hub.notify_update_policy();
+    let Some(Payload::UpdatePolicy(policy)) = client_recv_payload(&mut socket).await else { panic!("预期更新策略") };
+    assert_eq!(policy.channel, "dev");
+    assert_eq!(policy.automatic, Some(false));
+    let actual = pikalot_protocol::UpdateState { channel: "dev".into(), automatic: false };
+    client_send(&mut socket, Payload::UpdateState(actual.clone())).await;
+    timeout(Duration::from_secs(3), async {
+        while server.hub.reported_update_state(id) != Some(actual.clone()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let mut node = node_management::update(&server.db, id, None, node_management::NodePatch {
+        update_channel: Some("stable".into()), auto_update_mode: Some("enabled".into()), ..Default::default()
+    }).await.unwrap().unwrap();
+    server.hub.notify_node_update_policy(id);
+    let Some(Payload::UpdatePolicy(policy)) = client_recv_payload(&mut socket).await else { panic!("预期单节点更新策略") };
+    assert_eq!(policy.channel, "stable");
+    assert_eq!(policy.automatic, Some(true));
+    crate::service::server_management::fill_live_fields(&server.hub, &mut node, server.hub.now_ms());
+    assert_eq!(node.update_channel, "stable");
+    assert_eq!(node.reported_update_channel.as_deref(), Some("dev"));
+    assert_eq!(node.reported_auto_update, Some(false));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn monitor_probe_schedule_updates_parameters_coverage_and_protocol() {
     use pikalot_core::monitoring::{
         self, MonitoringEvents, ProbeMode, ServiceConfig, ServiceWrite,

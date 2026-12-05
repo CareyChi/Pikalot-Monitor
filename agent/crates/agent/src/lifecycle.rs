@@ -757,7 +757,7 @@ impl LifecycleManager {
     }
 
     pub(crate) fn handle_auto_update(self: &Arc<Self>, session: &Session, version: String) {
-        if session.node_config().disable_auto_update {
+        if !session.automatic_update_enabled() {
             return;
         }
         {

@@ -15,7 +15,7 @@ import {
 } from '../../ui'
 import { useAdminHttp } from '../http'
 import { buildRegionSelectOptions, getRegionDisplayName } from '../regions'
-import type { AdminServer, BillingCycleValue, GeoRefreshResponse, PlanTrafficTypeValue } from '../servers'
+import type { AdminServer, BillingCycleValue, GeoRefreshResponse, PlanTrafficTypeValue, UpdateChannelSelection, AutoUpdateMode } from '../servers'
 import { useServerEdit } from '../useServerEdit'
 
 const props = defineProps<{
@@ -56,6 +56,17 @@ watch(
 const regionOptions = computed<SelectOption[]>(() =>
   buildRegionSelectOptions(),
 )
+
+const channelOptions = computed<SelectOption[]>(() => [
+  { value: 'default', label: t('servers.configDialog.defaultUpdateChannel', { channel: t('settings.update.channels.' + edit.defaultUpdateChannel.value) }) },
+  { value: 'stable', label: t('settings.update.channels.stable') },
+  { value: 'dev', label: t('settings.update.channels.dev') },
+])
+const automaticOptions = computed<SelectOption[]>(() => [
+  { value: 'default', label: t('servers.configDialog.defaultUpdateChannel', { channel: t(edit.defaultAutoUpdate.value ? 'settings.update.enabled' : 'settings.update.disabled') }) },
+  { value: 'enabled', label: t('settings.update.enabled') },
+  { value: 'disabled', label: t('settings.update.disabled') },
+])
 
 const detectedRegionText = computed(() => {
   if (!edit.regionDetected.value) {
@@ -132,6 +143,15 @@ async function onSubmit() {
           :disabled="edit.submitting.value"
           :error="edit.fieldErrors.value.name"
         />
+      </div>
+
+      <div class="pk-form-field" v-if="server?.auto_update_mode !== undefined">
+        <label class="pk-form-label" for="pk-server-update-channel">{{ t('servers.configDialog.updateChannel') }}</label>
+        <PkSelect id="pk-server-update-channel" :model-value="edit.updateChannel.value" :options="channelOptions" :disabled="edit.submitting.value" :error="edit.fieldErrors.value.update_channel" @update:model-value="edit.updateChannel.value = $event as UpdateChannelSelection" />
+      </div>
+      <div class="pk-form-field" v-if="server?.auto_update_mode !== undefined">
+        <label class="pk-form-label" for="pk-server-auto-update">{{ t('servers.columns.autoUpdate') }}</label>
+        <PkSelect id="pk-server-auto-update" :model-value="edit.autoUpdateMode.value" :options="automaticOptions" :disabled="edit.submitting.value" :error="edit.fieldErrors.value.auto_update_mode" @update:model-value="edit.autoUpdateMode.value = $event as AutoUpdateMode" />
       </div>
 
       <div class="pk-form-field">

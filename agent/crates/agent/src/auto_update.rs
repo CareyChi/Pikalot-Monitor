@@ -191,7 +191,7 @@ pub(crate) async fn run(
 }
 
 async fn check(lifecycle: &Arc<LifecycleManager>, session: &Session, channel: &str) {
-    if session.node_config().disable_auto_update || !lifecycle.is_idle() {
+    if !session.automatic_update_enabled() || !lifecycle.is_idle() {
         return;
     }
 

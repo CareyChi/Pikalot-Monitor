@@ -8,6 +8,7 @@ interface UpdateStatus {
   version: string
   channel: string
   default_agent_channel: string
+  default_agent_automatic: boolean
   github_mirrors: string[]
   available: boolean
   automatic: boolean
@@ -27,6 +28,10 @@ const mirrorText = ref('')
 const channelOptions = [
   { value: 'stable', label: t('settings.update.channels.stable') },
   { value: 'dev', label: t('settings.update.channels.dev') },
+]
+const automaticOptions = [
+  { value: 'enabled', label: t('settings.update.enabled') },
+  { value: 'disabled', label: t('settings.update.disabled') },
 ]
 const mirrorsChanged = computed(() => mirrorText.value !== status.value?.github_mirrors?.join('\n'))
 const busy = ref(false)
@@ -65,7 +70,7 @@ function check(): void {
   })
 }
 
-function saveChannels(patch: Partial<Pick<UpdateStatus, 'channel' | 'default_agent_channel' | 'github_mirrors'>>): void {
+function saveChannels(patch: Partial<Pick<UpdateStatus, 'channel' | 'default_agent_channel' | 'default_agent_automatic' | 'github_mirrors'>>): void {
   void run(async () => {
     status.value = await http.patch<UpdateStatus>(`${endpoint}/channels`, patch)
     if (patch.channel !== undefined) checked.value = undefined
@@ -118,6 +123,10 @@ onUnmounted(() => clearInterval(timer))
         <div class="master-update__field">
           <label for="default-agent-update-channel">{{ t('settings.update.defaultAgentChannel') }}</label>
           <PkSelect id="default-agent-update-channel" :model-value="status.default_agent_channel ?? 'stable'" :options="channelOptions" :disabled="busy" @update:model-value="saveChannels({ default_agent_channel: $event })" />
+        </div>
+        <div class="master-update__field">
+          <label for="default-agent-auto-update">{{ t('settings.update.defaultAgentAutomatic') }}</label>
+          <PkSelect id="default-agent-auto-update" :model-value="status.default_agent_automatic ? 'enabled' : 'disabled'" :options="automaticOptions" :disabled="busy" @update:model-value="saveChannels({ default_agent_automatic: $event === 'enabled' })" />
         </div>
       </div>
       <div class="master-update__field">

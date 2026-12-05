@@ -85,6 +85,22 @@ impl Session {
         self.update_policy.borrow().clone()
     }
 
+    pub(crate) fn automatic_update_enabled(&self) -> bool {
+        self.update_policy.borrow().as_ref().and_then(|policy| policy.automatic)
+            .unwrap_or_else(|| !self.settings.borrow().disable_auto_update)
+    }
+
+    async fn report_update_state(&self) -> Result<(), SendError> {
+        let policy = self.update_policy();
+        if let Some(policy) = policy.filter(|policy| policy.automatic.is_some()) {
+            self.send(Payload::UpdateState(pikalot_protocol::UpdateState {
+                channel: policy.channel,
+                automatic: self.automatic_update_enabled(),
+            })).await?;
+        }
+        Ok(())
+    }
+
     pub fn master_protocol_version(&self) -> u32 {
         self.master_protocol_version
     }
@@ -125,6 +141,7 @@ impl Session {
             | Payload::EndpointResult(_)
             | Payload::ConfigData(_)
             | Payload::ConfigSetResult(_)
+            | Payload::UpdateState(_)
             | Payload::StreamError(_) => {}
             _ => return Err(SendError::InvalidDirection),
         }
@@ -477,6 +494,7 @@ async fn serve_inner(
     shutdown: &mut watch::Receiver<bool>,
     data_tasks: &mut DataTasks,
 ) -> Result<End, AgentError> {
+    session.report_update_state().await?;
     let (mut sink, mut stream) = socket.split();
     let pong = Notify::new();
     let mut uninstall_rx = uninstalling.subscribe();
@@ -620,6 +638,7 @@ async fn dispatch(
                 tracing::warn!(%error, "保存节点更新策略失败");
             }
             session.update_policy.send_replace(Some(policy.clone()));
+            session.report_update_state().await?;
             return Ok(());
         }
         Payload::UpdateAgent(_) | Payload::Uninstall(_) => {}

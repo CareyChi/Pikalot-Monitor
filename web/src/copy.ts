@@ -281,6 +281,8 @@ const copy: TextTree = {
       ip: 'IP',
       connected: '当前对接',
       version: '版本',
+      updateChannel: '更新通道',
+      autoUpdate: '自动更新',
       enableDdns: '启用 DDNS',
       hiddenForGuest: '对游客隐藏',
       note: '备注',
@@ -878,6 +880,9 @@ const copy: TextTree = {
     update: {
       masterChannel: '主控更新通道',
       defaultAgentChannel: '节点默认更新通道',
+      defaultAgentAutomatic: '节点默认自动更新',
+      enabled: '开启',
+      disabled: '关闭',
       channels: { stable: '正式版', dev: 'dev' },
       githubMirrors: 'GitHub 镜像优先级（仅中国大陆出口）',
       githubMirrorsPlaceholder: '每行一个 HTTPS 镜像，按从上到下的顺序尝试',

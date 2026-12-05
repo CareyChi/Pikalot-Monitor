@@ -56,7 +56,7 @@ fn p1_schema_matches_documented_columns_keys_and_indexes() {
          "", "u:agent_secret u:username"),
         ("sessions", "token_hash:T!#1 user_id:I! csrf_token:T! ip:T! expires_at:I!",
          "user_id:users:id:CASCADE", "c:expires_at c:user_id pk:token_hash"),
-        ("nodes", "id:I#1 uuid:T! owner_id:I! name:T! weight:I!=0 hidden_for_guest:I!=0 private_note:T!='' public_note:T!='' region_manual:T enable_ddns:I!=0 ddns_profile_ids:T!='[]' ddns_domain_override:T host_info:T supports_terminal:I!=0 supports_large_packet:I!=0 ipv4:T ipv6:T use_ipv6_for_region:I!=0 agent_version:T protocol_version:I connected_address:T connected_tls:I force_update_disabled:I!=0 remote_uninstall_disabled:I!=0 update_error:T uninstall_pending:I!=0 uninstall_error:T uninstall_request_id:I last_seen_at:I last_metrics:T update_channel:T!='default'",
+        ("nodes", "id:I#1 uuid:T! owner_id:I! name:T! weight:I!=0 hidden_for_guest:I!=0 private_note:T!='' public_note:T!='' region_manual:T enable_ddns:I!=0 ddns_profile_ids:T!='[]' ddns_domain_override:T host_info:T supports_terminal:I!=0 supports_large_packet:I!=0 ipv4:T ipv6:T use_ipv6_for_region:I!=0 agent_version:T protocol_version:I connected_address:T connected_tls:I force_update_disabled:I!=0 remote_uninstall_disabled:I!=0 update_error:T uninstall_pending:I!=0 uninstall_error:T uninstall_request_id:I last_seen_at:I last_metrics:T update_channel:T!='default' auto_update_mode:T!='default'",
          "owner_id:users:id:RESTRICT", "c:owner_id u:uuid"),
         ("node_geo", "node_id:I#1 region:T ip:T! checked_at:I!",
          "node_id:nodes:id:CASCADE", ""),

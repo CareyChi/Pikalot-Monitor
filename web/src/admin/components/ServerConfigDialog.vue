@@ -35,11 +35,7 @@ const cfg = useServerConfig({
   },
 })
 
-const channelOptions = computed(() => [
-  { value: 'default', label: t('servers.configDialog.defaultUpdateChannel', { channel: t('settings.update.channels.' + cfg.defaultUpdateChannel.value) }) },
-  { value: 'stable', label: t('settings.update.channels.stable') },
-  { value: 'dev', label: t('settings.update.channels.dev') },
-])
+const configKeys = NODE_CONFIG_BOOLEAN_KEYS.filter(key => key !== 'disable_auto_update')
 
 const dialogTitle = computed(() => {
   const base = t('servers.configDialog.title')
@@ -183,20 +179,9 @@ async function onSubmit() {
         />
       </div>
 
-      <div class="pk-config-field">
-        <label class="pk-config-label" for="pk-cfg-update-channel">{{ t('servers.configDialog.updateChannel') }}</label>
-        <PkSelect
-          id="pk-cfg-update-channel"
-          v-model="cfg.updateChannel.value"
-          :options="channelOptions"
-          :disabled="cfg.submitting.value"
-          :error="cfg.fieldErrors.value.update_channel"
-        />
-      </div>
-
       <div class="pk-config-switches">
         <div
-          v-for="key in NODE_CONFIG_BOOLEAN_KEYS"
+          v-for="key in configKeys"
           :key="key"
           class="pk-config-switch-item"
         >

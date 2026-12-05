@@ -153,7 +153,7 @@ async function onSubmit() {
 
       <div class="pk-batch-config-switches">
         <div
-          v-for="key in NODE_CONFIG_BOOLEAN_KEYS"
+          v-for="key in NODE_CONFIG_BOOLEAN_KEYS.filter(key => key !== 'disable_auto_update')"
           :key="key"
           class="pk-batch-config-field"
         >

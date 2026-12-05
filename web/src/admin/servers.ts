@@ -9,6 +9,9 @@ export interface ServerErrorRecord {
 }
 
 export type ServerProtocolState = 'current' | 'update_pending' | 'manual_update_required'
+export type UpdateChannel = 'stable' | 'dev'
+export type UpdateChannelSelection = 'default' | UpdateChannel
+export type AutoUpdateMode = 'default' | 'enabled' | 'disabled'
 
 export interface AdminServerOwner {
   id: number
@@ -28,6 +31,12 @@ export interface AdminServer {
   connected_address: string | null
   connected_tls: boolean | null
   agent_version: string | null
+  update_channel?: UpdateChannelSelection
+  auto_update_mode?: AutoUpdateMode
+  default_update_channel?: UpdateChannel
+  default_auto_update?: boolean
+  reported_update_channel?: UpdateChannel | null
+  reported_auto_update?: boolean | null
   protocol_state: ServerProtocolState
   update_error: ServerErrorRecord | null
   force_update_disabled: boolean
@@ -50,6 +59,8 @@ export interface AdminServer {
 
 /** API24 修改节点请求体 */
 export interface UpdateServerPayload {
+  update_channel?: UpdateChannelSelection
+  auto_update_mode?: AutoUpdateMode
   name?: string
   weight?: number
   region_manual?: string | null

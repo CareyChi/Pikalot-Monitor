@@ -447,6 +447,8 @@
 - 已到期且开启自动续费：D′ 为 D 每次顺延 k 个月、取首个本地零点晚于 `now` 的日期（本地零点，即访客浏览器本地时区）；N = 向下取整((D′ 的 UTC 零点 − now) ÷ 1 天) + 1；P = min(1, N ÷ (30 × k))。
 - N 小于 0 为已过期，显示 −N 天。
 
+API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default`）、`default_update_channel`、`default_auto_update`（系统默认），以及 `reported_update_channel`、`reported_auto_update`（节点当前连接实际回报的通道与自动更新开关，未上报或离线为 `null`）。列表显示后两项，编辑弹窗使用配置值。
+
 `update_error`、`uninstall_error` 为 `null`，或 `{"code": "<§1.5 错误码>", "detail": "<节点回报的原文>"}`，`detail` 可省略；写入与清除规则见 [dev-master.md](dev-master.md) §8.2 与 §9.1。
 
 ### API24 修改节点
@@ -455,10 +457,10 @@
 | --- | --- |
 | 方法与路径 | `PATCH /api/v1/servers/<id>` |
 | 权限 | 管理员 |
-| 请求 | 全部可选：`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`enable_ddns`、`ddns_profile_ids`（整数数组）、`ddns_domain_override`（`null`，或以 DDNS 配置 ID 字符串为键、域名字符串数组为值的对象）、`hidden_for_guest`、`private_note`、`public_note`（字符串） |
+| 请求 | 全部可选：`update_channel`（`default`、`stable`、`dev`）、`auto_update_mode`（`default`、`enabled`、`disabled`）、`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`enable_ddns`、`ddns_profile_ids`（整数数组）、`ddns_domain_override`（`null`，或以 DDNS 配置 ID 字符串为键、域名字符串数组为值的对象）、`hidden_for_guest`、`private_note`、`public_note`（字符串） |
 | 响应 | 修改后的节点对象，字段与 API23 的数组项相同 |
 | 错误 | 422：地区代码不在地区数据中、引用了无权使用的 DDNS 配置、字段类型错误 |
-| 幂等与副作用 | 幂等；地区与可见性变化在下一生成周期进入公开数据 |
+| 幂等与副作用 | 幂等；地区与可见性变化在下一生成周期进入公开数据。更新策略保存后在线下发，离线节点在下次连接时下发 |
 | 任务来源 | M05、N04、M14 |
 | 完成状态 | 未开始 |
 
@@ -550,7 +552,7 @@
 
 ### 更新通道与 GitHub 镜像
 
-`GET /api/v1/settings/update` 返回主控更新状态，并含 `channel`、`default_agent_channel`、`github_mirrors`。管理员 `PATCH /api/v1/settings/update/channels` 可独立保存这三个字段：两个通道为 `stable` 或 `dev`，镜像为按优先级排列的 HTTPS 域名或 URL 数组（规范化末尾斜线并去重）。节点连接时 `Welcome.update_policy` 携带 `channel`（生效通道）与 `github_mirrors`；配置变化后同一结构经 `UpdatePolicy` 消息下发。旧版本忽略未知字段与消息。节点缓存当前策略供本机管理脚本读取。
+`GET /api/v1/settings/update` 返回主控更新状态，并含 `channel`、`default_agent_channel`、`default_agent_automatic`、`github_mirrors`。管理员 `PATCH /api/v1/settings/update/channels` 可独立保存这四个字段：两个通道为 `stable` 或 `dev`，节点默认自动更新为布尔值（出厂开启），镜像为按优先级排列的 HTTPS 域名或 URL 数组（规范化末尾斜线并去重）。节点连接时 `Welcome.update_policy` 携带 `channel`（生效通道）、`github_mirrors` 与 `automatic`（可选布尔值）；配置变化后同一结构经 `UpdatePolicy` 消息下发。节点应用后以 `UpdateState` 回报实际 `channel` 和 `automatic`。旧版本忽略未知字段与消息。节点缓存通道与镜像供本机管理脚本读取。
 
 ### API30 强制升级
 
@@ -1436,6 +1438,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 33 | `ConfigSet` | 主控 → 节点 |
 | 34 | `OpenStream` | 主控 → 节点 |
 | 35 | `UpdatePolicy` | 主控 → 节点 |
+| 36 | `UpdateState` | 节点 → 主控 |
 
 #### HostInfo（编号 20，节点 → 主控）
 

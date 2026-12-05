@@ -31,6 +31,12 @@ pub struct ManagementNode {
     connected_address: Option<String>,
     connected_tls: Option<bool>,
     agent_version: Option<String>,
+    pub update_channel: String,
+    pub auto_update_mode: String,
+    pub default_update_channel: String,
+    pub default_auto_update: bool,
+    pub reported_update_channel: Option<String>,
+    pub reported_auto_update: Option<bool>,
     protocol_state: &'static str,
     update_error: Option<NodeError>,
     force_update_disabled: bool,
@@ -56,7 +62,10 @@ const SELECT: &str = "SELECT n.id, n.uuid, n.name, n.weight, u.id, u.username,
     n.update_error, n.force_update_disabled, n.remote_uninstall_disabled,
     n.uninstall_pending, n.uninstall_error, n.supports_terminal, n.supports_large_packet,
     n.enable_ddns, n.ddns_profile_ids, n.ddns_domain_override, n.hidden_for_guest,
-    n.private_note, n.public_note, n.region_manual, g.region, g.ip, g.checked_at
+    n.private_note, n.public_note, n.region_manual, g.region, g.ip, g.checked_at,
+    n.update_channel, n.auto_update_mode,
+    COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key='default_agent_update_channel'), 'stable'),
+    COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key='default_agent_automatic'), 1)
     FROM nodes n JOIN users u ON u.id = n.owner_id LEFT JOIN node_geo g ON g.node_id = n.id";
 
 fn json_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>> {
@@ -89,6 +98,12 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<ManagementNode> {
         connected_address: row.get(8)?,
         connected_tls: row.get(9)?,
         agent_version: row.get(10)?,
+        update_channel: row.get(28)?,
+        auto_update_mode: row.get(29)?,
+        default_update_channel: row.get(30)?,
+        default_auto_update: row.get(31)?,
+        reported_update_channel: None,
+        reported_auto_update: None,
         protocol_state: "current",
         update_error: json_column(row, 11)?,
         force_update_disabled: row.get(12)?,
@@ -139,6 +154,8 @@ pub async fn get(database: &Database, id: i64) -> Result<Option<ManagementNode>>
 #[derive(Default)]
 pub struct NodePatch {
     pub name: Option<String>,
+    pub update_channel: Option<String>,
+    pub auto_update_mode: Option<String>,
     pub weight: Option<i64>,
     pub region_manual: Option<Option<String>>,
     pub enable_ddns: Option<bool>,
@@ -202,12 +219,14 @@ fn update_in_tx(
                  ddns_profile_ids = COALESCE(?8, ddns_profile_ids),
                  ddns_domain_override = CASE WHEN ?9 THEN ?10 ELSE ddns_domain_override END,
                  hidden_for_guest = COALESCE(?11, hidden_for_guest),
-                 private_note = COALESCE(?12, private_note), public_note = COALESCE(?13, public_note)
+                 private_note = COALESCE(?12, private_note), public_note = COALESCE(?13, public_note),
+                 update_channel = COALESCE(?14, update_channel), auto_update_mode = COALESCE(?15, auto_update_mode)
                  WHERE id = ?1 AND (?2 IS NULL OR owner_id = ?2)",
                 params![
                     node_id, owner_id, patch.name, patch.weight, patch.region_manual.is_some(),
                     patch.region_manual.flatten(), patch.enable_ddns, profiles, override_set,
-                    domains, patch.hidden_for_guest, patch.private_note, patch.public_note
+                    domains, patch.hidden_for_guest, patch.private_note, patch.public_note,
+                    patch.update_channel, patch.auto_update_mode
                 ],
             )?;
     if updated == 0 {

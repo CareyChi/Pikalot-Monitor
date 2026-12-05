@@ -296,6 +296,7 @@ struct OutboundFrame {
 
 struct ActiveConnection {
     conn_id: u64,
+    update_state: Option<pikalot_protocol::UpdateState>,
     port: u16,
     uninstall_blocked: bool,
     outbound: mpsc::Sender<OutboundFrame>,
@@ -462,6 +463,14 @@ impl AgentHub {
         let _ = self.inner.update_policy_changes.send(None);
     }
 
+    pub(super) fn notify_node_update_policy(&self, id: i64) {
+        let _ = self.inner.update_policy_changes.send(Some(id));
+    }
+
+    pub(super) fn reported_update_state(&self, id: i64) -> Option<pikalot_protocol::UpdateState> {
+        self.inner.hub_state.read().unwrap().connections.get(&id).and_then(|connection| connection.update_state.clone())
+    }
+
     pub(super) async fn save_node_update_channel(
         &self,
         id: i64,
@@ -476,6 +485,7 @@ impl AgentHub {
         let settings = update_channels::load_node(&self.inner.database, id).await?;
         Ok(UpdatePolicy {
             channel: settings.effective().to_owned(),
+            automatic: Some(settings.automatic()),
             github_mirrors: settings.github_mirrors,
         })
     }
@@ -1366,6 +1376,7 @@ impl AgentHub {
                 registered.id,
                 ActiveConnection {
                     conn_id,
+                    update_state: None,
                     port,
                     uninstall_blocked,
                     outbound,
@@ -2138,6 +2149,15 @@ async fn handle_uplink_payload(
 ) {
     // 基础通道上行结果：协议版本不一致时也正常处理，未知 status 按失败保留（api.md §10.2）。
     match payload {
+        Payload::UpdateState(state) => {
+            if update_channels::valid_channel(&state.channel) {
+                let mut guard = hub.inner.hub_state.write().unwrap();
+                if let Some(connection) = guard.connections.get_mut(&node_id).filter(|connection| connection.conn_id == conn_id) {
+                    connection.update_state = Some(state);
+                }
+            }
+            return;
+        }
         Payload::UpdateResult(result) => {
             if let Some(recorder) = hub.inner.update_result_recorder.get() {
                 recorder.handle_update_result(node_id, &result).await;

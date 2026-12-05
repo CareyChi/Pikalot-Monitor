@@ -14,6 +14,9 @@ import {
   type PublicNoteCustomFields,
   type PublicNoteMode,
   type UpdateServerPayload,
+  type UpdateChannelSelection,
+  type AutoUpdateMode,
+  type UpdateChannel,
 } from './servers'
 
 export interface UseServerEditOptions {
@@ -31,6 +34,11 @@ export function useServerEdit(options: UseServerEditOptions) {
   const regionDetected = ref<string | null>(null)
   const regionIp = ref<string | null>(null)
   const weight = ref('0')
+  const updateChannel = ref<UpdateChannelSelection>('default')
+  const autoUpdateMode = ref<AutoUpdateMode>('default')
+  const defaultUpdateChannel = ref<UpdateChannel>('stable')
+  const defaultAutoUpdate = ref(true)
+  let policySupported = false
   const enableDdns = ref(false)
   const ddnsProfileIdsText = ref('')
   const ddnsDomainOverrideText = ref('')
@@ -56,6 +64,11 @@ export function useServerEdit(options: UseServerEditOptions) {
     regionDetected.value = server.region_detected
     regionIp.value = server.region_ip
     weight.value = String(server.weight)
+    updateChannel.value = server.update_channel ?? 'default'
+    autoUpdateMode.value = server.auto_update_mode ?? 'default'
+    defaultUpdateChannel.value = server.default_update_channel ?? 'stable'
+    defaultAutoUpdate.value = server.default_auto_update ?? true
+    policySupported = server.auto_update_mode !== undefined
     enableDdns.value = server.enable_ddns
     ddnsProfileIdsText.value = server.ddns_profile_ids.join(', ')
     ddnsDomainOverrideText.value = server.ddns_domain_override
@@ -173,6 +186,7 @@ export function useServerEdit(options: UseServerEditOptions) {
       hidden_for_guest: hiddenForGuest.value,
       private_note: privateNote.value,
       public_note: publicNote,
+      ...(policySupported ? { update_channel: updateChannel.value, auto_update_mode: autoUpdateMode.value } : {}),
     }
 
     if (enableDdns.value) {
@@ -201,6 +215,10 @@ export function useServerEdit(options: UseServerEditOptions) {
     regionDetected,
     regionIp,
     weight,
+    updateChannel,
+    autoUpdateMode,
+    defaultUpdateChannel,
+    defaultAutoUpdate,
     enableDdns,
     ddnsProfileIdsText,
     ddnsDomainOverrideText,
