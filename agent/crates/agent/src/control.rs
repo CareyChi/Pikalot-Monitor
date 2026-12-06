@@ -1,4 +1,9 @@
-use std::{fmt, future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    fmt, future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::{
     stream::{SplitSink, SplitStream},
@@ -29,6 +34,7 @@ use crate::{
     downlink::{disabled_result, invalid_result},
     lifecycle::AGENT_VERSION,
     queue::{Frame, Queue, Sender},
+    reporting::ProbeIntervals,
     terminal, tls, AgentError, Config, SendError, SendOutcome,
 };
 
@@ -61,6 +67,7 @@ pub struct Session {
     local_protocol_version: u32,
     sender: Arc<Sender>,
     settings: watch::Sender<NodeConfig>,
+    pub(crate) probe_intervals: Arc<Mutex<ProbeIntervals>>,
     update_config: watch::Sender<(String, Vec<String>)>,
     report_update_on_connect: bool,
 }
@@ -85,6 +92,7 @@ impl Session {
             local_protocol_version: 1,
             sender: Arc::clone(&queue.sender),
             settings,
+            probe_intervals: Arc::default(),
             update_config: watch::Sender::new(("stable".into(), Vec::new())),
             report_update_on_connect: false,
         }
@@ -251,6 +259,7 @@ pub(crate) async fn run_with_shutdown(
                     local_protocol_version: protocol_version,
                     sender: Arc::clone(&queue.sender),
                     settings: settings.clone(),
+                    probe_intervals: Arc::default(),
                     update_config: watch::Sender::new((
                         config.channel.clone(),
                         config.github_mirrors.clone(),
@@ -816,7 +825,24 @@ async fn dispatch(
                 result.error = "配置读取请求 ID 无效".into();
             } else {
                 match config.masked_text() {
-                    Ok(text) => result.text = text,
+                    Ok(mut text) => {
+                        let stats = session
+                            .probe_intervals
+                            .lock()
+                            .unwrap()
+                            .snapshot(Instant::now(), session.node_config().disable_probe);
+                        if let (Some(min), Some(max)) =
+                            (stats.min_interval_ms, stats.max_interval_ms)
+                        {
+                            if !text.ends_with('\n') {
+                                text.push('\n');
+                            }
+                            text.push_str(&format!(
+                                "\n# 探测间隔（实测，毫秒）\nprobe_interval_min_ms = {min}\nprobe_interval_max_ms = {max}\n"
+                            ));
+                        }
+                        result.text = text;
+                    }
                     Err(error) => result.error = error.to_string(),
                 }
             }

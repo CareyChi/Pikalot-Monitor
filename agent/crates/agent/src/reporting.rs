@@ -24,12 +24,12 @@ const PROBE_STATS_PERIOD: Duration = Duration::from_secs(60);
 const PROBE_STALE_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
-struct ProbeIntervals {
+pub(crate) struct ProbeIntervals {
     arrivals: HashMap<u64, VecDeque<Instant>>,
 }
 
 impl ProbeIntervals {
-    fn record(&mut self, service_id: u64, now: Instant, disabled: bool) {
+    pub(crate) fn record(&mut self, service_id: u64, now: Instant, disabled: bool) {
         if disabled {
             return;
         }
@@ -40,7 +40,7 @@ impl ProbeIntervals {
         arrivals.push_back(now);
     }
 
-    fn snapshot(&mut self, now: Instant, disabled: bool) -> ProbeStats {
+    pub(crate) fn snapshot(&mut self, now: Instant, disabled: bool) -> ProbeStats {
         self.arrivals.retain(|_, arrivals| {
             now.duration_since(*arrivals.back().unwrap()) <= PROBE_STALE_AFTER
         });
@@ -127,7 +127,7 @@ impl ControlHandler for Agent {
         self.tasks.push(Task(tokio::spawn(async move {
             probe::report(probe_session, receiver).await;
         })));
-        let intervals = Arc::new(Mutex::new(ProbeIntervals::default()));
+        let intervals = Arc::clone(&session.probe_intervals);
         self.probe_intervals = Some(Arc::clone(&intervals));
         let stats_session = session.clone();
         let first_stats = Instant::now() + PROBE_STATS_PERIOD;

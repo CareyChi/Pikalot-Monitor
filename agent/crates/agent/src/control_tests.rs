@@ -242,10 +242,12 @@ async fn config_view_reports_masked_text_and_read_failure() {
         let (listener, mut config, dir) = setup().await;
         config.disable_command_execute = true;
         let path = dir.path().join("agent.toml");
+        let original_file = fs::read_to_string(&path).unwrap();
+        let masked = config.masked_text().unwrap();
         let (events_tx, mut events) = mpsc::unbounded_channel();
         let (shutdown, receiver) = watch::channel(false);
         let agent = tokio::spawn(run_with_shutdown(config, Handler(events_tx), receiver));
-        let (mut peer, _, _) = accept_control(&listener, &mut events).await;
+        let (mut peer, _, session) = accept_control(&listener, &mut events).await;
         send(
             &mut peer,
             Payload::ConfigView(ConfigView { request_id: 10 }),
@@ -256,7 +258,37 @@ async fn config_view_reports_masked_text_and_read_failure() {
             if result.request_id == 10 && result.error.is_empty()
                 && result.text.contains("secret = \"******\"")
                 && !result.text.contains("fixture-secret")
-                && result.text.contains("disable_force_update = true"))
+                && result.text == masked)
+        );
+        let now = Instant::now();
+        {
+            let mut intervals = session.probe_intervals.lock().unwrap();
+            intervals.record(1, now - Duration::from_secs(12), false);
+            intervals.record(1, now - Duration::from_secs(6), false);
+            intervals.record(2, now - Duration::from_secs(11), false);
+            intervals.record(2, now - Duration::from_secs(1), false);
+        }
+        send(
+            &mut peer,
+            Payload::ConfigView(ConfigView { request_id: 12 }),
+        )
+        .await;
+        assert!(
+            matches!(read(&mut peer).await, Payload::ConfigViewData(result)
+            if result.error.is_empty() && result.text == format!("{masked}\n# 探测间隔（实测，毫秒）\nprobe_interval_min_ms = 6000\nprobe_interval_max_ms = 10000\n"))
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original_file);
+        session
+            .settings
+            .send_modify(|config| config.disable_probe = true);
+        send(
+            &mut peer,
+            Payload::ConfigView(ConfigView { request_id: 13 }),
+        )
+        .await;
+        assert!(
+            matches!(read(&mut peer).await, Payload::ConfigViewData(result)
+            if result.error.is_empty() && result.text == masked)
         );
         fs::remove_file(path).unwrap();
         send(
@@ -821,6 +853,7 @@ async fn sends_ping_and_disconnects_when_the_peer_is_silent() {
             master_protocol_version: 1,
             sender: Arc::clone(&queue.sender),
             settings: watch::Sender::new(config.node_config()),
+            probe_intervals: Arc::default(),
             update_config: watch::Sender::new((
                 config.channel.clone(),
                 config.github_mirrors.clone(),

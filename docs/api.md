@@ -1538,7 +1538,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 字段编号 | 字段 | 类型 | 可选 | 单位 | 含义 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `request_id` | uint64 | 否 | — | 原样回带 `ConfigView.request_id` |
-| 2 | `text` | string | 否 | — | 键名含 `secret`、`password`、`token` 的值替换为 `******` 后的 `agent.toml` 文本；失败时为空 |
+| 2 | `text` | string | 否 | — | 键名含 `secret`、`password`、`token` 的值替换为 `******` 后的 `agent.toml` 文本，其后附节点实测探测间隔两行（`probe_interval_min_ms`、`probe_interval_max_ms`，无数据时省略）；失败时为空 |
 | 3 | `error` | string | 否 | — | 失败原因；成功时为空 |
 
 #### ProbeStats（编号 39，节点 → 主控）
