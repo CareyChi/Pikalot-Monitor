@@ -66,7 +66,7 @@ fake_command() {
                 printf 'ip=192.0.2.1\nloc=%s\n' "${test_region:-JP}"
                 ;;
             */releases\?*)
-                if [[ "$scenario" == switch-channel ]]; then
+                if [[ "$scenario" == switch-channel || "$scenario" == config-channel ]]; then
                     printf '%s\n' '[{"tag_name":"agent-v1.0.0+abcdef12","draft":false,"prerelease":true,"published_at":"2026-11-30T00:00:00Z"}]'
                 elif [[ "$url" == *'&page=2' ]]; then
                     printf '%s\n' '[{"tag_name":"agent-v1.0.0","draft":false,"prerelease":false,"published_at":"2026-11-30"}]'
@@ -240,33 +240,43 @@ test_github_proxy
 
 test_agent_config_display() (
     mkdir -p "$test_dir/config"
+    local events="$test_dir/config/events"
     sed -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$test_dir/config\"|" \
-        -e "s|/etc/pikalot/update-policy|$test_dir/config/update-policy|g" \
+        -e "s|/etc/pikalot/agent.toml|$test_dir/config/agent.toml|g" \
         "$script_dir/pikalot.sh" > "$test_dir/config/pikalot.sh"
     # shellcheck disable=SC1091
     source "$test_dir/config/pikalot.sh"
     # shellcheck disable=SC2317,SC2329
     check_root() { :; }
-    printf 'server = "example.com:443"\nsecret = "example-secret"\n' > "$AGENT_CONFIG"
-    printf 'dev\nhttps://mirror.example.com/\nautomatic=true\n' > "$test_dir/config/update-policy"
+    printf 'server = "example.com:443"\nsecret = "example-secret"\nchannel = "dev"\ndb_password = "example-password"\nauthToken = "example-token"\n' > "$AGENT_CONFIG"
+    printf 'github_mirrors = ["https://mirror.example.com/"]\n' >> "$AGENT_CONFIG"
     local output
     unset PIKALOT_GITHUB_MIRRORS
     [[ "$(configured_github_mirrors agent)" == 'https://mirror.example.com/' ]]
     output="$(cmd_config_agent_show)"
     printf '%s\n' "$output"
-    [[ "$output" != *example-secret* && "$output" == *'secret = "******"'* ]]
-    [[ "$output" == *'更新通道：dev'* && "$output" == *'自动更新：开启'* && "$output" == *'https://mirror.example.com/'* ]]
-    printf 'stable\nautomatic=false\n' > "$test_dir/config/update-policy"
+    [[ "$output" == $'server = "example.com:443"\nsecret = "******"\nchannel = "dev"\ndb_password = "******"\nauthToken = "******"\ngithub_mirrors = ["https://mirror.example.com/"]' ]]
+    apply_agent_reinstall_config "$AGENT_CONFIG" 'example.com:443' 'example-secret' 0 false '00000000-0000-0000-0000-000000000001' 1 stable 0 '' false false false false false
+    grep -Fxq 'github_mirrors = ["https://mirror.example.com/"]' "$AGENT_CONFIG"
+    check_service_commands() { :; }
+    service_action() { :; }
+    cmd_config_agent_set 'channel=dev'
+    grep -Fxq 'github_mirrors = ["https://mirror.example.com/"]' "$AGENT_CONFIG"
+    prepare_upgrade_channel "$AGENT_CONFIG" "$test_dir/config/staged.toml" stable root:root
+    grep -Fxq 'github_mirrors = ["https://mirror.example.com/"]' "$test_dir/config/staged.toml"
+    printf 'github_mirrors = []\n' > "$AGENT_CONFIG"
     [[ -z "$(configured_github_mirrors agent)" ]]
-    output="$(cmd_config_agent_show)"
-    [[ "$output" == *'自动更新：关闭'* && "$output" == *'直连'* ]]
-    printf 'stable\n' > "$test_dir/config/update-policy"
-    output="$(cmd_config_agent_show)"
-    [[ "$output" == *'自动更新：未下发'* && "$output" == *'直连'* ]]
-    rm -- "$test_dir/config/update-policy"
-    output="$(cmd_config_agent_show)"
-    printf '%s\n' "$output"
-    [[ "$output" == *'未收到主控下发'* ]]
+    printf 'channel = "dev"\n' > "$AGENT_CONFIG"
+    [[ "$(configured_github_mirrors agent)" == 'https://gh-proxy.org/' ]]
+    rm -- "$AGENT_CONFIG"
+    [[ "$(configured_github_mirrors agent)" == 'https://gh-proxy.org/' ]]
+    local missing_rc
+    if output="$(cmd_config_agent_show 2>&1)"; then
+        return 1
+    else
+        missing_rc=$?
+    fi
+    [[ "$missing_rc" -eq "$EXIT_FAIL" && "$output" == *'节点端配置文件不存在'* ]]
     printf 'PASS Bash agent config display\n'
 )
 test_agent_config_display
@@ -278,18 +288,21 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:ProgramFiles) { $env:ProgramFiles = $PSScriptRoot }
 if (-not $env:ProgramData) { $env:ProgramData = $PSScriptRoot }
 $source = [IO.File]::ReadAllText((Join-Path $ScriptDir 'pikalot.ps1'))
-$testPolicyRoot = $PSScriptRoot
-$source = $source.Replace("[Environment]::GetFolderPath('CommonApplicationData')", '$testPolicyRoot')
+$env:ProgramData = $PSScriptRoot
 . ([scriptblock]::Create($source))
-$policyDir = Join-Path $PSScriptRoot 'Pikalot Agent'
-New-Item -ItemType Directory -Path $policyDir | Out-Null
-$proxyPolicy = Join-Path $policyDir 'update-policy'
+$configDir = Join-Path $PSScriptRoot 'Pikalot Agent'
+New-Item -ItemType Directory -Path $configDir | Out-Null
+$mirrorConfig = Join-Path $configDir 'agent.toml'
 Remove-Item Env:PIKALOT_GITHUB_MIRRORS -ErrorAction SilentlyContinue
-[IO.File]::WriteAllText($proxyPolicy, "dev`nhttps://mirror.example.com/`nautomatic=true`n")
-if ((@(Get-ConfiguredGitHubMirrors) -join ',') -cne 'https://mirror.example.com/') { throw 'FAIL PowerShell policy mirrors' }
-[IO.File]::WriteAllText($proxyPolicy, "stable`nautomatic=false`n")
-if (@(Get-ConfiguredGitHubMirrors).Count -ne 0) { throw 'FAIL PowerShell empty policy mirrors' }
-Write-Output 'PASS PowerShell policy mirrors'
+[IO.File]::WriteAllText($mirrorConfig, 'github_mirrors = ["https://mirror.example.com/"]')
+if ((@(Get-ConfiguredGitHubMirrors) -join ',') -cne 'https://mirror.example.com/') { throw 'FAIL PowerShell configured mirrors' }
+[IO.File]::WriteAllText($mirrorConfig, 'github_mirrors = []')
+if (@(Get-ConfiguredGitHubMirrors).Count -ne 0) { throw 'FAIL PowerShell empty mirrors' }
+[IO.File]::WriteAllText($mirrorConfig, 'channel = "dev"')
+if ((@(Get-ConfiguredGitHubMirrors) -join ',') -cne 'https://gh-proxy.org/') { throw 'FAIL PowerShell missing mirrors key' }
+Remove-Item $mirrorConfig
+if ((@(Get-ConfiguredGitHubMirrors) -join ',') -cne 'https://gh-proxy.org/') { throw 'FAIL PowerShell missing config mirrors' }
+Write-Output 'PASS PowerShell configured mirrors'
 $fixtureReleases = Get-Content -Raw (Join-Path $PSScriptRoot 'releases.json') | ConvertFrom-Json
 function Invoke-RestMethod { $fixtureReleases }
 foreach ($line in Get-Content (Join-Path $PSScriptRoot 'versions.txt')) {
@@ -311,26 +324,25 @@ Write-Utf8NoBomFile -Path $configPath -Content 'channel = "stable"'
 function Get-PikalotPaths { @{ ExePath = $exePath; ConfigFile = $configPath } }
 $script:displayLines = [System.Collections.Generic.List[string]]::new()
 function Write-PikalotInfo { param([string]$Message) $script:displayLines.Add($Message) }
-Write-Utf8NoBomFile -Path $configPath -Content "server = 'example.com:443'`nsecret = 'example-secret'`nlegacy_key = true`n"
-$policyPath = Join-Path $PSScriptRoot 'update-policy'
-foreach ($case in @(
-    @{ Content = "dev`nhttps://mirror.example.com/`nautomatic=true`n"; Expected = '开启'; Mirror = 'https://mirror.example.com/' },
-    @{ Content = "stable`nautomatic=false`n"; Expected = '关闭'; Mirror = '直连' },
-    @{ Content = "stable`n"; Expected = '未下发'; Mirror = '直连' }
-)) {
-    Write-Utf8NoBomFile -Path $policyPath -Content $case.Content
-    $script:displayLines.Clear()
-    if ((Invoke-AgentConfig -Options @{ ConfigArgs = @() } -ConfigFileOverride $configPath) -ne 0) { throw 'FAIL PowerShell config display' }
-    $display = $script:displayLines -join "`n"
-    if ($display -match 'example-secret' -or $display -notmatch 'secret = "\*{8}"' -or $display -notmatch 'legacy_key = true' -or
-        -not $display.Contains("自动更新：$($case.Expected)") -or -not $display.Contains($case.Mirror)) { throw 'FAIL PowerShell policy display' }
-}
-Remove-Item -LiteralPath $policyPath
+Write-Utf8NoBomFile -Path $configPath -Content "server = 'example.com:443'`nsecret = 'example-secret'`nchannel = 'dev'`ndb_password = 'example-password'`nauthToken = 'example-token'`nlegacy_key = true`n"
 $script:displayLines.Clear()
-if ((Invoke-AgentConfig -Options @{ ConfigArgs = @() } -ConfigFileOverride $configPath) -ne 0 -or
-    ($script:displayLines -join "`n") -notmatch '未收到主控下发') { throw 'FAIL PowerShell missing policy' }
+if ((Invoke-AgentConfig -Options @{ ConfigArgs = @() } -ConfigFileOverride $configPath) -ne 0) { throw 'FAIL PowerShell config display' }
+$display = $script:displayLines -join "`n"
+if ($display -cne (@(
+    "server = 'example.com:443'"
+    'secret = "******"'
+    "channel = 'dev'"
+    'db_password = "******"'
+    'authToken = "******"'
+    'legacy_key = true'
+) -join "`n")) {
+    throw 'FAIL PowerShell config display output'
+}
+if ((Invoke-AgentConfig -Options @{ ConfigArgs = @() } -ConfigFileOverride (Join-Path $PSScriptRoot 'missing-agent.toml')) -ne 1) {
+    throw 'FAIL PowerShell missing config'
+}
 Write-Output 'PASS PowerShell agent config display'
-Write-Utf8NoBomFile -Path $configPath -Content 'channel = "stable"'
+Write-Utf8NoBomFile -Path $configPath -Content "channel = `"stable`"`ngithub_mirrors = [`"https://mirror.example.com/`"]`n"
 function Get-AgentServiceObject { @{} }
 function Set-RestrictedAcl { param([string]$Path) }
 function Get-AgentBinaryVersion { '3.0.0' }
@@ -340,7 +352,21 @@ $options = @{ Channel = 'dev'; ChannelExplicit = $true; Version = '' }
 if ((Invoke-AgentUpgrade -Options $options) -ne 0 -or (Get-Content -Raw $configPath) -notmatch 'channel = "dev"') {
     throw 'FAIL PowerShell switch-channel'
 }
-Write-Output 'PASS PowerShell switch-channel'
+if ((Get-Content -Raw $configPath) -notmatch '(?m)^github_mirrors = \["https://mirror.example.com/"\]') { throw 'FAIL PowerShell upgrade preserves mirrors' }
+$config = ConvertFrom-AgentToml -Text (Get-Content -Raw $configPath)
+$mergeOptions = @{ Server = 'example.com:443'; ChannelExplicit = $false; Channel = 'stable'; TlsExplicit = $false; Tls = $false; Uuid = ''; NicExplicit = $false; Nic = ''; DisableCommandExecute = $false; DisableForceUpdate = $false; DisableAutoUpdate = $false; DisableProbe = $false; DisableRemoteUninstall = $false }
+$merged = Merge-AgentInstallConfig -ExistingConfig $config -Options $mergeOptions -Secret 'example-secret'
+if ((ConvertTo-AgentToml -Config $merged) -notmatch '(?m)^github_mirrors = \["https://mirror.example.com/"\]') { throw 'FAIL PowerShell install preserves mirrors' }
+function Invoke-AgentServiceAction { param([string]$Action) return 0 }
+if ((Invoke-AgentConfig -Options @{ ConfigArgs = @('channel=stable') } -ConfigFileOverride $configPath) -ne 0 -or (Get-Content -Raw $configPath) -notmatch '(?m)^github_mirrors = \["https://mirror.example.com/"\]') { throw 'FAIL PowerShell config preserves mirrors' }
+Write-Utf8NoBomFile -Path $configPath -Content "channel = `"dev`"`ngithub_mirrors = []`n"
+$script:resolvedChannel = ''
+function Resolve-TargetAgentVersion { param($RequestedVersion, $Channel, $CurrentVersion) $script:resolvedChannel = $Channel; return '' }
+$options = @{ Channel = 'stable'; ChannelExplicit = $false; Version = '' }
+if ((Invoke-AgentUpgrade -Options $options) -ne 0 -or $script:resolvedChannel -ne 'dev') { throw 'FAIL PowerShell configured channel' }
+$options['ChannelExplicit'] = $true
+if ((Invoke-AgentUpgrade -Options $options) -ne 0 -or (Get-Content -Raw $configPath) -notmatch '(?m)^channel = "stable"' -or (Get-Content -Raw $configPath) -notmatch '(?m)^github_mirrors = \[\]') { throw 'FAIL PowerShell empty mirrors preservation' }
+Write-Output 'PASS PowerShell switch-channel and mirror preservation'
 function Get-AgentBinaryVersion { 'invalid' }
 function Invoke-RestMethod { throw 'Unexpected release lookup with an invalid installed version' }
 if ((Invoke-AgentUpgrade -Options $options) -ne 1) {
@@ -369,6 +395,7 @@ run_case() {
     printf 'old nexttrace\n' > "$fixture/opt/$component/nexttrace"
     printf 'new nexttrace\n' > "$fixture/nexttrace"
     printf 'channel = "stable"\n' > "$fixture/etc/$component.toml"
+    if [[ "$scenario" == config-channel ]]; then printf 'channel = "dev"\ngithub_mirrors = []\n' > "$fixture/etc/$component.toml"; fi
     if [[ "$component" == master ]]; then
         printf 'data_dir = "%s"\nhistory_db_path = "%s"\n' "$data_dir" "$history" >> "$fixture/etc/master.toml"
     fi
@@ -462,7 +489,7 @@ EOF
     local status=0
     local -a options=(--version "$requested_version" --channel dev)
     case "$scenario" in
-        latest) options=() ;;
+        latest|config-channel) options=() ;;
         switch-channel|invalid-version) options=(--channel dev) ;;
     esac
     if [[ -n "$override" ]]; then options+=(--proxy "$override"); fi
@@ -493,7 +520,7 @@ EOF
             ;;
     esac
     case "$scenario" in
-        success|no-migration|agent-success|agent-restarted-success|same-version|latest|switch-channel)
+        success|no-migration|agent-success|agent-restarted-success|same-version|latest|switch-channel|config-channel)
             [[ ! -e "$fixture/opt/manager/pikalot.sh" && -x "$fixture/bin/pika" ]]
             grep -Fq ' manage "$@"' "$fixture/bin/pika"
             ;;
@@ -531,9 +558,10 @@ EOF
                 fi
             fi
             ;;
-        switch-channel)
+        switch-channel|config-channel)
             [[ "$(cat "$fixture/state")" == old ]]
             grep -Fxq 'channel = "dev"' "$fixture/etc/$component.toml"
+            if [[ "$scenario" == config-channel ]]; then grep -Fxq 'github_mirrors = []' "$fixture/etc/$component.toml"; fi
             grep -q '已是最新版本' "$fixture/output"
             ;;
         invalid-version)
@@ -558,7 +586,7 @@ EOF
         *) [[ -f "$data_dir/backup/marker" ]] ;;
     esac
     case "$scenario" in
-        download-failure|checksum-failure|latest|locked|switch-channel|invalid-version)
+        download-failure|checksum-failure|latest|locked|switch-channel|config-channel|invalid-version)
             ! grep -Eq '^systemctl (stop|start)' "$events" || return 1
             ;;
     esac
@@ -621,6 +649,7 @@ run_case interrupted master 1
 run_case same-version agent 0 1.0.0
 run_case latest agent 0 2.0.0 CN
 run_case switch-channel agent 0
+run_case config-channel agent 0
 run_case invalid-version agent 1
 run_case locked master 1
 run_case agent-failure agent 1

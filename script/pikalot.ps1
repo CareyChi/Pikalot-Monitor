@@ -47,6 +47,7 @@ $script:ConfigKeyOrder = @(
     'secret',
     'uuid',
     'channel',
+    'github_mirrors',
     'report_interval_secs',
     'ip_report_period_secs',
     'disk_allowlist',
@@ -71,6 +72,7 @@ $script:ConfigKeyTypes = @{
     secret                   = 'secret'
     uuid                     = 'uuid'
     channel                  = 'channel'
+    github_mirrors           = 'string_array'
     report_interval_secs     = 'int_1_4'
     ip_report_period_secs    = 'int_ge_30'
     disk_allowlist           = 'string_array'
@@ -138,9 +140,14 @@ function Get-ConfiguredGitHubMirrors {
     if (Test-Path Env:PIKALOT_GITHUB_MIRRORS) {
         $env:PIKALOT_GITHUB_MIRRORS -split '\r?\n' | Where-Object { $_ }
     } else {
-        $policy = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Pikalot Agent\update-policy'
-        if (Test-Path -LiteralPath $policy -PathType Leaf) {
-            Get-Content -LiteralPath $policy | Select-Object -Skip 1 | Where-Object { $_ -clike 'https://*' }
+        $config = Join-Path $env:ProgramData 'Pikalot Agent\agent.toml'
+        $line = if (Test-Path -LiteralPath $config -PathType Leaf) {
+            Get-Content -LiteralPath $config | Where-Object { $_ -cmatch '^\s*github_mirrors\s*=' } | Select-Object -First 1
+        }
+        if ($null -ne $line) {
+            [regex]::Matches(($line -split '=', 2)[1], '"https://(?:[^"\\]|\\.)*"') | ForEach-Object {
+                $_.Value | ConvertFrom-Json
+            }
         } else {
             'https://gh-proxy.org/'
         }
@@ -1638,7 +1645,7 @@ function Merge-AgentInstallConfig {
         $defaults = New-DefaultAgentConfig
         foreach ($k in $script:ConfigKeyOrder) {
             if (-not $clone.Contains($k)) {
-                $clone[$k] = $defaults[$k]
+                if ($defaults.Contains($k)) { $clone[$k] = $defaults[$k] }
             }
         }
         $clone
@@ -1914,11 +1921,6 @@ function Invoke-AgentUpgrade {
         }
     }
 
-    $policyFile = Join-Path (Split-Path -Parent $paths.ConfigFile) 'update-policy'
-    if (-not $Options['ChannelExplicit'] -and (Test-Path -LiteralPath $policyFile -PathType Leaf)) {
-        $channel = Get-Content -LiteralPath $policyFile -TotalCount 1
-    }
-
     $requestedVersion = [string]$Options['Version']
     $currentVersion = ''
     if ([string]::IsNullOrWhiteSpace($requestedVersion)) {
@@ -2190,29 +2192,8 @@ function Invoke-AgentConfig {
 
     $configArgs = @($Options['ConfigArgs'])
     if ($configArgs.Length -eq 0) {
-        $display = $text -replace '(?im)^([ \t]*secret[ \t]*=)[^\r\n]*$', '$1 "********"'
+        $display = $text -replace '(?im)^([ \t]*)([A-Za-z0-9_.-]*(?:secret|password|token)[A-Za-z0-9_.-]*)[ \t]*=[^\r\n]*$', '$1$2 = "******"'
         Write-PikalotInfo $display.TrimEnd("`r", "`n")
-        Write-PikalotInfo "`n主控下发的更新策略："
-        $policyFile = Join-Path (Split-Path -Parent $configFile) 'update-policy'
-        if (-not (Test-Path -LiteralPath $policyFile -PathType Leaf)) {
-            Write-PikalotInfo '未收到主控下发'
-            return $script:ExitOk
-        }
-        $policy = @(Get-Content -LiteralPath $policyFile)
-        $automatic = '未下发'
-        $mirrors = @()
-        foreach ($line in ($policy | Select-Object -Skip 1)) {
-            switch -CaseSensitive -Wildcard ($line) {
-                'automatic=true' { $automatic = '开启' }
-                'automatic=false' { $automatic = '关闭' }
-                'https://*' { $mirrors += $line }
-            }
-        }
-        Write-PikalotInfo "更新通道：$($policy[0])"
-        Write-PikalotInfo "自动更新：$automatic"
-        Write-PikalotInfo 'GitHub 镜像：'
-        if ($mirrors.Count -eq 0) { Write-PikalotInfo '直连' }
-        else { foreach ($mirror in $mirrors) { Write-PikalotInfo $mirror } }
         return $script:ExitOk
     }
 

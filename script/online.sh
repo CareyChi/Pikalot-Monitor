@@ -30,8 +30,15 @@ configured_github_mirrors() {
     elif [[ "$component" == master && -x /opt/pikalot/master/pikalot-master ]] &&
         mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
         printf '%s\n' "$mirrors"
-    elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
-        awk 'NR > 1 && /^https:\/\//' /etc/pikalot/update-policy
+    elif [[ "$component" == agent && -f /etc/pikalot/agent.toml ]] &&
+        grep -Eq '^[[:space:]]*github_mirrors[[:space:]]*=' /etc/pikalot/agent.toml; then
+        awk '/^[[:space:]]*github_mirrors[[:space:]]*=/ {
+            while (match($0, /"https:\/\/[^"\\]*(\\.[^"\\]*)*"/)) {
+                print substr($0, RSTART + 1, RLENGTH - 2)
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+            exit
+        }' /etc/pikalot/agent.toml
     else
         printf '%s\n' 'https://gh-proxy.org/'
     fi

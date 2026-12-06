@@ -4,9 +4,14 @@ function Get-ConfiguredGitHubMirrors {
     if (Test-Path Env:PIKALOT_GITHUB_MIRRORS) {
         $env:PIKALOT_GITHUB_MIRRORS -split '\r?\n' | Where-Object { $_ }
     } else {
-        $policy = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Pikalot Agent\update-policy'
-        if (Test-Path -LiteralPath $policy -PathType Leaf) {
-            Get-Content -LiteralPath $policy | Select-Object -Skip 1 | Where-Object { $_ -clike 'https://*' }
+        $config = Join-Path $env:ProgramData 'Pikalot Agent\agent.toml'
+        $line = if (Test-Path -LiteralPath $config -PathType Leaf) {
+            Get-Content -LiteralPath $config | Where-Object { $_ -cmatch '^\s*github_mirrors\s*=' } | Select-Object -First 1
+        }
+        if ($null -ne $line) {
+            [regex]::Matches(($line -split '=', 2)[1], '"https://(?:[^"\\]|\\.)*"') | ForEach-Object {
+                $_.Value | ConvertFrom-Json
+            }
         } else {
             'https://gh-proxy.org/'
         }

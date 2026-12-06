@@ -172,8 +172,15 @@ configured_github_mirrors() {
     elif [[ "$component" == master && -x /opt/pikalot/master/pikalot-master ]] &&
         mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
         printf '%s\n' "$mirrors"
-    elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
-        awk 'NR > 1 && /^https:\/\//' /etc/pikalot/update-policy
+    elif [[ "$component" == agent && -f /etc/pikalot/agent.toml ]] &&
+        grep -Eq '^[[:space:]]*github_mirrors[[:space:]]*=' /etc/pikalot/agent.toml; then
+        awk '/^[[:space:]]*github_mirrors[[:space:]]*=/ {
+            while (match($0, /"https:\/\/[^"\\]*(\\.[^"\\]*)*"/)) {
+                print substr($0, RSTART + 1, RLENGTH - 2)
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+            exit
+        }' /etc/pikalot/agent.toml
     else
         printf '%s\n' 'https://gh-proxy.org/'
     fi
@@ -243,8 +250,15 @@ configured_github_mirrors() {
     elif [[ "$component" == master && -x /opt/pikalot/master/pikalot-master ]] &&
         mirrors="$(/opt/pikalot/master/pikalot-master github-mirrors --config /etc/pikalot/master.toml 2>/dev/null)"; then
         printf '%s\n' "$mirrors"
-    elif [[ "$component" == agent && -f /etc/pikalot/update-policy ]]; then
-        awk 'NR > 1 && /^https:\/\//' /etc/pikalot/update-policy
+    elif [[ "$component" == agent && -f /etc/pikalot/agent.toml ]] &&
+        grep -Eq '^[[:space:]]*github_mirrors[[:space:]]*=' /etc/pikalot/agent.toml; then
+        awk '/^[[:space:]]*github_mirrors[[:space:]]*=/ {
+            while (match($0, /"https:\/\/[^"\\]*(\\.[^"\\]*)*"/)) {
+                print substr($0, RSTART + 1, RLENGTH - 2)
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+            exit
+        }' /etc/pikalot/agent.toml
     else
         printf '%s\n' 'https://gh-proxy.org/'
     fi
@@ -851,29 +865,6 @@ cmd_config_agent_show() {
         die "$EXIT_FAIL" "节点端配置文件不存在: ${AGENT_CONFIG}"
     fi
     print_masked_toml "$AGENT_CONFIG"
-    local policy="${AGENT_CONFIG%/*}/update-policy" line channel automatic="未下发"
-    local -a mirrors=()
-    printf '\n主控下发的更新策略：\n'
-    if [[ ! -f "$policy" ]]; then
-        printf '未收到主控下发\n'
-        return
-    fi
-    {
-        IFS= read -r channel || true
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            case "$line" in
-                automatic=true) automatic="开启" ;;
-                automatic=false) automatic="关闭" ;;
-                https://*) mirrors+=("$line") ;;
-            esac
-        done
-    } < "$policy"
-    printf '更新通道：%s\n自动更新：%s\nGitHub 镜像：\n' "$channel" "$automatic"
-    if (( ${#mirrors[@]} )); then
-        printf '%s\n' "${mirrors[@]}"
-    else
-        printf '直连\n'
-    fi
 }
 
 cmd_config_agent_set() {
@@ -2890,8 +2881,6 @@ cmd_upgrade() {
                 [[ "$configured_channel" == stable || "$configured_channel" == dev ]]; then
                 channel="$configured_channel"
             fi
-        elif [[ -f "${config%/*}/update-policy" ]]; then
-            IFS= read -r channel < "${config%/*}/update-policy"
         fi
     fi
     version_output="$("$bin_dir/$bin_name" --version)" || die "$EXIT_FAIL" "无法读取已安装版本"
