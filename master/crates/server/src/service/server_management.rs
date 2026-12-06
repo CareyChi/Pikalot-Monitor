@@ -13,6 +13,7 @@ use axum::{
 };
 use pikalot_core::{
     geo,
+    node::valid_agent_address,
     node_management::{self, ManagementNode, NodePatch},
     settings::{self, AgentInstallSettings},
     storage::Result as CoreResult,
@@ -85,7 +86,7 @@ async fn update(
     let id = node_id(&id)?;
     auth.require_nodes(&[id])?;
     let database = context.database();
-    let patch = match parse_patch(value) {
+    let (patch, master_address) = match parse_patch(value) {
         Ok(patch) => patch,
         Err(error) => {
             if !internal(node_management::is_accessible(database, id, None).await)? {
@@ -94,6 +95,12 @@ async fn update(
             return Err(error);
         }
     };
+    if let Some(address) = master_address {
+        if !internal(node_management::is_accessible(database, id, None).await)? {
+            return Err(not_found());
+        }
+        hub.switch_node_endpoint(id, address).await?;
+    }
     let update_hub = hub.clone();
     let policy_changed = patch.update_channel.is_some() || patch.auto_update_mode.is_some();
     let mut node = internal(
@@ -143,9 +150,16 @@ fn validate(fields: Fields) -> Result<(), ApiError> {
     }
 }
 
-fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
+fn parse_patch(value: Value) -> Result<(NodePatch, Option<String>), ApiError> {
     let mut body = object(value)?;
     let mut fields = Fields::new();
+    let master_address: Option<String> = field(&mut body, "master_address", &mut fields);
+    if master_address
+        .as_deref()
+        .is_some_and(|address| !valid_agent_address(address))
+    {
+        fields.insert("master_address".into(), "invalid".into());
+    }
     let patch = NodePatch {
         name: field(&mut body, "name", &mut fields),
         update_channel: field(&mut body, "update_channel", &mut fields),
@@ -186,7 +200,7 @@ fn parse_patch(value: Value) -> Result<NodePatch, ApiError> {
         fields.insert("region_manual".into(), "invalid".into());
     }
     validate(fields)?;
-    Ok(patch)
+    Ok((patch, master_address))
 }
 
 async fn refresh_geo(
@@ -532,6 +546,7 @@ mod tests {
                 "default_auto_update": true, "reported_update_channel": null, "reported_auto_update": null,
                 "update_error": null, "force_update_disabled": null,
                 "remote_uninstall_disabled": null, "uninstall_pending": false, "uninstall_error": null,
+                "probe_interval_min_ms": null, "probe_interval_max_ms": null,
                 "supports_terminal": null, "supports_large_packet": null, "hidden_for_guest": false,
                 "private_note": "", "public_note": "", "region_manual": null, "region_detected": null,
                 "region_ip": null, "region_checked_at": null
@@ -625,6 +640,45 @@ mod tests {
             .await;
         assert_eq!(listed["data"].as_array().unwrap().len(), 1);
         app.stop().await;
+    }
+
+    #[tokio::test]
+    async fn patch_rejects_invalid_master_address_with_other_invalid_fields() {
+        let app = App::new().await;
+        for address in [
+            Value::Null,
+            json!(443),
+            json!(":443"),
+            json!("example.com:0"),
+            json!("example.com:65536"),
+            json!("2001:db8::1:443"),
+        ] {
+            let (status, response) = app
+                .request(
+                    &app.admin,
+                    "PATCH",
+                    "/api/v1/servers/1",
+                    json!({"master_address": address, "name": " ", "weight": 20}),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(response["error"]["fields"]["master_address"], "invalid");
+            assert_eq!(response["error"]["fields"]["name"], "required");
+        }
+        let (_, response) = app
+            .request(&app.admin, "GET", "/api/v1/servers", Value::Null)
+            .await;
+        let nodes = response["data"].as_array().unwrap();
+        let node = nodes.iter().find(|node| node["id"] == 1).unwrap();
+        assert_eq!(node["weight"], 1);
+        app.stop().await;
+    }
+
+    #[test]
+    fn patch_accepts_valid_master_address_formats() {
+        for address in ["example.com:1", "192.0.2.1:0443", "[2001:db8::1]:65535"] {
+            assert!(parse_patch(json!({"master_address": address})).is_ok());
+        }
     }
 
     #[tokio::test]

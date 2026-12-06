@@ -13,7 +13,9 @@ use pikalot_core::{
     account::{self, CreatedSession},
     storage::{initialize, migrations, Database, InitOptions, MAIN_DB_FILENAME},
 };
-use pikalot_protocol::{ConfigData, ConfigErrorCode, ConfigSetResult, Envelope, Hello};
+use pikalot_protocol::{
+    ConfigData, ConfigErrorCode, ConfigSetResult, ConfigViewData, Envelope, Hello,
+};
 use prost::Message;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
@@ -92,6 +94,7 @@ impl TestServer {
             db.clone(),
             AgentConfig {
                 master_protocol_version: 2,
+                config_view_timeout: Some(Duration::from_millis(300)),
                 ..AgentConfig::default()
             },
             Arc::new(|| NOW),
@@ -276,6 +279,74 @@ fn config() -> NodeConfig {
 
 const SINGLE: &str = "/api/v1/servers/1/config";
 const BATCH: &str = "/api/v1/servers/batch-config";
+
+#[tokio::test]
+async fn config_view_returns_text_errors_and_timeout() {
+    let server = TestServer::start().await;
+    let path = "/api/v1/servers/1/config-view";
+    let (status, body) = server
+        .request(&server.admin, "GET", path, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "NODE_OFFLINE");
+
+    let mut agent = server.connect(1, 2).await;
+    let (response, ()) = tokio::join!(
+        server.request(&server.admin, "GET", path, Value::Null),
+        async {
+            let Payload::ConfigView(view) = agent.recv().await else {
+                panic!("预期 ConfigView")
+            };
+            agent
+                .send(Payload::ConfigViewData(ConfigViewData {
+                    request_id: view.request_id + 1,
+                    text: "错误请求".into(),
+                    error: String::new(),
+                }))
+                .await;
+            agent
+                .send(Payload::ConfigViewData(ConfigViewData {
+                    request_id: view.request_id,
+                    text: "secret = ******".into(),
+                    error: String::new(),
+                }))
+                .await;
+        },
+    );
+    assert_eq!(
+        response,
+        (StatusCode::OK, json!({"data":{"text":"secret = ******"}}))
+    );
+
+    let ((status, body), ()) = tokio::join!(
+        server.request(&server.admin, "GET", path, Value::Null),
+        async {
+            let Payload::ConfigView(view) = agent.recv().await else {
+                panic!("预期 ConfigView")
+            };
+            agent
+                .send(Payload::ConfigViewData(ConfigViewData {
+                    request_id: view.request_id,
+                    text: String::new(),
+                    error: "读取失败：权限不足".into(),
+                }))
+                .await;
+        },
+    );
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"]["code"], "UPSTREAM_FAILED");
+    assert_eq!(body["error"]["detail"], "读取失败：权限不足");
+
+    let ((status, body), ()) = tokio::join!(
+        server.request(&server.admin, "GET", path, Value::Null),
+        async {
+            assert!(matches!(agent.recv().await, Payload::ConfigView(_)));
+        },
+    );
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(body["error"]["code"], "NODE_TIMEOUT");
+    server.shutdown().await;
+}
 
 #[tokio::test]
 async fn reads_and_writes_config_and_persists_flags_after_save() {

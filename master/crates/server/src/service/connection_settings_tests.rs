@@ -4,7 +4,10 @@ use crate::service::{
     agent::{self, AgentConfig, AgentHub},
     http::{self, ClientIps, IpSource},
     listeners::Listeners,
+    node_config,
     node_removal::{self, NodeRemovalService},
+    server_management,
+    snapshot::SnapshotStore,
 };
 use futures_util::{SinkExt, StreamExt};
 use pikalot_core::{
@@ -12,7 +15,8 @@ use pikalot_core::{
     storage::{initialize, migrations, Database, InitOptions, MAIN_DB_FILENAME},
 };
 use pikalot_protocol::{
-    envelope::Payload, EndpointResult, Envelope, Hello, UninstallResult, UninstallStatus,
+    envelope::Payload, ConfigViewData, EndpointResult, Envelope, Hello, UninstallResult,
+    UninstallStatus,
 };
 use prost::Message as _;
 use serde_json::{json, Value};
@@ -62,6 +66,7 @@ impl TestInstance {
         };
         let agent_cfg = AgentConfig {
             write_timeout: Duration::from_secs(2),
+            endpoint_switch_timeout: Some(Duration::from_millis(750)),
             ..AgentConfig::default()
         };
         let hub = AgentHub::with_config(db.clone(), agent_cfg, Arc::clone(&clock));
@@ -74,9 +79,10 @@ impl TestInstance {
         hub.register_uninstall_handler(removal.handler());
 
         let router = http::finish(
-            mount(node_removal::mount(agent::mount(account::mount(
-                http::routes(),
+            server_management::mount(node_config::mount(mount(node_removal::mount(
+                agent::mount(account::mount(http::routes())),
             ))))
+            .layer(Extension(SnapshotStore::new(db.clone(), hub.clone(), 3)))
             .layer(Extension(hub.clone()))
             .layer(Extension(migration.clone()))
             .layer(Extension(removal.clone())),
@@ -319,11 +325,22 @@ async fn recv_switch_endpoint(ws: &mut WsClient) -> SwitchEndpoint {
 }
 
 async fn send_endpoint_result(ws: &mut WsClient, seq: u64, success: bool, error: &str) {
+    send_switch_result(ws, seq, None, success, error).await;
+}
+
+async fn send_switch_result(
+    ws: &mut WsClient,
+    seq: u64,
+    request_id: Option<u64>,
+    success: bool,
+    error: &str,
+) {
     let env = Envelope {
         payload: Some(Payload::EndpointResult(EndpointResult {
             seq,
             success,
             error: error.into(),
+            request_id,
         })),
     };
     ws.send(WsMessage::Binary(env.encode_to_vec().into()))
@@ -361,6 +378,367 @@ async fn wait_ws_closed(ws: &mut WsClient) {
     .await
     .unwrap_or(false);
     assert!(closed, "连接应在关闭端口后断开");
+}
+
+#[tokio::test]
+async fn single_node_endpoint_switch_validates_correlates_and_saves_only_on_success() {
+    let port = pick_free_port();
+    let (_dir, path) = init_test_db(port).await;
+    let inst = TestInstance::start(path, 1_000_000).await;
+    let uuid = "00000000-0000-4000-8000-000000000031";
+    let mut ws = connect_agent(
+        port,
+        &inst.admin_secret,
+        uuid,
+        "old.example.com:443",
+        true,
+        false,
+    )
+    .await;
+    wait_for_agent_pong(&mut ws).await;
+    let node_id: i64 = inst
+        .db
+        .read(move |conn| {
+            Ok(
+                conn.query_row("SELECT id FROM nodes WHERE uuid = ?1", [uuid], |row| {
+                    row.get(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap();
+    let path = format!("/api/v1/servers/{node_id}");
+    let patch = |body| admin_json(&inst, port, "PATCH", &path, Some(body));
+    let request = || json!({"master_address": "new.example.com:443", "weight": 42});
+    let weight = || {
+        inst.db.read(move |conn| {
+            Ok(
+                conn.query_row("SELECT weight FROM nodes WHERE id = ?1", [node_id], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            )
+        })
+    };
+
+    for body in [
+        json!({"master_address": "example.com:0", "weight": 42}),
+        json!({"master_address": "new.example.com:443", "weight": "invalid"}),
+    ] {
+        assert_eq!(patch(body).await.0, 422);
+    }
+    assert_eq!(weight().await.unwrap(), 0);
+    let (status, unchanged_address) = patch(json!({
+        "master_address": "OLD.example.com:0443", "weight": 7
+    }))
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(unchanged_address["data"]["weight"], 7);
+    assert!(timeout(Duration::from_millis(30), ws.next()).await.is_err());
+
+    inst.db
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO endpoint_migration
+             (id, seq, panel_port, agent_address, agent_tls, started_at)
+             VALUES (1, 9, ?1, 'batch.example.com:443', 1, 1000000)",
+                [port],
+            )?;
+            tx.execute(
+                "INSERT INTO endpoint_migration_nodes (node_id, seq, dispatched_at)
+             VALUES (?1, 9, 1000000)",
+                [node_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (failed, first_id) = tokio::join!(patch(request()), async {
+        let command = recv_switch_endpoint(&mut ws).await;
+        assert_eq!(command.seq, 9);
+        assert_eq!(command.address, "new.example.com:443");
+        assert!(command.tls);
+        assert_eq!(command.timeout_secs, Some(3));
+        let request_id = command.request_id.unwrap();
+        assert_ne!(request_id, 0);
+        let (status, body) = patch(request()).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "CONFLICT");
+        send_switch_result(
+            &mut ws,
+            command.seq,
+            Some(request_id),
+            false,
+            "连接拒绝\n原文",
+        )
+        .await;
+        request_id
+    });
+    assert_eq!(failed.0, 502);
+    assert_eq!(failed.1["error"]["code"], "UPSTREAM_FAILED");
+    assert_eq!(failed.1["error"]["detail"], "连接拒绝\n原文");
+    assert_eq!(weight().await.unwrap(), 7);
+
+    let ((status, body), timed_out) = tokio::join!(patch(request()), recv_switch_endpoint(&mut ws));
+    assert_eq!(status, 504);
+    assert_eq!(body["error"]["code"], "NODE_TIMEOUT");
+    assert_eq!(weight().await.unwrap(), 7);
+    assert_ne!(timed_out.request_id, Some(first_id));
+
+    let ((status, body), ()) = tokio::join!(patch(request()), async {
+        let command = recv_switch_endpoint(&mut ws).await;
+        assert_ne!(command.request_id, timed_out.request_id);
+        send_switch_result(
+            &mut ws,
+            timed_out.seq,
+            timed_out.request_id,
+            false,
+            "迟到结果",
+        )
+        .await;
+        wait_for_agent_pong(&mut ws).await;
+        let migration = core_mig::load_status(&inst.db, inst.hub.now_ms())
+            .await
+            .unwrap()
+            .migration
+            .unwrap();
+        assert!(migration.pending.is_empty());
+        send_endpoint_result(&mut ws, command.seq, false, "批量结果").await;
+        wait_for_agent_pong(&mut ws).await;
+        let migration = core_mig::load_status(&inst.db, inst.hub.now_ms())
+            .await
+            .unwrap()
+            .migration
+            .unwrap();
+        assert_eq!(migration.pending[0].detail.as_deref(), Some("批量结果"));
+        send_switch_result(&mut ws, command.seq, command.request_id, true, "").await;
+        ws.close(None).await.unwrap();
+    });
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["weight"], 42);
+    assert_eq!(weight().await.unwrap(), 42);
+
+    let mut ws = connect_agent(
+        port,
+        &inst.admin_secret,
+        uuid,
+        "batch.example.com:443",
+        true,
+        false,
+    )
+    .await;
+    wait_for_agent_pong(&mut ws).await;
+    let ((status, body), ()) = tokio::join!(patch(request()), async {
+        recv_switch_endpoint(&mut ws).await;
+        ws.close(None).await.unwrap();
+    });
+    assert_eq!(status, 409);
+    assert_eq!(body["error"]["code"], "NODE_OFFLINE");
+    let (status, body) = patch(request()).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"]["code"], "NODE_OFFLINE");
+    assert_eq!(weight().await.unwrap(), 42);
+    inst.shutdown().await;
+}
+
+#[tokio::test]
+async fn single_and_batch_switches_exclude_each_other_until_each_exit() {
+    for outcome in ["success", "failure", "timeout", "disconnect"] {
+        let port = pick_free_port();
+        let (_dir, path) = init_test_db(port).await;
+        let inst = TestInstance::start(path, 1_000_000).await;
+        let uuid = "00000000-0000-4000-8000-000000000032";
+        let mut ws = connect_agent(
+            port,
+            &inst.admin_secret,
+            uuid,
+            "old.example.com:443",
+            false,
+            false,
+        )
+        .await;
+        wait_for_agent_pong(&mut ws).await;
+        let node_id = inst.hub.snapshot_states()[0].node_id;
+        let path = format!("/api/v1/servers/{node_id}");
+        let patch = || {
+            admin_json(
+                &inst,
+                port,
+                "PATCH",
+                &path,
+                Some(json!({"master_address": "single.example.com:443"})),
+            )
+        };
+        let retry = || {
+            admin_json(
+                &inst,
+                port,
+                "POST",
+                "/api/v1/settings/connection/retry",
+                Some(json!({})),
+            )
+        };
+        let record = || {
+            inst.db.read(move |conn| {
+            Ok(conn.query_row("SELECT seq, done, dispatched_at, detail FROM endpoint_migration_nodes WHERE node_id = ?1", [node_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?, row.get::<_, Option<String>>(3)?))
+            })?)
+        })
+        };
+        let ((status, body), ()) = tokio::join!(patch(), async {
+            let cmd = recv_switch_endpoint(&mut ws).await;
+            assert_eq!(cmd.seq, 0);
+            let (status, _) = admin_json(
+                &inst,
+                port,
+                "PUT",
+                "/api/v1/settings/connection",
+                Some(json!({
+                    "panel_port": port, "agent_address": "batch.example.com:443", "agent_tls": false
+                })),
+            )
+            .await;
+            assert_eq!(status, 200);
+            let before = record().await.unwrap();
+            assert_eq!(before, (1, 0, None, None));
+            assert_eq!(retry().await.0, 204);
+            assert_eq!(before, record().await.unwrap());
+            assert!(timeout(Duration::from_millis(30), ws.next()).await.is_err());
+            match outcome {
+                "success" => send_switch_result(&mut ws, cmd.seq, cmd.request_id, true, "").await,
+                "failure" => {
+                    send_switch_result(&mut ws, cmd.seq, cmd.request_id, false, "拒绝").await
+                }
+                "disconnect" => ws.close(None).await.unwrap(),
+                "timeout" => {}
+                _ => unreachable!(),
+            }
+        });
+        match outcome {
+            "success" => assert_eq!(status, 200),
+            "failure" => assert_eq!(body["error"]["code"], "UPSTREAM_FAILED"),
+            "timeout" => assert_eq!(body["error"]["code"], "NODE_TIMEOUT"),
+            "disconnect" => assert_eq!(body["error"]["code"], "NODE_OFFLINE"),
+            _ => unreachable!(),
+        }
+        if outcome == "disconnect" {
+            ws = connect_agent(
+                port,
+                &inst.admin_secret,
+                uuid,
+                "old.example.com:443",
+                false,
+                false,
+            )
+            .await;
+        } else {
+            assert_eq!(retry().await.0, 204);
+        }
+        let batch = recv_switch_endpoint(&mut ws).await;
+        assert_eq!(batch.seq, 1);
+        assert_eq!(batch.request_id, None);
+        let (status, body) = patch().await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "CONFLICT");
+        send_endpoint_result(&mut ws, batch.seq, false, "批量失败").await;
+        wait_for_agent_pong(&mut ws).await;
+        let ((status, _), ()) = tokio::join!(patch(), async {
+            let cmd = recv_switch_endpoint(&mut ws).await;
+            send_switch_result(&mut ws, cmd.seq, cmd.request_id, false, "单节点失败").await;
+        });
+        assert_eq!(status, 502);
+        assert_eq!(retry().await.0, 204);
+        assert_eq!(recv_switch_endpoint(&mut ws).await.seq, 1);
+        send_endpoint_result(&mut ws, 1, true, "").await;
+        wait_for_agent_pong(&mut ws).await;
+        let ((status, _), ()) = tokio::join!(patch(), async {
+            let cmd = recv_switch_endpoint(&mut ws).await;
+            send_switch_result(&mut ws, cmd.seq, cmd.request_id, false, "单节点失败").await;
+        });
+        assert_eq!(status, 502);
+        assert_eq!(retry().await.0, 204);
+        assert_eq!(recv_switch_endpoint(&mut ws).await.seq, 1);
+        ws.close(None).await.unwrap();
+        let mut ws = connect_agent(
+            port,
+            &inst.admin_secret,
+            uuid,
+            "batch.example.com:443",
+            false,
+            false,
+        )
+        .await;
+        wait_for_agent_pong(&mut ws).await;
+        let ((status, _), ()) = tokio::join!(patch(), async {
+            let cmd = recv_switch_endpoint(&mut ws).await;
+            send_switch_result(&mut ws, cmd.seq, cmd.request_id, false, "单节点失败").await;
+        });
+        assert_eq!(status, 502);
+        ws.close(None).await.unwrap();
+        inst.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn config_view_and_endpoint_switch_share_increasing_request_ids() {
+    let port = pick_free_port();
+    let (_dir, path) = init_test_db(port).await;
+    let inst = TestInstance::start(path, 1_000_000).await;
+    let uuid = "00000000-0000-4000-8000-000000000033";
+    let mut ws = connect_agent(
+        port,
+        &inst.admin_secret,
+        uuid,
+        "old.example.com:443",
+        false,
+        false,
+    )
+    .await;
+    wait_for_agent_pong(&mut ws).await;
+    let node_id = inst.hub.snapshot_states()[0].node_id;
+    let view_path = format!("/api/v1/servers/{node_id}/config-view");
+    let ((status, _), view_id) =
+        tokio::join!(admin_json(&inst, port, "GET", &view_path, None), async {
+            let WsMessage::Binary(bytes) = ws.next().await.unwrap().unwrap() else {
+                panic!("期望配置请求")
+            };
+            let Some(Payload::ConfigView(view)) = Envelope::decode(bytes.as_ref()).unwrap().payload
+            else {
+                panic!("期望配置请求")
+            };
+            let response = Envelope {
+                payload: Some(Payload::ConfigViewData(ConfigViewData {
+                    request_id: view.request_id,
+                    text: "配置".into(),
+                    error: String::new(),
+                })),
+            };
+            ws.send(WsMessage::Binary(response.encode_to_vec().into()))
+                .await
+                .unwrap();
+            view.request_id
+        });
+    assert_eq!(status, 200);
+    let path = format!("/api/v1/servers/{node_id}");
+    let ((status, _), switch_id) = tokio::join!(
+        admin_json(
+            &inst,
+            port,
+            "PATCH",
+            &path,
+            Some(json!({"master_address": "new.example.com:443"}))
+        ),
+        async {
+            let cmd = recv_switch_endpoint(&mut ws).await;
+            send_switch_result(&mut ws, cmd.seq, cmd.request_id, false, "失败").await;
+            cmd.request_id.unwrap()
+        }
+    );
+    assert_eq!(status, 502);
+    assert!(view_id > 0 && switch_id > view_id);
+    assert!(inst.hub.next_request_id() > switch_id);
+    ws.close(None).await.unwrap();
+    inst.shutdown().await;
 }
 
 #[tokio::test]

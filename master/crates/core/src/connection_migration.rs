@@ -169,6 +169,22 @@ fn parse_bracketed_ipv6(host: &str) -> Option<Ipv6Addr> {
         .and_then(|inner| inner.parse::<Ipv6Addr>().ok())
 }
 
+/// 读取当前迁移序号。
+pub async fn current_migration_seq(database: &Database) -> Result<u64> {
+    database
+        .read(|connection| {
+            let seq: Option<i64> = connection
+                .query_row(
+                    "SELECT seq FROM endpoint_migration WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(seq.unwrap_or(0) as u64)
+        })
+        .await
+}
+
 /// 启动时加载面板端口与全部保留旧端口（去重且不含面板端口）。
 pub async fn load_startup_ports(database: &Database) -> Result<(u16, Vec<u16>)> {
     database

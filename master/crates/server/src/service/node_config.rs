@@ -13,7 +13,7 @@ use axum::{
 };
 use futures_util::future::join_all;
 use pikalot_core::{node, settings::update_channels};
-use pikalot_protocol::{envelope::Payload, ConfigGet, ConfigSet, NodeConfig};
+use pikalot_protocol::{envelope::Payload, ConfigGet, ConfigSet, ConfigView, NodeConfig};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -27,6 +27,10 @@ pub(super) fn mount(router: Router) -> Router {
             get(read)
                 .layer(Extension(TokenAccess(&["pikalot:server:read"])))
                 .merge(put(write).layer(Extension(TokenAccess(&["pikalot:server:write"])))),
+        )
+        .route(
+            "/api/v1/servers/{id}/config-view",
+            get(read_view).layer(Extension(TokenAccess(&["pikalot:server:read"]))),
         )
         .route(
             "/api/v1/servers/batch-config",
@@ -72,6 +76,38 @@ async fn read(
     data["update_channel"] = json!(channel.selection);
     data["default_update_channel"] = json!(channel.default_channel);
     Ok(ok_data(data))
+}
+
+async fn read_view(
+    auth: ApiAuth,
+    Extension(context): Extension<AuthContext>,
+    Extension(hub): Extension<AgentHub>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = node_id(&id)?;
+    if !auth.node_access().allows(id) {
+        return Err(not_found());
+    }
+    check_nodes_exist(&context, &[id]).await?;
+    let conn_id = config_connection(&hub, id)?;
+    let request_id = hub.next_request_id();
+    let data = wait_for_result(
+        &hub,
+        id,
+        conn_id,
+        Payload::ConfigView(ConfigView { request_id }),
+        |result| match &result.payload {
+            AgentResultPayload::ConfigViewData(data) if data.request_id == request_id => {
+                Some(data.clone())
+            }
+            _ => None,
+        },
+    )
+    .await?;
+    if !data.error.is_empty() {
+        return Err(upstream_error("节点读取配置失败", Some(data.error)));
+    }
+    Ok(ok_data(json!({"text": data.text})))
 }
 
 async fn write(

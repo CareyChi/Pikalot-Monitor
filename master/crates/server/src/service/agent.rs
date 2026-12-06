@@ -8,7 +8,7 @@ use super::{
     account::Clock,
     connection_settings::MigrationHandler,
     geo::GeoService,
-    http::{ApiError, ClientIp},
+    http::{ApiError, ClientIp, ErrorCode},
     listeners::{LocalPort, PortClosing},
     node_removal::UninstallHandler,
     node_upgrade::UpdateResultRecorder,
@@ -27,7 +27,7 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use pikalot_core::{
-    geo,
+    connection_migration, geo,
     node::{
         self, valid_agent_address, valid_uuid, AuthOutcome, DirtyNodeMetrics, HelloRegistration,
         NodeMetrics, PreAuthOutcome, PublicIpChange, RegisteredNode, StoredHostInfo,
@@ -37,10 +37,10 @@ use pikalot_core::{
     storage::{Database, Result as CoreResult},
 };
 use pikalot_protocol::{
-    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
-    Hello, HostInfo, Metrics, OpenStream, ProbeResult, PublicIp, Reject, RejectReason, StreamError,
-    StreamErrorCode, TaskErrorCode, TaskResult, UninstallResult, UpdatePolicy, UpdateResult,
-    Welcome,
+    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, ConfigViewData,
+    EndpointResult, Envelope, Hello, HostInfo, Metrics, OpenStream, ProbeResult, PublicIp, Reject,
+    RejectReason, StreamError, StreamErrorCode, SwitchEndpoint, TaskErrorCode, TaskResult,
+    UninstallResult, UpdatePolicy, UpdateResult, Welcome,
 };
 use prost::{encoding, Message as _};
 use std::{
@@ -66,6 +66,7 @@ pub const MAX_CONTROL_FRAME: usize = 2 * 1024 * 1024;
 /// 在线判定的最后活跃时间阈值：30 秒（dev-master.md M01、§9）。
 pub const ONLINE_THRESHOLD_MS: i64 = 30_000;
 
+static LAST_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 const DEFAULT_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PROBE_CLOSE_DELAY: Duration = Duration::from_secs(10);
 const DEFAULT_PING_PERIOD: Duration = Duration::from_secs(30);
@@ -94,6 +95,10 @@ pub struct AgentConfig {
     pub idle_timeout: Duration,
     pub write_timeout: Duration,
     pub metrics_flush_interval: Duration,
+    #[cfg(test)]
+    pub config_view_timeout: Option<Duration>,
+    #[cfg(test)]
+    pub endpoint_switch_timeout: Option<Duration>,
 }
 
 impl Default for AgentConfig {
@@ -106,6 +111,10 @@ impl Default for AgentConfig {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             write_timeout: DEFAULT_WRITE_TIMEOUT,
             metrics_flush_interval: DEFAULT_METRICS_FLUSH_INTERVAL,
+            #[cfg(test)]
+            config_view_timeout: None,
+            #[cfg(test)]
+            endpoint_switch_timeout: None,
         }
     }
 }
@@ -235,6 +244,7 @@ pub enum AgentResultPayload {
     TaskResult(TaskResult),
     EndpointResult(EndpointResult),
     ConfigData(ConfigData),
+    ConfigViewData(ConfigViewData),
     ConfigSetResult(ConfigSetResult),
     StreamError(StreamError),
 }
@@ -307,6 +317,55 @@ struct ActiveUninstall {
     conn_id: u64,
 }
 
+struct EndpointWaiter {
+    conn_id: u64,
+    request_id: Option<u64>,
+    reply: Option<oneshot::Sender<EndpointResult>>,
+}
+
+struct EndpointWaitGuard<'a> {
+    hub: &'a AgentHub,
+    node_id: i64,
+    conn_id: u64,
+}
+
+impl Drop for EndpointWaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.hub.inner.hub_state.write().unwrap();
+        if state
+            .endpoint_waiters
+            .get(&self.node_id)
+            .is_some_and(|waiter| waiter.conn_id == self.conn_id)
+        {
+            state.endpoint_waiters.remove(&self.node_id);
+        }
+    }
+}
+
+struct BatchEndpointGuard<'a> {
+    hub: &'a AgentHub,
+    node_id: i64,
+    current: (u64, u64),
+    previous: Option<(u64, u64)>,
+    queued: bool,
+}
+
+impl Drop for BatchEndpointGuard<'_> {
+    fn drop(&mut self) {
+        if self.queued {
+            return;
+        }
+        let mut state = self.hub.inner.hub_state.write().unwrap();
+        if state.batch_endpoints.get(&self.node_id) == Some(&self.current) {
+            if let Some(previous) = self.previous {
+                state.batch_endpoints.insert(self.node_id, previous);
+            } else {
+                state.batch_endpoints.remove(&self.node_id);
+            }
+        }
+    }
+}
+
 struct ProbeConnection {
     port: u16,
     close: CancellationToken,
@@ -327,6 +386,9 @@ struct HubState {
     states: HashMap<i64, LiveEntry>,
     /// 卸载进行中节点表（仅内存，结果到达、超时、连接断开或节点删除时释放，dev-master.md §9.1）。
     uninstalling: HashMap<i64, ActiveUninstall>,
+    /// 每个节点最多保留一个单节点切换等待者。
+    endpoint_waiters: HashMap<i64, EndpointWaiter>,
+    batch_endpoints: HashMap<i64, (u64, u64)>,
 }
 
 struct AgentHubInner {
@@ -335,7 +397,6 @@ struct AgentHubInner {
     relays: Relays,
     clock: Clock,
     next_conn_id: AtomicU64,
-    last_request_id: AtomicU64,
     hub_state: RwLock<HubState>,
     /// 当前活跃探测连接表：每条探测连接最长存活 10 秒后关闭并移除。
     probes: Mutex<HashMap<u64, ProbeConnection>>,
@@ -414,11 +475,12 @@ impl AgentHub {
                 relays: Relays::default(),
                 clock,
                 next_conn_id: AtomicU64::new(1),
-                last_request_id: AtomicU64::new(0),
                 hub_state: RwLock::new(HubState {
                     connections: HashMap::new(),
                     states: HashMap::new(),
                     uninstalling: HashMap::new(),
+                    endpoint_waiters: HashMap::new(),
+                    batch_endpoints: HashMap::new(),
                 }),
                 probes: Mutex::new(HashMap::new()),
                 sockets: Mutex::new(HashMap::new()),
@@ -701,10 +763,10 @@ impl AgentHub {
     /// 生成严格递增的非零请求标识（不超过 `i64::MAX`，重启后不重复，api.md §10.5）。
     pub fn next_request_id(&self) -> u64 {
         let now = self.now_ms().max(1) as u64;
-        let mut current = self.inner.last_request_id.load(Ordering::Relaxed);
+        let mut current = LAST_REQUEST_ID.load(Ordering::Relaxed);
         loop {
             let next = now.max(current.saturating_add(1)).min(i64::MAX as u64);
-            match self.inner.last_request_id.compare_exchange_weak(
+            match LAST_REQUEST_ID.compare_exchange_weak(
                 current,
                 next,
                 Ordering::SeqCst,
@@ -899,6 +961,7 @@ impl AgentHub {
             | Payload::SwitchEndpoint(_)
             | Payload::RunTask(_)
             | Payload::ConfigGet(_)
+            | Payload::ConfigView(_)
             | Payload::ConfigSet(_)
             | Payload::OpenStream(_) => false,
             _ => return Err(CommandError::InvalidDirection),
@@ -990,6 +1053,83 @@ impl AgentHub {
         }
     }
 
+    /// 在迁移锁内下发批量切换，记录尚未回报的指令。
+    pub(super) async fn send_batch_endpoint(
+        &self,
+        node_id: i64,
+        command: SwitchEndpoint,
+        flush_timeout: Option<Duration>,
+    ) -> Result<(), CommandError> {
+        let conn_id = {
+            let state = self.inner.hub_state.read().unwrap();
+            if state.endpoint_waiters.contains_key(&node_id) {
+                return Err(CommandError::SendFailed);
+            }
+            state
+                .connections
+                .get(&node_id)
+                .ok_or(CommandError::NodeOffline)?
+                .conn_id
+        };
+        let seq = command.seq;
+        let (tx, bytes) = self.prepare_command(node_id, Payload::SwitchEndpoint(command), None)?;
+        let previous = {
+            let mut state = self.inner.hub_state.write().unwrap();
+            if state.endpoint_waiters.contains_key(&node_id) {
+                return Err(CommandError::SendFailed);
+            }
+            if !state
+                .connections
+                .get(&node_id)
+                .is_some_and(|active| active.conn_id == conn_id && !active.close.is_cancelled())
+            {
+                return Err(CommandError::NodeOffline);
+            }
+            state.batch_endpoints.insert(node_id, (conn_id, seq))
+        };
+        let mut guard = BatchEndpointGuard {
+            hub: self,
+            node_id,
+            current: (conn_id, seq),
+            previous,
+            queued: false,
+        };
+        let (flushed, receiver) = if flush_timeout.is_some() {
+            let (tx, rx) = oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let deadline = flush_timeout.map(|duration| Instant::now() + duration);
+        let send = tx.send(OutboundFrame { bytes, flushed });
+        match deadline {
+            Some(deadline) => timeout_at(deadline, send)
+                .await
+                .map_err(|_| CommandError::Timeout)?,
+            None => send.await,
+        }
+        .map_err(|_| CommandError::SendFailed)?;
+        guard.queued = true;
+        if let (Some(deadline), Some(receiver)) = (deadline, receiver) {
+            match timeout_at(deadline, receiver).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(()))) | Ok(Err(_)) => {
+                    guard.queued = false;
+                    return Err(CommandError::SendFailed);
+                }
+                Err(_) => return Err(CommandError::Timeout),
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_batch_endpoint(&self, node_id: i64, conn_id: u64, seq: u64) {
+        let mut state = self.inner.hub_state.write().unwrap();
+        if state.batch_endpoints.get(&node_id) == Some(&(conn_id, seq)) {
+            state.batch_endpoints.remove(&node_id);
+        }
+    }
+
     /// 下发指令并在限定时间内等待匹配的上行结果（先订阅再发送，避免竞态）。
     pub async fn send_and_wait_result<F, R>(
         &self,
@@ -1017,6 +1157,15 @@ impl AgentHub {
     where
         F: Fn(&AgentResult) -> Option<R>,
     {
+        #[cfg(test)]
+        let wait_timeout = if matches!(&payload, Payload::ConfigView(_)) {
+            self.inner
+                .config
+                .config_view_timeout
+                .unwrap_or(wait_timeout)
+        } else {
+            wait_timeout
+        };
         self.wait_for_command_result(node_id, Some(conn_id), payload, wait_timeout, matcher)
             .await
     }
@@ -1058,6 +1207,154 @@ impl AgentHub {
                 Ok(Err(broadcast::error::RecvError::Closed)) => return Err(CommandError::Timeout),
                 Err(_) => return Err(CommandError::Timeout),
             }
+        }
+    }
+
+    pub(super) async fn switch_node_endpoint(
+        &self,
+        node_id: i64,
+        address: String,
+    ) -> Result<(), ApiError> {
+        let offline = || ApiError::new(ErrorCode::NodeOffline, "节点不在线");
+        let (reply, receiver) = oneshot::channel();
+        let (conn_id, tls, close) = {
+            let mut state = self.inner.hub_state.write().unwrap();
+            let active = state
+                .connections
+                .get(&node_id)
+                .filter(|active| !active.close.is_cancelled())
+                .ok_or_else(offline)?;
+            let entry = &state.states[&node_id];
+            if !entry.state.is_online(self.now_ms()) {
+                return Err(offline());
+            }
+            let connected_address = entry
+                .report
+                .connected_address
+                .as_deref()
+                .ok_or_else(offline)?;
+            let tls = entry.report.connected_tls.ok_or_else(offline)?;
+            if state.endpoint_waiters.contains_key(&node_id) {
+                return Err(ApiError::new(ErrorCode::Conflict, "节点正在切换对接主控"));
+            }
+            if connection_migration::endpoints_match(
+                Some(connected_address),
+                Some(tls),
+                &address,
+                tls,
+            ) {
+                return Ok(());
+            }
+            let conn_id = active.conn_id;
+            let close = active.close.clone();
+            state.endpoint_waiters.insert(
+                node_id,
+                EndpointWaiter {
+                    conn_id,
+                    request_id: None,
+                    reply: Some(reply),
+                },
+            );
+            (conn_id, tls, close)
+        };
+        let _waiter = EndpointWaitGuard {
+            hub: self,
+            node_id,
+            conn_id,
+        };
+        let wait_timeout = Duration::from_secs(5);
+        #[cfg(test)]
+        let wait_timeout = self
+            .inner
+            .config
+            .endpoint_switch_timeout
+            .unwrap_or(wait_timeout);
+        let exchange = async {
+            let dispatch_guard = match self.inner.migration_handler.get() {
+                Some(handler) => Some(handler.lock_dispatch().await),
+                None => None,
+            };
+            if self
+                .inner
+                .hub_state
+                .read()
+                .unwrap()
+                .batch_endpoints
+                .contains_key(&node_id)
+            {
+                return Err(ApiError::new(ErrorCode::Conflict, "节点正在切换对接主控"));
+            }
+            let seq = connection_migration::current_migration_seq(&self.inner.database)
+                .await
+                .map_err(|error| {
+                    tracing::error!(node_id, %error, "分配节点切换请求标识失败");
+                    ApiError::new(ErrorCode::Internal, "分配节点切换请求标识失败")
+                })?;
+            let request_id = self.next_request_id();
+            {
+                let mut state = self.inner.hub_state.write().unwrap();
+                let waiter = state
+                    .endpoint_waiters
+                    .get_mut(&node_id)
+                    .filter(|waiter| waiter.conn_id == conn_id)
+                    .ok_or_else(offline)?;
+                waiter.request_id = Some(request_id);
+            }
+            let payload = Payload::SwitchEndpoint(SwitchEndpoint {
+                seq,
+                address,
+                tls,
+                timeout_secs: Some(3),
+                request_id: Some(request_id),
+            });
+            let (tx, bytes) = self
+                .prepare_command(node_id, payload, Some(conn_id))
+                .map_err(|error| match error {
+                    CommandError::NodeOffline | CommandError::SendFailed => offline(),
+                    _ => {
+                        tracing::error!(node_id, %error, "节点切换指令发送失败");
+                        ApiError::new(ErrorCode::Internal, "发送节点指令失败")
+                    }
+                })?;
+            tx.send(OutboundFrame {
+                bytes,
+                flushed: None,
+            })
+            .await
+            .map_err(|_| offline())?;
+            drop(dispatch_guard);
+            receiver.await.map_err(|_| offline())
+        };
+        let result = tokio::select! {
+            biased;
+            result = timeout(wait_timeout, exchange) => {
+                result.map_err(|_| ApiError::new(ErrorCode::NodeTimeout, "等待节点响应超时"))??
+            }
+            () = close.cancelled() => return Err(offline()),
+        };
+        if !result.success {
+            let mut error = ApiError::new(ErrorCode::UpstreamFailed, "节点无法连接新地址");
+            error.detail = Some(result.error);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn deliver_endpoint_result(
+        &self,
+        node_id: i64,
+        conn_id: u64,
+        request_id: u64,
+        result: EndpointResult,
+    ) {
+        let mut state = self.inner.hub_state.write().unwrap();
+        if let Some(reply) = state
+            .endpoint_waiters
+            .get_mut(&node_id)
+            .filter(|waiter| waiter.conn_id == conn_id && waiter.request_id == Some(request_id))
+            .and_then(|waiter| waiter.reply.take())
+        {
+            let _ = reply.send(result);
         }
     }
 
@@ -1119,6 +1416,8 @@ impl AgentHub {
             self.inner.relays.disconnect_node(node_id);
             guard.states.remove(&node_id);
             guard.uninstalling.remove(&node_id);
+            guard.endpoint_waiters.remove(&node_id);
+            guard.batch_endpoints.remove(&node_id);
             guard.connections.remove(&node_id)
         };
         if let Some(active) = removed_conn {
@@ -1284,6 +1583,8 @@ impl AgentHub {
                 self.inner.relays.disconnect_node(*id);
                 guard.states.remove(id);
                 guard.uninstalling.remove(id);
+                guard.endpoint_waiters.remove(id);
+                guard.batch_endpoints.remove(id);
                 connections.extend(guard.connections.remove(id));
             }
         }
@@ -1447,6 +1748,8 @@ impl AgentHub {
                 },
             );
             if let Some(old) = prev.as_ref() {
+                guard.endpoint_waiters.remove(&registered.id);
+                guard.batch_endpoints.remove(&registered.id);
                 if guard
                     .uninstalling
                     .get(&registered.id)
@@ -1530,6 +1833,8 @@ impl AgentHub {
             return;
         }
         guard.connections.remove(&node_id);
+        guard.endpoint_waiters.remove(&node_id);
+        guard.batch_endpoints.remove(&node_id);
         self.inner.task_results.disconnected(node_id, conn_id);
         if guard
             .uninstalling
@@ -2362,6 +2667,15 @@ async fn handle_uplink_payload(
                 }
             }
         }
+        Payload::ProbeStats(stats) => {
+            hub.update_node_report(node_id, conn_id, |report| {
+                (report.probe_interval_min_ms, report.probe_interval_max_ms) =
+                    match (stats.min_interval_ms, stats.max_interval_ms) {
+                        (Some(min), Some(max)) => (Some(min), Some(max)),
+                        _ => (None, None),
+                    };
+            });
+        }
         Payload::ProbeResult(result) => {
             if !valid_probe_result(&result) {
                 tracing::warn!(node_id, "ProbeResult 字段非法，已丢弃");
@@ -2400,6 +2714,11 @@ async fn handle_uplink_payload(
             );
         }
         Payload::EndpointResult(result) => {
+            if let Some(request_id) = result.request_id {
+                hub.deliver_endpoint_result(node_id, conn_id, request_id, result);
+                return;
+            }
+            hub.finish_batch_endpoint(node_id, conn_id, result.seq);
             hub.emit_result(
                 node_id,
                 conn_id,
@@ -2420,6 +2739,14 @@ async fn handle_uplink_payload(
                 conn_id,
                 received_at,
                 AgentResultPayload::ConfigData(result),
+            );
+        }
+        Payload::ConfigViewData(result) => {
+            hub.emit_result(
+                node_id,
+                conn_id,
+                received_at,
+                AgentResultPayload::ConfigViewData(result),
             );
         }
         Payload::ConfigSetResult(result) => {
@@ -2622,7 +2949,7 @@ fn decode_envelope(bytes: &[u8]) -> Result<Option<Payload>, String> {
     let mut has_payload = false;
     while !fields.is_empty() {
         let (tag, wire) = encoding::decode_key(&mut fields).map_err(|e| e.to_string())?;
-        if matches!(tag, 1..=7 | 20..=36) {
+        if matches!(tag, 1..=7 | 20..=39) {
             if has_payload {
                 return Err("Envelope 包含多条消息".into());
             }

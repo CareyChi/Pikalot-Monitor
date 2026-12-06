@@ -387,6 +387,64 @@ async fn api23_retains_node_reports_until_master_restart() {
         }
     };
 
+    let initial = read(server.hub.clone(), "/api/v1/servers".into()).await;
+    for key in ["probe_interval_min_ms", "probe_interval_max_ms"] {
+        assert_eq!(initial["data"][0].get(key), Some(&Value::Null));
+    }
+
+    client_send(
+        &mut socket,
+        Payload::ProbeStats(pikalot_protocol::ProbeStats {
+            min_interval_ms: Some(1000),
+            max_interval_ms: Some(3000),
+        }),
+    )
+    .await;
+    timeout(Duration::from_secs(3), async {
+        while server.hub.node_report(id).unwrap().probe_interval_min_ms != Some(1000) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let list = read(server.hub.clone(), "/api/v1/servers".into()).await;
+    assert_eq!(list["data"][0]["probe_interval_min_ms"], json!(1000));
+    assert_eq!(list["data"][0]["probe_interval_max_ms"], json!(3000));
+
+    client_send(
+        &mut socket,
+        Payload::ProbeStats(pikalot_protocol::ProbeStats {
+            min_interval_ms: Some(2000),
+            max_interval_ms: None,
+        }),
+    )
+    .await;
+    timeout(Duration::from_secs(3), async {
+        while server
+            .hub
+            .node_report(id)
+            .unwrap()
+            .probe_interval_min_ms
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let partial = read(server.hub.clone(), "/api/v1/servers".into()).await;
+    for key in ["probe_interval_min_ms", "probe_interval_max_ms"] {
+        assert_eq!(partial["data"][0].get(key), Some(&Value::Null));
+    }
+
+    client_send(
+        &mut socket,
+        Payload::ProbeStats(pikalot_protocol::ProbeStats {
+            min_interval_ms: Some(1000),
+            max_interval_ms: Some(3000),
+        }),
+    )
+    .await;
     client_send(
         &mut socket,
         Payload::HostInfo(HostInfo {
@@ -441,6 +499,8 @@ async fn api23_retains_node_reports_until_master_restart() {
         "remote_uninstall_disabled": false,
         "reported_update_channel": "dev",
         "reported_auto_update": false,
+        "probe_interval_min_ms": 1000,
+        "probe_interval_max_ms": 3000,
     });
 
     let list = read(server.hub.clone(), "/api/v1/servers".into()).await;
@@ -642,7 +702,7 @@ async fn monitor_probe_retries_the_same_slot_when_the_queue_is_full() {
     )
     .await
     .unwrap();
-    let previous_task = server.hub.inner.last_request_id.load(Ordering::Relaxed);
+    let previous_task = LAST_REQUEST_ID.load(Ordering::Relaxed);
     let stop = CancellationToken::new();
     let worker = crate::service::probe_scheduler::start(
         server.db.clone(),
@@ -653,13 +713,13 @@ async fn monitor_probe_retries_the_same_slot_when_the_queue_is_full() {
         None,
     );
     timeout(Duration::from_secs(3), async {
-        while server.hub.inner.last_request_id.load(Ordering::Relaxed) == previous_task {
+        while LAST_REQUEST_ID.load(Ordering::Relaxed) == previous_task {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    let full_task = server.hub.inner.last_request_id.load(Ordering::Relaxed);
+    let full_task = LAST_REQUEST_ID.load(Ordering::Relaxed);
     let released_at = Instant::now();
     reserved.release();
     let frame = timeout(Duration::from_secs(3), rx.recv())

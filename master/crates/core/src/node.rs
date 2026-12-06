@@ -93,6 +93,8 @@ pub struct NodeMetrics {
 /// 主控本次启动后收到的节点上报值。
 #[derive(Clone, Default, serde::Serialize)]
 pub struct NodeReport {
+    pub probe_interval_min_ms: Option<u32>,
+    pub probe_interval_max_ms: Option<u32>,
     pub agent_version: Option<String>,
     pub protocol_version: Option<u32>,
     pub ipv4: Option<String>,

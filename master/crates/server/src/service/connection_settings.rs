@@ -20,7 +20,7 @@ use pikalot_core::{
     node::valid_agent_address,
     storage::{Database, Result as CoreResult},
 };
-use pikalot_protocol::{envelope::Payload, EndpointResult, SwitchEndpoint};
+use pikalot_protocol::{EndpointResult, SwitchEndpoint};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -74,6 +74,10 @@ pub(super) struct MigrationHandler {
 }
 
 impl MigrationHandler {
+    pub(super) async fn lock_dispatch(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.core.lock.lock().await
+    }
+
     /// 节点正式控制连接建立（`Welcome` 之后，探测连接不触发）时推进迁移状态机。
     pub(super) async fn on_node_connected(
         &self,
@@ -112,9 +116,16 @@ impl MigrationHandler {
                     return;
                 }
                 if hub
-                    .send_command(
+                    .send_batch_endpoint(
                         node_id,
-                        Payload::SwitchEndpoint(SwitchEndpoint { seq, address, tls }),
+                        SwitchEndpoint {
+                            seq,
+                            address,
+                            tls,
+                            timeout_secs: None,
+                            request_id: None,
+                        },
+                        None,
                     )
                     .await
                     .is_ok()
@@ -338,14 +349,16 @@ impl ConnectionMigrationService {
             let write_timeout = self.hub.config().write_timeout;
             let dispatch_futs = plan.pending_node_ids.iter().map(|&node_id| {
                 let hub = self.hub.clone();
-                let payload = Payload::SwitchEndpoint(SwitchEndpoint {
+                let payload = SwitchEndpoint {
                     seq: plan.seq,
                     address: plan.target.agent_address.clone(),
                     tls: plan.target.agent_tls,
-                });
+                    timeout_secs: None,
+                    request_id: None,
+                };
                 async move {
                     let ok = hub
-                        .send_command_and_flush(node_id, payload, write_timeout)
+                        .send_batch_endpoint(node_id, payload, Some(write_timeout))
                         .await
                         .is_ok();
                     (node_id, ok)
@@ -383,12 +396,19 @@ impl ConnectionMigrationService {
         } else {
             let dispatch_ts = self.hub.now_ms();
             for node_id in &plan.pending_node_ids {
-                let payload = Payload::SwitchEndpoint(SwitchEndpoint {
+                let payload = SwitchEndpoint {
                     seq: plan.seq,
                     address: plan.target.agent_address.clone(),
                     tls: plan.target.agent_tls,
-                });
-                if self.hub.send_command(*node_id, payload).await.is_ok() {
+                    timeout_secs: None,
+                    request_id: None,
+                };
+                if self
+                    .hub
+                    .send_batch_endpoint(*node_id, payload, None)
+                    .await
+                    .is_ok()
+                {
                     if let Err(error) = connection_migration::mark_dispatched(
                         &self.core.database,
                         *node_id,
@@ -421,12 +441,19 @@ impl ConnectionMigrationService {
         };
         let dispatch_ts = self.hub.now_ms();
         for node_id in plan.node_ids {
-            let payload = Payload::SwitchEndpoint(SwitchEndpoint {
+            let payload = SwitchEndpoint {
                 seq: plan.seq,
                 address: plan.address.clone(),
                 tls: plan.tls,
-            });
-            if self.hub.send_command(node_id, payload).await.is_ok() {
+                timeout_secs: None,
+                request_id: None,
+            };
+            if self
+                .hub
+                .send_batch_endpoint(node_id, payload, None)
+                .await
+                .is_ok()
+            {
                 if let Err(error) = connection_migration::mark_dispatched(
                     &self.core.database,
                     node_id,
