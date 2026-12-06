@@ -61,6 +61,9 @@ fn main() -> ExitCode {
         )
         .init();
 
+    #[cfg(target_os = "linux")]
+    pikalot_agent::manager_entry::ensure_system_entry();
+
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

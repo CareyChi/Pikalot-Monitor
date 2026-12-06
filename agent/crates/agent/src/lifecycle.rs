@@ -1770,29 +1770,49 @@ pub fn run_uninstall_apply(args: impl IntoIterator<Item = OsString>) -> Result<(
 
 #[cfg(target_os = "linux")]
 fn uninstall_system() -> Result<(), AgentError> {
-    if uses_openrc() {
-        run_service_command("rc-service", &[SERVICE_NAME, "stop"])?;
-        if Path::new("/etc/runlevels/default/pikalot-agent").is_symlink() {
-            run_service_command("rc-update", &["del", SERVICE_NAME, "default"])?;
-        }
-        remove_if_exists(Path::new("/etc/init.d/pikalot-agent"))?;
-        remove_if_exists(Path::new("/var/log/pikalot-agent.log"))?;
-    } else {
-        let _ = run_service_command("systemctl", &["stop", SERVICE_NAME]);
-        let _ = run_service_command("systemctl", &["disable", SERVICE_NAME]);
-        remove_if_exists(Path::new("/etc/systemd/system/pikalot-agent.service"))?;
-        let _ = run_service_command("systemctl", &["daemon-reload"]);
-    }
+    uninstall_linux(
+        Path::new("/usr/local/bin/pika"),
+        Path::new("/opt/pikalot/master/pikalot-master"),
+        &default_install_dir()?,
+        &default_config_dir()?,
+        || {
+            if uses_openrc() {
+                run_service_command("rc-service", &[SERVICE_NAME, "stop"])?;
+                if Path::new("/etc/runlevels/default/pikalot-agent").is_symlink() {
+                    run_service_command("rc-update", &["del", SERVICE_NAME, "default"])?;
+                }
+                remove_if_exists(Path::new("/etc/init.d/pikalot-agent"))?;
+                remove_if_exists(Path::new("/var/log/pikalot-agent.log"))?;
+            } else {
+                let _ = run_service_command("systemctl", &["stop", SERVICE_NAME]);
+                let _ = run_service_command("systemctl", &["disable", SERVICE_NAME]);
+                remove_if_exists(Path::new("/etc/systemd/system/pikalot-agent.service"))?;
+                let _ = run_service_command("systemctl", &["daemon-reload"]);
+            }
+            Ok(())
+        },
+    )
+}
 
-    let install_dir = default_install_dir()?;
+#[cfg(target_os = "linux")]
+fn uninstall_linux(
+    entry: &Path,
+    master: &Path,
+    install_dir: &Path,
+    config_dir: &Path,
+    uninstall_service: impl FnOnce() -> Result<(), AgentError>,
+) -> Result<(), AgentError> {
+    crate::manager_entry::remove_linux_entry(entry, master)?;
+    uninstall_service()?;
+
     if install_dir.exists() {
-        fs::remove_dir_all(&install_dir)?;
+        fs::remove_dir_all(install_dir)?;
     }
     let install_root = install_dir.parent().ok_or("节点端安装目录缺少上级目录")?;
     remove_dir_if_empty(install_root)?;
-    let config_file = default_config_dir()?.join("agent.toml");
+    let config_file = config_dir.join("agent.toml");
     remove_if_exists(&config_file)?;
-    remove_dir_if_empty(&default_config_dir()?)?;
+    remove_dir_if_empty(config_dir)?;
     Ok(())
 }
 
@@ -1809,6 +1829,7 @@ fn remove_dir_if_empty(path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn uninstall_system() -> Result<(), AgentError> {
+    crate::manager_entry::remove_windows_system_entry()?;
     delete_windows_service()?;
     let install_dir = default_install_dir()?;
     if install_dir.exists() {
@@ -1864,5 +1885,42 @@ fn delete_windows_service() -> Result<(), AgentError> {
 }
 
 #[cfg(test)]
-#[path = "lifecycle_tests.rs"]
-pub(crate) mod tests;
+pub(crate) mod tests {
+    include!("lifecycle_tests.rs");
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_entry_removal_failure_preserves_install_and_config() {
+        use std::os::fd::AsRawFd;
+
+        let root = tempfile::tempdir().unwrap();
+        let install_dir = root.path().join("install");
+        let config_dir = root.path().join("config");
+        fs::create_dir(&install_dir).unwrap();
+        fs::create_dir(&config_dir).unwrap();
+        fs::write(install_dir.join("agent"), b"agent").unwrap();
+        fs::write(config_dir.join("agent.toml"), b"config").unwrap();
+        let entry_file = tempfile::tempfile().unwrap();
+        (&entry_file)
+            .write_all(b"# Pikalot manager launcher\n")
+            .unwrap();
+        let entry = PathBuf::from(format!("/proc/self/fd/{}", entry_file.as_raw_fd()));
+        let mut service_removed = false;
+
+        let result = uninstall_linux(
+            &entry,
+            &root.path().join("master"),
+            &install_dir,
+            &config_dir,
+            || {
+                service_removed = true;
+                Ok(())
+            },
+        );
+
+        assert!(result.is_err());
+        assert!(!service_removed);
+        assert_eq!(fs::read(install_dir.join("agent")).unwrap(), b"agent");
+        assert_eq!(fs::read(config_dir.join("agent.toml")).unwrap(), b"config");
+    }
+}

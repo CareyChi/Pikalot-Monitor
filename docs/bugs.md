@@ -15,3 +15,12 @@
 
 - Linux 条件编译代码（`cfg(target_os = "linux")` 的更新准备、staging 清理与对应测试）本机为 Windows，无法编译，依赖 CI 的 Linux 构建验证。
 - `systemd-run --no-block` 启动独立更新单元、`update-apply` 停止并重启服务、30 秒健康窗口与回滚，未在真实 systemd 上联调；节点发版后需在一台 Linux 节点上按“强制更新”实测一次。
+
+## 3. 节点端远程卸载：入口已删、停服务失败时节点仍在运行但缺 pika 入口
+
+范围：N22（节点端自建 `pika` 入口）与远程卸载（`agent/crates/agent/src/lifecycle.rs` 的 `uninstall_system`）。2026-12-06 复审发现，未修复。
+
+- 卸载先删除 `pika` 入口，再卸载服务。若服务卸载失败且节点进程仍在运行（例如 OpenRC 的 `rc-service pikalot-agent stop` 报错），节点不会重启，启动时重建入口的逻辑不执行，入口缺失到节点下次重启。
+- 期望行为：入口删除成功、后续卸载失败时恢复入口并保留原卸载错误。
+- 影响：只在卸载失败这种少见情况出现，后果是缺少 `pika` 入口，不影响节点监控与连接。
+- Windows 入口删除失败路径、两个只在 Linux 上运行的新增测试，本机未运行，依赖 CI。

@@ -91,6 +91,7 @@ fn run_service_body(
         }
     };
     let _ = init_service_logging(writer, &config);
+    crate::manager_entry::ensure_system_entry();
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

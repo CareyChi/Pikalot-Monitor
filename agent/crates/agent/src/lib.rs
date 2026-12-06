@@ -11,6 +11,7 @@ mod github;
 mod lifecycle;
 #[cfg(any(windows, test))]
 mod log_rotate;
+pub mod manager_entry;
 mod probe;
 mod public_ip;
 mod queue;
