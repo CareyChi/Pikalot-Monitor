@@ -240,6 +240,8 @@ test_github_proxy
 
 test_agent_config_display() (
     mkdir -p "$test_dir/config"
+    # 命令桩在独立子 shell 内把调用记录写入此测试日志。
+    # shellcheck disable=SC2030
     local events="$test_dir/config/events"
     sed -e "s|^readonly ETC_BASE_DIR=.*|readonly ETC_BASE_DIR=\"$test_dir/config\"|" \
         -e "s|/etc/pikalot/agent.toml|$test_dir/config/agent.toml|g" \
@@ -258,7 +260,11 @@ test_agent_config_display() (
     [[ "$output" == $'server = "example.com:443"\nsecret = "******"\nchannel = "dev"\ndb_password = "******"\nauthToken = "******"\ngithub_mirrors = ["https://mirror.example.com/"]' ]]
     apply_agent_reinstall_config "$AGENT_CONFIG" 'example.com:443' 'example-secret' 0 false '00000000-0000-0000-0000-000000000001' 1 stable 0 '' false false false false false
     grep -Fxq 'github_mirrors = ["https://mirror.example.com/"]' "$AGENT_CONFIG"
+    # 由配置命令间接调用，ShellCheck 无法静态识别调用关系。
+    # shellcheck disable=SC2317,SC2329
     check_service_commands() { :; }
+    # 由配置命令间接调用，ShellCheck 无法静态识别调用关系。
+    # shellcheck disable=SC2317,SC2329
     service_action() { :; }
     cmd_config_agent_set 'channel=dev'
     grep -Fxq 'github_mirrors = ["https://mirror.example.com/"]' "$AGENT_CONFIG"
@@ -384,6 +390,8 @@ run_case() {
     local prefix="" override="${6:-}"
     if [[ -n "$override" ]]; then prefix="https://$override/"; elif [[ "$test_region" == CN ]]; then prefix="https://gh-proxy.org/"; fi
     export fixture="$test_dir/$scenario${override:+-proxy}"
+    # 每个升级场景都将调用记录写入自己的 fixture 日志。
+    # shellcheck disable=SC2031
     export events="$fixture/events"
     local data_dir="$fixture/data dir" db="$fixture/data dir/pikalot.db" history="$fixture/history/pikalot.db"
     local binary="$fixture/opt/$component/pikalot-$component"
