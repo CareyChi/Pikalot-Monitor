@@ -70,8 +70,8 @@ fn windows_supervisor_rejects_staging_outside_temp_root() {
 
 use futures_util::{SinkExt, StreamExt};
 use pikalot_protocol::{
-    envelope::Payload, Envelope, Uninstall, UninstallStatus, UpdateAgent, UpdateResult,
-    UpdateStatus, Welcome,
+    envelope::Payload, Envelope, Uninstall, UninstallStatus, UpdateAgent, UpdatePolicy,
+    UpdateResult, UpdateStatus, Welcome,
 };
 use prost::Message as _;
 use tokio::{
@@ -83,7 +83,7 @@ use tokio::{
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
-use crate::{control::run_with_shutdown, Agent, Config};
+use crate::{control::run_with_shutdown, queue::Queue, Agent, Config};
 
 const TEST_UUID: &str = "12345678-1234-4123-8123-123456789abc";
 
@@ -93,6 +93,7 @@ pub(crate) struct UpdateCall {
     new_bin: PathBuf,
     target_bin: PathBuf,
     result_file: PathBuf,
+    had_pending_result: bool,
     pub(crate) staging_dir: PathBuf,
 }
 
@@ -100,8 +101,12 @@ pub(crate) struct UpdateCall {
 pub(crate) struct MockLauncher {
     pub(crate) updates: Mutex<Vec<UpdateCall>>,
     finished_updates: Arc<AtomicUsize>,
+    finished_uninstalls: Arc<AtomicUsize>,
     uninstall_count: AtomicUsize,
+    fail_update: bool,
+    interrupted_update: bool,
     fail_uninstall: bool,
+    interrupted_uninstall: bool,
 }
 
 struct MockUpdateProcess {
@@ -130,20 +135,39 @@ impl ProcessLauncher for MockLauncher {
             new_bin: new_bin.to_path_buf(),
             target_bin: target_bin.to_path_buf(),
             result_file: result_file.to_path_buf(),
+            had_pending_result: result_file.exists(),
             staging_dir: staging_dir.path().to_path_buf(),
         });
+        if self.interrupted_update {
+            return Err(Box::new(UpdateLaunchInterrupted(
+                "模拟信号终止".into(),
+                "pikalot-agent-update-test.service".into(),
+            )));
+        }
+        if self.fail_update {
+            return Err("模拟启动失败".into());
+        }
         Ok(Box::new(MockUpdateProcess {
             finished_updates: self.finished_updates.clone(),
             sequence: updates.len(),
         }))
     }
 
-    fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
-        self.uninstall_count.fetch_add(1, Ordering::SeqCst);
+    fn spawn_uninstall_apply(&self) -> Result<Box<dyn UpdateProcess>, AgentError> {
+        let sequence = self.uninstall_count.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.interrupted_uninstall {
+            return Err(Box::new(UpdateLaunchInterrupted(
+                "模拟信号终止".into(),
+                "pikalot-agent-uninstall-test.service".into(),
+            )));
+        }
         if self.fail_uninstall {
             return Err("模拟启动失败".into());
         }
-        Ok(())
+        Ok(Box::new(MockUpdateProcess {
+            finished_updates: self.finished_uninstalls.clone(),
+            sequence,
+        }))
     }
 }
 
@@ -152,6 +176,7 @@ struct MockService {
     start_calls: usize,
     stop_calls: usize,
     fail_first_start: bool,
+    fail_stop: bool,
     exit_after_polls: Option<usize>,
     polls: usize,
 }
@@ -163,6 +188,7 @@ impl MockService {
             start_calls: 0,
             stop_calls: 0,
             fail_first_start: false,
+            fail_stop: false,
             exit_after_polls: None,
             polls: 0,
         }
@@ -172,6 +198,9 @@ impl MockService {
 impl ServiceControl for MockService {
     fn stop(&mut self) -> Result<(), AgentError> {
         self.stop_calls += 1;
+        if self.fail_stop {
+            return Err("模拟停止失败".into());
+        }
         self.running = false;
         Ok(())
     }
@@ -193,6 +222,124 @@ impl ServiceControl for MockService {
             }
         }
         Ok(self.running)
+    }
+}
+
+#[test]
+fn update_launcher_transfers_or_cleans_staging() {
+    for fail_update in [false, true] {
+        let launcher = MockLauncher {
+            fail_update,
+            ..Default::default()
+        };
+        let staging_dir = tempfile::tempdir().unwrap();
+        let path = staging_dir.path().to_path_buf();
+        let prepared = PreparedUpdate {
+            new_bin: path.join(BIN_NAME),
+            staging_dir,
+        };
+        fs::write(&prepared.new_bin, b"new").unwrap();
+        let result = launch_prepared_update(
+            &launcher,
+            "2.0.0",
+            prepared,
+            Path::new("target"),
+            Path::new("result"),
+        );
+        if fail_update {
+            let Err((status, error)) = result else {
+                panic!("预期启动失败");
+            };
+            assert_eq!(status, UpdateStatus::DownloadFailed);
+            assert!(error.contains("模拟启动失败"));
+            assert!(!path.exists());
+        } else {
+            drop(result.unwrap());
+            assert!(path.join(BIN_NAME).is_file());
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn interrupted_update_launch_keeps_staging() {
+    let launcher = MockLauncher {
+        interrupted_update: true,
+        ..Default::default()
+    };
+    let staging_dir = tempfile::tempdir().unwrap();
+    let path = staging_dir.path().to_path_buf();
+    let prepared = PreparedUpdate {
+        new_bin: path.join(BIN_NAME),
+        staging_dir,
+    };
+    let result = launch_prepared_update(
+        &launcher,
+        "2.0.0",
+        prepared,
+        Path::new("target"),
+        Path::new("result"),
+    );
+    drop(result.unwrap());
+    assert!(path.is_dir());
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn update_systemd_run_uses_no_block() {
+    let command = systemd_run_command("update", "test", Path::new("agent"), &[]);
+    let args: Vec<_> = command.get_args().collect();
+    assert!(args.contains(&std::ffi::OsStr::new("--unit=test")));
+    assert!(args.contains(&std::ffi::OsStr::new("--collect")));
+    assert!(args.contains(&std::ffi::OsStr::new("--no-block")));
+}
+
+#[test]
+fn uninstall_systemd_run_uses_no_block() {
+    let command = systemd_run_command("uninstall", "test", Path::new("agent"), &[]);
+    let args: Vec<_> = command.get_args().collect();
+    assert!(args.contains(&std::ffi::OsStr::new("--unit=test")));
+    assert!(args.contains(&std::ffi::OsStr::new("--collect")));
+    assert!(args.contains(&std::ffi::OsStr::new("--no-block")));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn update_apply_cleans_staging_on_success_and_failure() {
+    for scenario in ["success", "replace", "stop"] {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("staging");
+        fs::create_dir(&stage).unwrap();
+        let target = dir.path().join(BIN_NAME);
+        let new_bin = stage.join(BIN_NAME);
+        fs::write(&target, b"old").unwrap();
+        if scenario != "replace" {
+            fs::write(&new_bin, b"new").unwrap();
+        }
+        let opts = UpdateApplyOptions {
+            version: "2.0.0".into(),
+            new_bin,
+            target_bin: target.clone(),
+            result_file: dir.path().join("result.toml"),
+            staging_dir: Some(stage.clone()),
+        };
+        let mut service = MockService::new();
+        service.fail_stop = scenario == "stop";
+        let result = apply_update(&opts, &mut service, Duration::ZERO, Duration::ZERO);
+        match scenario {
+            "success" => {
+                assert_eq!(result.unwrap(), ApplyOutcome::Succeeded);
+                assert_eq!(fs::read(target).unwrap(), b"new");
+            }
+            "replace" => {
+                assert!(matches!(result.unwrap(), ApplyOutcome::RolledBack(_)));
+                assert_eq!(fs::read(target).unwrap(), b"old");
+                assert!(service.running);
+            }
+            "stop" => assert!(result.is_err()),
+            _ => unreachable!(),
+        }
+        assert!(!stage.exists());
     }
 }
 
@@ -327,6 +474,33 @@ async fn recv_proto(
             other => panic!("意外的 WebSocket 帧：{other:?}"),
         }
     }
+}
+
+async fn connect_update_peer(
+    listener: &TcpListener,
+) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    let mut peer = accept_async(listener.accept().await.unwrap().0)
+        .await
+        .unwrap();
+    let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+        panic!("预期 Hello");
+    };
+    send_proto(
+        &mut peer,
+        Payload::Welcome(Welcome {
+            protocol_version: hello.protocol_version + 1,
+            update_policy: Some(UpdatePolicy {
+                automatic: Some(false),
+                ..Default::default()
+            }),
+        }),
+    )
+    .await;
+    assert!(matches!(
+        recv_proto(&mut peer).await,
+        Payload::UpdateState(_)
+    ));
+    peer
 }
 
 #[test]
@@ -638,6 +812,505 @@ async fn pending_update_result_reported_on_welcome_and_deleted() {
 }
 
 #[tokio::test]
+async fn interrupted_update_enters_applying_state_without_failure_report() {
+    for interrupted in [false, true] {
+        timeout(Duration::from_secs(8), async {
+            let asset = asset_name().unwrap();
+            let archive = build_archive(b"fixture-new-agent-binary");
+            let digest = sha256_hex(&archive);
+            let base = start_http_server(HashMap::from([
+                (
+                    format!("/releases/download/agent-v2.0.0/{CHECKSUMS_NAME}"),
+                    (200, format!("{digest}  {asset}\n").into_bytes()),
+                ),
+                (
+                    format!("/releases/download/agent-v2.0.0/{asset}"),
+                    (200, archive),
+                ),
+            ]))
+            .await;
+            let (listener, config, dir) = setup_ws(false, false).await;
+            let launcher = Arc::new(MockLauncher {
+                interrupted_update: interrupted,
+                ..Default::default()
+            });
+            let lifecycle = Arc::new(LifecycleManager::for_test(
+                base,
+                "1.0.0".into(),
+                dir.path().join(BIN_NAME),
+                dir.path().join("update-result.toml"),
+                launcher.clone(),
+            ));
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let agent = tokio::spawn(run_with_shutdown(
+                config,
+                Agent::with_lifecycle(lifecycle.clone()),
+                shutdown_rx,
+            ));
+            let mut peer = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+                panic!("预期 Hello");
+            };
+            send_proto(
+                &mut peer,
+                Payload::Welcome(Welcome {
+                    protocol_version: hello.protocol_version + 1,
+                    update_policy: None,
+                }),
+            )
+            .await;
+            send_proto(
+                &mut peer,
+                Payload::UpdateAgent(UpdateAgent {
+                    version: "2.0.0".into(),
+                }),
+            )
+            .await;
+            loop {
+                if matches!(
+                    *lifecycle.state.lock().unwrap(),
+                    LifecycleState::ApplyingUpdate(..)
+                ) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            let stage = launcher.updates.lock().unwrap()[0].staging_dir.clone();
+            assert!(stage.is_dir());
+            assert!(timeout(Duration::from_millis(200), recv_proto(&mut peer))
+                .await
+                .is_err());
+            let _ = shutdown_tx.send(true);
+            agent.await.unwrap();
+            fs::remove_dir_all(stage).unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn finished_update_reports_once_cleans_staging_and_allows_retry() {
+    for existing_result in [false, true] {
+        timeout(Duration::from_secs(12), async {
+            let asset = asset_name().unwrap();
+            let archive = build_archive(b"fixture-new-agent-binary");
+            let digest = sha256_hex(&archive);
+            let base = start_http_server(HashMap::from([
+                (
+                    format!("/releases/download/agent-v2.0.0/{CHECKSUMS_NAME}"),
+                    (200, format!("{digest}  {asset}\n").into_bytes()),
+                ),
+                (
+                    format!("/releases/download/agent-v2.0.0/{asset}"),
+                    (200, archive),
+                ),
+            ]))
+            .await;
+            let (listener, config, dir) = setup_ws(false, false).await;
+            let result_file = dir.path().join("update-result.toml");
+            let launcher = Arc::new(MockLauncher::default());
+            let lifecycle = Arc::new(LifecycleManager::for_test(
+                base,
+                "1.0.0".into(),
+                dir.path().join(BIN_NAME),
+                result_file.clone(),
+                launcher.clone(),
+            ));
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let agent = tokio::spawn(run_with_shutdown(
+                config,
+                Agent::with_lifecycle(lifecycle.clone()),
+                shutdown_rx,
+            ));
+            let mut peer = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+                panic!("预期 Hello");
+            };
+            send_proto(
+                &mut peer,
+                Payload::Welcome(Welcome {
+                    protocol_version: hello.protocol_version + 1,
+                    update_policy: None,
+                }),
+            )
+            .await;
+            let request = UpdateAgent {
+                version: "2.0.0".into(),
+            };
+            send_proto(&mut peer, Payload::UpdateAgent(request.clone())).await;
+            while launcher.updates.lock().unwrap().is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let stage = launcher.updates.lock().unwrap()[0].staging_dir.clone();
+            if existing_result {
+                write_update_result(
+                    &result_file,
+                    &UpdateResultRecord {
+                        version: "2.0.0".into(),
+                        status: "rolled_back".into(),
+                        error: "模拟回滚".into(),
+                    },
+                )
+                .unwrap();
+            }
+            launcher.finished_updates.store(1, Ordering::SeqCst);
+            let Payload::UpdateResult(result) = recv_proto(&mut peer).await else {
+                panic!("预期 UpdateResult");
+            };
+            assert_eq!(result.version, "2.0.0");
+            if existing_result {
+                assert_eq!(result.status, UpdateStatus::RolledBack as i32);
+                assert_eq!(result.error, "模拟回滚");
+            } else {
+                assert_eq!(result.status, UpdateStatus::DownloadFailed as i32);
+                assert_eq!(result.error, "独立更新进程未完成更新");
+            }
+            while !matches!(*lifecycle.state.lock().unwrap(), LifecycleState::Idle) {
+                sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!stage.exists());
+            assert!(timeout(Duration::from_millis(300), recv_proto(&mut peer))
+                .await
+                .is_err());
+            send_proto(&mut peer, Payload::UpdateAgent(request)).await;
+            while launcher.updates.lock().unwrap().len() < 2 {
+                sleep(Duration::from_millis(10)).await;
+            }
+            launcher.finished_updates.store(2, Ordering::SeqCst);
+            let Payload::UpdateResult(second) = recv_proto(&mut peer).await else {
+                panic!("预期第二次 UpdateResult");
+            };
+            assert_eq!(second.version, result.version);
+            assert_eq!(second.status, UpdateStatus::DownloadFailed as i32);
+            assert!(!result_file.exists());
+            assert!(timeout(Duration::from_millis(300), recv_proto(&mut peer))
+                .await
+                .is_err());
+            let _ = shutdown_tx.send(true);
+            agent.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reconnected_peer_reports_late_result_and_next_update_drains_pending_file() {
+    timeout(PENDING_RESULT_WINDOW + Duration::from_secs(15), async {
+        let asset = asset_name().unwrap();
+        let archive = build_archive(b"fixture-new-agent-binary");
+        let digest = sha256_hex(&archive);
+        let base = start_http_server(HashMap::from([
+            (
+                format!("/releases/download/agent-v2.0.0/{CHECKSUMS_NAME}"),
+                (200, format!("{digest}  {asset}\n").into_bytes()),
+            ),
+            (
+                format!("/releases/download/agent-v2.0.0/{asset}"),
+                (200, archive),
+            ),
+        ]))
+        .await;
+        let (listener, config, dir) = setup_ws(false, false).await;
+        let result_file = dir.path().join("update-result.toml");
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            base,
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            result_file.clone(),
+            launcher.clone(),
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Agent::with_lifecycle(lifecycle),
+            shutdown_rx,
+        ));
+        let request = UpdateAgent {
+            version: "2.0.0".into(),
+        };
+        let mut first = connect_update_peer(&listener).await;
+        send_proto(&mut first, Payload::UpdateAgent(request.clone())).await;
+        while launcher.updates.lock().unwrap().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        first.close(None).await.unwrap();
+        let mut current = connect_update_peer(&listener).await;
+
+        tokio::time::pause();
+        tokio::time::advance(PENDING_RESULT_WINDOW + PENDING_RESULT_POLL).await;
+        tokio::time::resume();
+        assert!(
+            timeout(Duration::from_millis(100), recv_proto(&mut current))
+                .await
+                .is_err()
+        );
+        launcher.finished_updates.store(1, Ordering::SeqCst);
+        let Payload::UpdateResult(late) = recv_proto(&mut current).await else {
+            panic!("预期当前连接收到迟到的更新结果");
+        };
+        assert_eq!(late.version, request.version);
+        assert_eq!(late.status, UpdateStatus::DownloadFailed as i32);
+        assert!(!result_file.exists());
+        assert!(
+            timeout(Duration::from_millis(300), recv_proto(&mut current))
+                .await
+                .is_err()
+        );
+
+        write_update_result(
+            &result_file,
+            &UpdateResultRecord {
+                version: request.version.clone(),
+                status: "rolled_back".into(),
+                error: "旧尝试的回滚结果".into(),
+            },
+        )
+        .unwrap();
+        send_proto(&mut current, Payload::UpdateAgent(request)).await;
+        let Payload::UpdateResult(pending) = recv_proto(&mut current).await else {
+            panic!("预期先收到旧更新结果");
+        };
+        assert_eq!(pending.version, late.version);
+        assert_eq!(pending.status, UpdateStatus::RolledBack as i32);
+        assert_eq!(pending.error, "旧尝试的回滚结果");
+        while launcher.updates.lock().unwrap().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!launcher.updates.lock().unwrap()[1].had_pending_result);
+        launcher.finished_updates.store(2, Ordering::SeqCst);
+        let Payload::UpdateResult(next) = recv_proto(&mut current).await else {
+            panic!("预期收到新更新结果");
+        };
+        assert_eq!(next, late);
+        assert!(!result_file.exists());
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn unreadable_invalid_or_unqueueable_result_blocks_update_and_keeps_file() {
+    timeout(Duration::from_secs(8), async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-result.toml");
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            path.clone(),
+            launcher.clone(),
+        ));
+        let oversized = toml::to_string(&UpdateResultRecord {
+            version: "1.5.0".into(),
+            status: "rolled_back".into(),
+            error: "x".repeat(2 * 1024 * 1024),
+        })
+        .unwrap();
+        for (contents, expected_error) in [
+            (&[0xff][..], "valid UTF-8"),
+            (
+                b"version = '1.5.0'\nstatus = 'unknown'\nerror = ''",
+                "未知更新结果状态",
+            ),
+            (oversized.as_bytes(), "控制连接帧超过 2 MiB"),
+        ] {
+            fs::write(&path, contents).unwrap();
+            let queue = Queue::default();
+            let session =
+                Session::with_test_queue(true, watch::Sender::new(Default::default()), &queue);
+            lifecycle.handle_update(
+                session,
+                false,
+                UpdateAgent {
+                    version: "2.0.0".into(),
+                },
+            );
+            let Some(Payload::UpdateResult(failure)) =
+                Envelope::decode(queue.recv().await.bytes).unwrap().payload
+            else {
+                panic!("预期 UpdateResult");
+            };
+            assert_eq!(failure.version, "2.0.0");
+            assert_eq!(failure.status, UpdateStatus::DownloadFailed as i32);
+            assert!(failure.error.contains(expected_error), "{}", failure.error);
+            assert!(lifecycle.is_idle());
+            assert!(launcher.updates.lock().unwrap().is_empty());
+            assert_eq!(fs::read(&path).unwrap(), contents);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn undeletable_result_is_queued_but_keeps_file_and_blocks_update() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    timeout(Duration::from_secs(8), async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-result.toml");
+        let old = UpdateResultRecord {
+            version: "1.5.0".into(),
+            status: "rolled_back".into(),
+            error: "旧更新已回滚".into(),
+        };
+        write_update_result(&path, &old).unwrap();
+        // 允许读取，但在句柄关闭前阻止删除。
+        let held = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            path.clone(),
+            launcher.clone(),
+        ));
+        let queue = Queue::default();
+        let session =
+            Session::with_test_queue(true, watch::Sender::new(Default::default()), &queue);
+        lifecycle.handle_update(
+            session,
+            false,
+            UpdateAgent {
+                version: "2.0.0".into(),
+            },
+        );
+        let expected = fs::remove_file(&path).unwrap_err().to_string();
+        assert_eq!(
+            Envelope::decode(queue.recv().await.bytes).unwrap().payload,
+            Some(Payload::UpdateResult(old.to_proto().unwrap()))
+        );
+        let Some(Payload::UpdateResult(failure)) =
+            Envelope::decode(queue.recv().await.bytes).unwrap().payload
+        else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(failure.version, "2.0.0");
+        assert_eq!(failure.status, UpdateStatus::DownloadFailed as i32);
+        assert_eq!(failure.error, expected);
+        assert!(lifecycle.is_idle());
+        assert!(launcher.updates.lock().unwrap().is_empty());
+        drop(held);
+        assert_eq!(
+            read_update_result(&path).unwrap(),
+            Some(old.to_proto().unwrap())
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn unwritable_monitor_result_survives_disconnect_and_blocks_new_attempts_until_sent() {
+    timeout(Duration::from_secs(12), async {
+        let asset = asset_name().unwrap();
+        let archive = build_archive(b"fixture-new-agent-binary");
+        let digest = sha256_hex(&archive);
+        let base = start_http_server(HashMap::from([
+            (
+                format!("/releases/download/agent-v2.0.0/{CHECKSUMS_NAME}"),
+                (200, format!("{digest}  {asset}\n").into_bytes()),
+            ),
+            (
+                format!("/releases/download/agent-v2.0.0/{asset}"),
+                (200, archive),
+            ),
+        ]))
+        .await;
+        let (listener, config, dir) = setup_ws(false, false).await;
+        let parent = dir.path().join("result-dir");
+        let path = parent.join("update-result.toml");
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            base,
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            path.clone(),
+            launcher.clone(),
+        ));
+        let queue = Queue::default();
+        let session =
+            Session::with_test_queue(true, watch::Sender::new(Default::default()), &queue);
+        let request = UpdateAgent {
+            version: "2.0.0".into(),
+        };
+        lifecycle.handle_update(session.clone(), false, request.clone());
+        while launcher.updates.lock().unwrap().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        fs::write(&parent, "阻止创建结果目录").unwrap();
+        launcher.finished_updates.store(1, Ordering::SeqCst);
+        while !matches!(
+            *lifecycle.state.lock().unwrap(),
+            LifecycleState::PendingUpdateResult(_)
+        ) {
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let reporter = tokio::spawn(lifecycle.clone().report_pending_result(session.clone()));
+        let unsent = queue.recv().await;
+        let Some(Payload::UpdateResult(pending)) = Envelope::decode(unsent.bytes).unwrap().payload
+        else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(pending.version, request.version);
+        assert_eq!(pending.status, UpdateStatus::DownloadFailed as i32);
+        assert_eq!(pending.error, "独立更新进程未完成更新");
+        lifecycle.handle_update(session.clone(), false, request.clone());
+        lifecycle.handle_auto_update(&session, request.version.clone());
+        lifecycle.handle_uninstall(session, false, Uninstall { request_id: 1 });
+        assert!(matches!(
+            Envelope::decode(queue.recv().await.bytes).unwrap().payload,
+            Some(Payload::UninstallResult(result))
+                if result.status == UninstallStatus::Failed as i32 && result.error == "正在更新"
+        ));
+        drop(queue);
+        drop(unsent.sent);
+        reporter.await.unwrap();
+        assert!(!lifecycle.is_idle());
+        assert_eq!(launcher.updates.lock().unwrap().len(), 1);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 0);
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Agent::with_lifecycle(lifecycle.clone()),
+            shutdown_rx,
+        ));
+        let mut peer = connect_update_peer(&listener).await;
+        assert_eq!(recv_proto(&mut peer).await, Payload::UpdateResult(pending));
+        while !lifecycle.is_idle() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        fs::remove_file(&parent).unwrap();
+        send_proto(&mut peer, Payload::UpdateAgent(request)).await;
+        while launcher.updates.lock().unwrap().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!path.exists());
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn update_helper_exit_allows_another_update_and_uninstall() {
     let asset = asset_name().unwrap();
     let archive = build_archive(b"fixture-new-agent-binary");
@@ -703,12 +1376,26 @@ async fn update_helper_exit_allows_another_update_and_uninstall() {
         assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 0);
 
         launcher.finished_updates.store(1, Ordering::SeqCst);
+        let Payload::UpdateResult(first_result) = recv_proto(&mut peer).await else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(first_result.status, UpdateStatus::DownloadFailed as i32);
+        while !matches!(*lifecycle.state.lock().unwrap(), LifecycleState::Idle) {
+            sleep(Duration::from_millis(10)).await;
+        }
         send_proto(&mut peer, Payload::UpdateAgent(request)).await;
         while launcher.updates.lock().unwrap().len() < 2 {
             sleep(Duration::from_millis(10)).await;
         }
 
         launcher.finished_updates.store(2, Ordering::SeqCst);
+        let Payload::UpdateResult(second_result) = recv_proto(&mut peer).await else {
+            panic!("预期 UpdateResult");
+        };
+        assert_eq!(second_result.status, UpdateStatus::DownloadFailed as i32);
+        while !matches!(*lifecycle.state.lock().unwrap(), LifecycleState::Idle) {
+            sleep(Duration::from_millis(10)).await;
+        }
         send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 2 })).await;
         let Payload::UninstallResult(accepted) = recv_proto(&mut peer).await else {
             panic!("预期 UninstallResult");
@@ -716,7 +1403,7 @@ async fn update_helper_exit_allows_another_update_and_uninstall() {
         assert_eq!(accepted.status, UninstallStatus::Accepted as i32);
         assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 1);
         for update in launcher.updates.lock().unwrap().iter() {
-            fs::remove_dir_all(&update.staging_dir).unwrap();
+            assert!(!update.staging_dir.exists());
         }
     })
     .await
@@ -742,6 +1429,289 @@ fn update_unit_requires_explicit_finished_state() {
         assert_eq!(update_unit_has_exited(&properties), expected);
     }
     assert_eq!(update_unit_has_exited("ActiveState=inactive\n"), None);
+}
+
+#[tokio::test]
+async fn uninstall_interrupted_is_accepted_and_explicit_failure_stays_idle() {
+    for interrupted in [true, false] {
+        timeout(Duration::from_secs(8), async {
+            let (listener, config, dir) = setup_ws(false, false).await;
+            let launcher = Arc::new(MockLauncher {
+                interrupted_uninstall: interrupted,
+                fail_uninstall: !interrupted,
+                ..Default::default()
+            });
+            let lifecycle = Arc::new(LifecycleManager::for_test(
+                "http://127.0.0.1:1".into(),
+                "1.0.0".into(),
+                dir.path().join(BIN_NAME),
+                dir.path().join("update-result.toml"),
+                launcher.clone(),
+            ));
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let agent = tokio::spawn(run_with_shutdown(
+                config,
+                Agent::with_lifecycle(lifecycle.clone()),
+                shutdown_rx,
+            ));
+            let mut peer = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+                panic!("预期 Hello");
+            };
+            send_proto(
+                &mut peer,
+                Payload::Welcome(Welcome {
+                    protocol_version: hello.protocol_version + 1,
+                    update_policy: None,
+                }),
+            )
+            .await;
+
+            for request_id in [101, 102] {
+                send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id })).await;
+                let Payload::UninstallResult(result) = recv_proto(&mut peer).await else {
+                    panic!("预期 UninstallResult");
+                };
+                assert_eq!(result.request_id, request_id);
+                if interrupted {
+                    assert_eq!(result.status, UninstallStatus::Accepted as i32);
+                    assert!(result.error.is_empty());
+                    assert!(!lifecycle.is_idle());
+                    assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 1);
+                } else {
+                    assert_eq!(result.status, UninstallStatus::Failed as i32);
+                    assert!(result.error.contains("启动独立卸载进程失败：模拟启动失败"));
+                    assert!(lifecycle.is_idle());
+                    assert_eq!(
+                        launcher.uninstall_count.load(Ordering::SeqCst),
+                        request_id as usize - 100
+                    );
+                }
+            }
+            let _ = shutdown_tx.send(true);
+            agent.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn uninstall_completion_exposes_idle_before_control_consumes_notification() {
+    timeout(Duration::from_secs(8), async {
+        let launcher = Arc::new(MockLauncher::default());
+        let dir = tempfile::tempdir().unwrap();
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            dir.path().join("update-result.toml"),
+            launcher.clone(),
+        ));
+        let old_queue = Queue::default();
+        let old_session =
+            Session::with_test_queue(true, watch::Sender::new(Default::default()), &old_queue);
+        lifecycle.handle_uninstall(old_session, false, Uninstall { request_id: 1 });
+        let accepted = old_queue.recv().await;
+        assert!(accepted.uninstall_accepted);
+        let mut completion = accepted.sent.unwrap();
+        launcher.finished_uninstalls.store(1, Ordering::SeqCst);
+        completion.closed().await;
+        assert!(lifecycle.is_idle());
+
+        let current_queue = Queue::default();
+        let current_session =
+            Session::with_test_queue(true, watch::Sender::new(Default::default()), &current_queue);
+        lifecycle.handle_uninstall(current_session, false, Uninstall { request_id: 2 });
+        let accepted = current_queue.recv().await;
+        assert!(accepted.uninstall_accepted);
+        let mut current_completion = accepted.sent.unwrap();
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 2);
+        assert!(completion.is_closed());
+        assert!(!current_completion.is_closed());
+
+        launcher.finished_uninstalls.store(2, Ordering::SeqCst);
+        current_completion.closed().await;
+        assert!(lifecycle.is_idle());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stale_uninstall_completion_cannot_release_current_attempt_across_connections() {
+    use crate::ControlHandler;
+    use tokio::sync::mpsc;
+
+    struct Handler(Agent, mpsc::UnboundedSender<Session>);
+
+    impl ControlHandler for Handler {
+        fn connected(&mut self, session: &Session, _config: &Config) {
+            self.1.send(session.clone()).unwrap();
+        }
+
+        fn message(&mut self, session: &Session, payload: Payload) -> bool {
+            self.0.message(session, payload)
+        }
+    }
+
+    timeout(Duration::from_secs(15), async {
+        let (listener, config, dir) = setup_ws(false, false).await;
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            dir.path().join("update-result.toml"),
+            launcher.clone(),
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (connections, mut sessions) = mpsc::unbounded_channel();
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Handler(Agent::with_lifecycle(lifecycle.clone()), connections),
+            shutdown_rx,
+        ));
+        let mut peer = connect_update_peer(&listener).await;
+        let old_session = sessions.recv().await.unwrap();
+        let accepted = |request_id| UninstallResult {
+            request_id,
+            status: UninstallStatus::Accepted as i32,
+            error: String::new(),
+        };
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 1 })).await;
+        assert_eq!(
+            recv_proto(&mut peer).await,
+            Payload::UninstallResult(accepted(1))
+        );
+        let stale = {
+            let mut state = lifecycle.state.lock().unwrap();
+            let LifecycleState::Uninstalling(attempt) = &mut *state else {
+                panic!("预期卸载进行中");
+            };
+            attempt.subscribe()
+        };
+        launcher.finished_uninstalls.store(1, Ordering::SeqCst);
+        while !lifecycle.is_idle() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 2 })).await;
+        assert_eq!(
+            recv_proto(&mut peer).await,
+            Payload::UninstallResult(accepted(2))
+        );
+        // 同一连接收到携带已完成信号的旧回报时，新的卸载仍在进行。
+        old_session
+            .send_uninstall_accepted(accepted(1), stale)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_proto(&mut peer).await,
+            Payload::UninstallResult(accepted(1))
+        );
+        peer.close(None).await.unwrap();
+        assert!(timeout(Duration::from_millis(1500), listener.accept())
+            .await
+            .is_err());
+        launcher.finished_uninstalls.store(2, Ordering::SeqCst);
+        while !lifecycle.is_idle() {
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        // 本次卸载起于已断开的会话，随后重连并收到同一尝试的重复请求。
+        lifecycle.handle_uninstall(old_session, false, Uninstall { request_id: 3 });
+        let mut peer = connect_update_peer(&listener).await;
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 4 })).await;
+        assert_eq!(
+            recv_proto(&mut peer).await,
+            Payload::UninstallResult(accepted(4))
+        );
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 3);
+        peer.close(None).await.unwrap();
+        assert!(timeout(Duration::from_millis(1500), listener.accept())
+            .await
+            .is_err());
+        launcher.finished_uninstalls.store(3, Ordering::SeqCst);
+        let _peer = connect_update_peer(&listener).await;
+        assert!(lifecycle.is_idle());
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn finished_uninstall_restores_reconnect_and_allows_retry() {
+    timeout(Duration::from_secs(10), async {
+        let (listener, config, dir) = setup_ws(false, false).await;
+        let launcher = Arc::new(MockLauncher::default());
+        let lifecycle = Arc::new(LifecycleManager::for_test(
+            "http://127.0.0.1:1".into(),
+            "1.0.0".into(),
+            dir.path().join(BIN_NAME),
+            dir.path().join("update-result.toml"),
+            launcher.clone(),
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(
+            config,
+            Agent::with_lifecycle(lifecycle.clone()),
+            shutdown_rx,
+        ));
+        let mut peer = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+            panic!("预期 Hello")
+        };
+        send_proto(
+            &mut peer,
+            Payload::Welcome(Welcome {
+                protocol_version: hello.protocol_version + 1,
+                update_policy: None,
+            }),
+        )
+        .await;
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 1 })).await;
+        let Payload::UninstallResult(first) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult")
+        };
+        assert_eq!(first.status, UninstallStatus::Accepted as i32);
+        peer.close(None).await.unwrap();
+        launcher.finished_uninstalls.store(1, Ordering::SeqCst);
+        let mut peer = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            *lifecycle.state.lock().unwrap(),
+            LifecycleState::Idle
+        ));
+        let Payload::Hello(hello) = recv_proto(&mut peer).await else {
+            panic!("预期 Hello")
+        };
+        send_proto(
+            &mut peer,
+            Payload::Welcome(Welcome {
+                protocol_version: hello.protocol_version + 1,
+                update_policy: None,
+            }),
+        )
+        .await;
+        send_proto(&mut peer, Payload::Uninstall(Uninstall { request_id: 2 })).await;
+        let Payload::UninstallResult(second) = recv_proto(&mut peer).await else {
+            panic!("预期 UninstallResult")
+        };
+        assert_eq!(second.request_id, 2);
+        assert_eq!(second.status, UninstallStatus::Accepted as i32);
+        assert_eq!(launcher.uninstall_count.load(Ordering::SeqCst), 2);
+        let _ = shutdown_tx.send(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

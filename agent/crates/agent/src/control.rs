@@ -7,7 +7,7 @@ use futures_util::{
 use pikalot_protocol::{
     envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
     Hello, NodeConfig, Reject, RejectReason, StreamErrorCode, StreamKind, SwitchEndpoint,
-    UninstallStatus, UpdatePolicy, Welcome,
+    UninstallResult, UninstallStatus, UpdatePolicy, Welcome,
 };
 use prost::{encoding, Message as _};
 use tokio::{
@@ -71,10 +71,19 @@ impl Session {
         compatible: bool,
         settings: watch::Sender<NodeConfig>,
     ) -> Self {
+        Self::with_test_queue(compatible, settings, &Queue::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_queue(
+        compatible: bool,
+        settings: watch::Sender<NodeConfig>,
+        queue: &Queue,
+    ) -> Self {
         Self {
             master_protocol_version: if compatible { 1 } else { 2 },
             local_protocol_version: 1,
-            sender: Queue::default().sender.clone(),
+            sender: Arc::clone(&queue.sender),
             settings,
             update_policy: watch::Sender::new(None),
         }
@@ -121,8 +130,16 @@ impl Session {
         self.enqueue(payload, None).await
     }
 
-    async fn reply_config(&self, payload: Payload) -> Result<(), SendError> {
-        // 配置回报发送后才继续处理可能关闭本连接的地址迁移。
+    pub(crate) async fn send_uninstall_accepted(
+        &self,
+        result: UninstallResult,
+        completion: oneshot::Sender<()>,
+    ) -> Result<SendOutcome, SendError> {
+        self.enqueue(Payload::UninstallResult(result), Some(completion))
+            .await
+    }
+
+    pub(crate) async fn send_confirmed(&self, payload: Payload) -> Result<(), SendError> {
         let (sent, confirmed) = oneshot::channel();
         self.enqueue(payload, Some(sent)).await?;
         confirmed.await.map_err(|_| SendError::Disconnected)
@@ -209,6 +226,7 @@ pub(crate) async fn run_with_shutdown(
     let mut retry = FIRST_RETRY;
     let mut processed_seq = 0;
     let uninstalling = watch::Sender::new(false);
+    let mut uninstall_completion = None;
     let mut data_tasks = DataTasks::new();
     loop {
         if *shutdown.borrow() {
@@ -239,7 +257,7 @@ pub(crate) async fn run_with_shutdown(
                 };
                 tracing::info!(master_version, "节点控制连接已建立");
                 handler.connected(&session, &config);
-                match serve_inner(
+                let end = serve_inner(
                     socket,
                     &session,
                     queue,
@@ -247,26 +265,29 @@ pub(crate) async fn run_with_shutdown(
                     &mut config,
                     &mut processed_seq,
                     &uninstalling,
+                    &mut uninstall_completion,
                     &mut shutdown,
                     &mut data_tasks,
                 )
-                .await
-                {
+                .await;
+                if *uninstalling.borrow() && !matches!(end, Ok(End::Shutdown)) {
+                    tracing::info!("已接受远程卸载，停止重连并等待服务停止");
+                    tokio::select! {
+                        _ = wait_shutdown(&mut shutdown) => break,
+                        _ = wait_uninstall_completion(&mut uninstall_completion) => {}
+                    }
+                    uninstalling.send_replace(false);
+                    continue;
+                }
+                match end {
                     Ok(End::Shutdown) => break,
-                    Ok(End::EndpointReady(_)) if !*uninstalling.borrow() => continue,
-                    Ok(End::EndpointReady(_)) => "节点正在卸载".into(),
+                    Ok(End::EndpointReady(_)) => continue,
                     Ok(End::PeerClosed) => "主控关闭控制连接".into(),
                     Err(error) => error,
                 }
             }
             Err(error) => error,
         };
-        if *uninstalling.borrow() {
-            // 发出 accepted 后服务进程保持运行但不再重连，直到卸载进程停止服务。
-            tracing::info!("已接受远程卸载，停止重连并等待服务停止");
-            wait_shutdown(&mut shutdown).await;
-            break;
-        }
         tracing::warn!(
             reason = %error.to_string().replace(config.secret(), "[已隐藏]"),
             retry_secs = retry.as_secs(),
@@ -476,6 +497,7 @@ async fn serve(
         config,
         processed_seq,
         &uninstalling,
+        &mut None,
         &mut shutdown_rx,
         &mut DataTasks::new(),
     )
@@ -491,6 +513,7 @@ async fn serve_inner(
     config: &mut Config,
     processed_seq: &mut u64,
     uninstalling: &watch::Sender<bool>,
+    uninstall_completion: &mut Option<oneshot::Sender<()>>,
     shutdown: &mut watch::Receiver<bool>,
     data_tasks: &mut DataTasks,
 ) -> Result<End, AgentError> {
@@ -502,12 +525,13 @@ async fn serve_inner(
         biased;
         _ = wait_shutdown(shutdown) => Ok(End::Shutdown),
         result = receive(&mut stream, &pong, session, handler, config, processed_seq, data_tasks, &mut uninstall_rx) => result,
-        result = transmit(&mut sink, &pong, &queue, uninstalling) => result,
+        result = transmit(&mut sink, &pong, &queue, uninstalling, uninstall_completion) => result,
     };
-    if matches!(end, Ok(End::Shutdown)) || *uninstalling.borrow() {
-        data_tasks.shutdown().await;
-    }
     drop(queue);
+    if matches!(end, Ok(End::Shutdown)) || *uninstalling.borrow() || *data_tasks.stop.borrow() {
+        data_tasks.shutdown().await;
+        *data_tasks = DataTasks::new();
+    }
     handler.disconnected();
     let end = end?;
     match &end {
@@ -543,7 +567,14 @@ async fn receive(
     loop {
         tokio::select! {
             biased;
-            _ = uninstalling.changed() => data_tasks.shutdown().await,
+            _ = uninstalling.changed() => {
+                let stopping = *uninstalling.borrow_and_update();
+                if stopping {
+                    data_tasks.shutdown().await;
+                } else if *data_tasks.stop.borrow() {
+                    *data_tasks = DataTasks::new();
+                }
+            }
             _ = data_tasks.files.join_next(), if !data_tasks.files.is_empty() => {}
             _ = data_tasks.terminals.join_next(), if !data_tasks.terminals.is_empty() => {}
             _ = data_tasks.commands.join_next(), if !data_tasks.commands.is_empty() => {}
@@ -601,15 +632,31 @@ async fn transmit(
     pong: &Notify,
     queue: &Queue,
     uninstalling: &watch::Sender<bool>,
+    uninstall_completion: &mut Option<oneshot::Sender<()>>,
 ) -> Result<End, AgentError> {
     let mut ping = ping_clock();
     loop {
         tokio::select! {
+            _ = wait_uninstall_completion(uninstall_completion) => {
+                uninstalling.send_replace(false);
+            }
             _ = ping.tick() => timeout(IDLE_TIMEOUT, sink.send(Message::Ping(Default::default()))).await??,
             _ = pong.notified() => timeout(IDLE_TIMEOUT, sink.flush()).await??,
-            frame = queue.recv() => {
-                if frame.uninstall_accepted && !*uninstalling.borrow() {
-                    uninstalling.send_replace(true);
+            mut frame = queue.recv() => {
+                if frame.uninstall_accepted {
+                    // 卸载回报携带对应尝试的完成信号，其余回报使用发送确认。
+                    match frame.sent.take() {
+                        Some(signal) if !signal.is_closed() => {
+                            *uninstall_completion = Some(signal);
+                            if !*uninstalling.borrow() {
+                                uninstalling.send_replace(true);
+                            }
+                        }
+                        None if !*uninstalling.borrow() => {
+                            uninstalling.send_replace(true);
+                        }
+                        _ => {}
+                    }
                 }
                 timeout(IDLE_TIMEOUT, sink.send(Message::Binary(frame.bytes))).await??;
                 if let Some(sent) = frame.sent {
@@ -619,6 +666,14 @@ async fn transmit(
         }
         tokio::task::consume_budget().await;
     }
+}
+
+async fn wait_uninstall_completion(completion: &mut Option<oneshot::Sender<()>>) {
+    match completion {
+        Some(signal) => signal.closed().await,
+        None => future::pending().await,
+    }
+    *completion = None;
 }
 
 async fn dispatch(
@@ -667,7 +722,7 @@ async fn dispatch(
             failure,
             Payload::ConfigData(_) | Payload::ConfigSetResult(_)
         ) {
-            session.reply_config(failure).await?;
+            session.send_confirmed(failure).await?;
         } else {
             session.send(failure).await?;
         }
@@ -708,7 +763,7 @@ async fn dispatch(
                     result.error = Some(error.to_string());
                 }
             }
-            session.reply_config(Payload::ConfigData(result)).await?;
+            session.send_confirmed(Payload::ConfigData(result)).await?;
         }
         Payload::ConfigSet(request) => {
             let mut result = ConfigSetResult {
@@ -723,8 +778,9 @@ async fn dispatch(
                 }
                 Err(error) => result.error = error.to_string(),
             }
+            // 配置回报发送后才继续处理可能关闭本连接的地址迁移。
             session
-                .reply_config(Payload::ConfigSetResult(result))
+                .send_confirmed(Payload::ConfigSetResult(result))
                 .await?;
         }
         Payload::OpenStream(request) if request.kind == StreamKind::File as i32 => {

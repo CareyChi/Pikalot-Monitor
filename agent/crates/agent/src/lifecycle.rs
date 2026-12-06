@@ -15,7 +15,10 @@ use pikalot_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::{oneshot, Notify},
+    time::{sleep, sleep_until, timeout, Instant as TokioInstant},
+};
 
 use crate::{auto_update::RELEASE_API, AgentError, Session};
 
@@ -131,6 +134,7 @@ impl UpdateResultRecord {
         let status = match self.status.as_str() {
             "succeeded" => UpdateStatus::Succeeded,
             "rolled_back" => UpdateStatus::RolledBack,
+            "download_failed" => UpdateStatus::DownloadFailed,
             other => return Err(format!("未知更新结果状态：{other}").into()),
         };
         Ok(UpdateResult {
@@ -170,9 +174,30 @@ pub(crate) fn read_update_result(path: &Path) -> Result<Option<UpdateResult>, Ag
 enum LifecycleState {
     Idle,
     PreparingUpdate,
-    ApplyingUpdate(Box<dyn UpdateProcess>),
+    ApplyingUpdate(Box<dyn UpdateProcess>, PathBuf),
+    UpdateFinished(PathBuf),
     CheckingUpdate,
-    Uninstalling,
+    PendingUpdateResult(UpdateResult),
+    Uninstalling(UninstallAttempt),
+}
+
+struct UninstallAttempt {
+    process: Option<Box<dyn UpdateProcess>>,
+    completions: Vec<oneshot::Receiver<()>>,
+}
+
+impl UninstallAttempt {
+    fn subscribe(&mut self) -> oneshot::Sender<()> {
+        self.completions.retain_mut(|completion| {
+            matches!(
+                completion.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            )
+        });
+        let (signal, completion) = oneshot::channel();
+        self.completions.push(completion);
+        signal
+    }
 }
 
 pub(crate) trait UpdateProcess: Send {
@@ -189,7 +214,7 @@ pub(crate) trait ProcessLauncher: Send + Sync {
         staging_dir: &tempfile::TempDir,
     ) -> Result<Box<dyn UpdateProcess>, AgentError>;
 
-    fn spawn_uninstall_apply(&self) -> Result<(), AgentError>;
+    fn spawn_uninstall_apply(&self) -> Result<Box<dyn UpdateProcess>, AgentError>;
 }
 
 pub(crate) struct SystemLauncher;
@@ -219,22 +244,32 @@ impl ProcessLauncher for SystemLauncher {
         spawn_detached("update", Some(staging_dir), &args)
     }
 
-    fn spawn_uninstall_apply(&self) -> Result<(), AgentError> {
+    fn spawn_uninstall_apply(&self) -> Result<Box<dyn UpdateProcess>, AgentError> {
         let args = [OsString::from("uninstall-apply")];
         #[cfg(target_os = "linux")]
         if uses_openrc() {
-            let mut child = spawn_openrc_helper(&args)?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Ok(());
+            return Ok(Box::new(OpenRcSupervisor(spawn_openrc_helper(&args)?)));
         }
-        spawn_detached("uninstall", None, &args).map(|_| ())
+        spawn_detached("uninstall", None, &args)
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 struct UpdateUnit(String);
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug)]
+struct UpdateLaunchInterrupted(String, String);
+
+#[cfg(any(target_os = "linux", test))]
+impl std::fmt::Display for UpdateLaunchInterrupted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl std::error::Error for UpdateLaunchInterrupted {}
 
 #[cfg(target_os = "linux")]
 fn uses_openrc() -> bool {
@@ -275,7 +310,7 @@ fn spawn_openrc_helper(args: &[OsString]) -> Result<std::process::Child, AgentEr
     Ok(command.spawn()?)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 impl UpdateProcess for UpdateUnit {
     fn has_exited(&mut self) -> Result<bool, AgentError> {
         let output = Command::new("systemctl")
@@ -349,23 +384,36 @@ fn spawn_detached(
     }
     let exe = env::current_exe()?;
     let unit = format!("pikalot-agent-{kind}-{}", uuid::Uuid::new_v4().simple());
-    let output = Command::new("systemd-run")
-        .arg(format!("--unit={unit}"))
-        .arg("--collect")
-        .arg("--")
-        .arg(&exe)
-        .args(args)
-        .output()?;
+    let output = systemd_run_command(kind, &unit, &exe, args).output()?;
     if !output.status.success() {
+        use std::os::unix::process::ExitStatusExt;
+
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         let detail = if stderr.is_empty() {
             format!("systemd-run 退出码：{}", output.status)
         } else {
             stderr
         };
+        if output.status.signal().is_some() {
+            return Err(Box::new(UpdateLaunchInterrupted(
+                detail,
+                format!("{unit}.service"),
+            )));
+        }
         return Err(detail.into());
     }
     Ok(Box::new(UpdateUnit(format!("{unit}.service"))))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_run_command(_kind: &str, unit: &str, exe: &Path, args: &[OsString]) -> Command {
+    let mut command = Command::new("systemd-run");
+    command
+        .arg(format!("--unit={unit}"))
+        .arg("--collect")
+        .arg("--no-block");
+    command.arg("--").arg(exe).args(args);
+    command
 }
 
 #[cfg(windows)]
@@ -575,6 +623,8 @@ pub(crate) struct LifecycleManager {
     result_file: Option<PathBuf>,
     launcher: Arc<dyn ProcessLauncher>,
     state: Mutex<LifecycleState>,
+    result_lock: tokio::sync::Mutex<()>,
+    result_ready: Notify,
 }
 
 impl Default for LifecycleManager {
@@ -587,6 +637,8 @@ impl Default for LifecycleManager {
             result_file: None,
             launcher: Arc::new(SystemLauncher),
             state: Mutex::new(LifecycleState::Idle),
+            result_lock: tokio::sync::Mutex::new(()),
+            result_ready: Notify::new(),
         }
     }
 }
@@ -608,6 +660,8 @@ impl LifecycleManager {
             result_file: Some(result_file),
             launcher,
             state: Mutex::new(LifecycleState::Idle),
+            result_lock: tokio::sync::Mutex::new(()),
+            result_ready: Notify::new(),
         }
     }
 
@@ -634,12 +688,12 @@ impl LifecycleManager {
         &'a self,
         mut state: MutexGuard<'a, LifecycleState>,
     ) -> MutexGuard<'a, LifecycleState> {
-        if !matches!(*state, LifecycleState::ApplyingUpdate(_)) {
+        if !matches!(*state, LifecycleState::ApplyingUpdate(..)) {
             return state;
         }
 
         // 查询期间继续占用更新状态，但不持锁执行系统命令。
-        let LifecycleState::ApplyingUpdate(mut process) =
+        let LifecycleState::ApplyingUpdate(mut process, staging_dir) =
             std::mem::replace(&mut *state, LifecycleState::CheckingUpdate)
         else {
             unreachable!()
@@ -648,11 +702,11 @@ impl LifecycleManager {
         let exited = process.has_exited();
         let mut state = self.state.lock().unwrap();
         *state = match exited {
-            Ok(true) => LifecycleState::Idle,
-            Ok(false) => LifecycleState::ApplyingUpdate(process),
+            Ok(true) => LifecycleState::UpdateFinished(staging_dir),
+            Ok(false) => LifecycleState::ApplyingUpdate(process, staging_dir),
             Err(error) => {
                 tracing::warn!(%error, "检查独立更新进程是否退出失败");
-                LifecycleState::ApplyingUpdate(process)
+                LifecycleState::ApplyingUpdate(process, staging_dir)
             }
         };
         state
@@ -673,37 +727,104 @@ impl LifecycleManager {
     }
 
     pub(crate) async fn report_pending_result(self: Arc<Self>, session: Session) {
-        let result_file = match self.resolve_result_file() {
-            Ok(path) => path,
-            Err(error) => {
-                tracing::warn!(%error, "无法解析更新结果文件路径");
-                return;
-            }
-        };
-        let deadline = Instant::now() + PENDING_RESULT_WINDOW;
+        let result_file = self.resolve_result_file();
+        if let Err(error) = &result_file {
+            tracing::warn!(%error, "无法解析更新结果文件路径");
+        }
+        let deadline = TokioInstant::now() + PENDING_RESULT_WINDOW;
+        let mut polling = result_file.is_ok();
         loop {
-            match read_update_result(&result_file) {
-                Ok(Some(result)) => {
-                    if session.send(Payload::UpdateResult(result)).await.is_ok() {
-                        if let Err(error) = fs::remove_file(&result_file) {
-                            if error.kind() != io::ErrorKind::NotFound {
-                                tracing::warn!(%error, "删除更新结果文件失败");
+            {
+                let _guard = self.result_lock.lock().await;
+                // 本进程启动的更新由监视器先确认结果，再允许连接读取。
+                let (pending, read_file) = match &*self.state.lock().unwrap() {
+                    LifecycleState::PendingUpdateResult(result) => (Some(result.clone()), false),
+                    LifecycleState::Idle | LifecycleState::Uninstalling(_) => (None, true),
+                    _ => (None, false),
+                };
+                if let Some(result) = pending {
+                    if session
+                        .send_confirmed(Payload::UpdateResult(result))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    *self.state.lock().unwrap() = LifecycleState::Idle;
+                } else if let (true, Ok(path)) = (read_file, &result_file) {
+                    match Self::report_result_once(&session, path).await {
+                        Ok(found) => polling &= !found,
+                        Err(error) => {
+                            if error.is::<crate::SendError>() {
+                                return;
                             }
+                            tracing::warn!(%error, "处理更新结果文件失败");
+                            polling = false;
                         }
                     }
-                    return;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "读取更新结果文件失败");
-                    let _ = fs::remove_file(&result_file);
-                    return;
                 }
             }
-            if Instant::now() >= deadline {
-                return;
+            let now = TokioInstant::now();
+            polling &= now < deadline;
+            tokio::select! {
+                _ = self.result_ready.notified() => {}
+                _ = sleep_until((now + PENDING_RESULT_POLL).min(deadline)), if polling => {}
             }
+        }
+    }
+
+    async fn report_result_once(session: &Session, path: &Path) -> Result<bool, AgentError> {
+        let Some(result) = read_update_result(path)? else {
+            return Ok(false);
+        };
+        session.send(Payload::UpdateResult(result)).await?;
+        remove_if_exists(path)?;
+        Ok(true)
+    }
+
+    async fn monitor_update(self: Arc<Self>, version: String) {
+        loop {
             sleep(PENDING_RESULT_POLL).await;
+            let staging_dir = {
+                let mut state = self.refresh_update_state(self.state.lock().unwrap());
+                if !matches!(*state, LifecycleState::UpdateFinished(_)) {
+                    continue;
+                }
+                let LifecycleState::UpdateFinished(path) =
+                    std::mem::replace(&mut *state, LifecycleState::CheckingUpdate)
+                else {
+                    unreachable!()
+                };
+                path
+            };
+            let _ = fs::remove_dir_all(&staging_dir);
+            {
+                let _guard = self.result_lock.lock().await;
+                let result = UpdateResultRecord {
+                    version: version.clone(),
+                    status: "download_failed".into(),
+                    error: "独立更新进程未完成更新".into(),
+                };
+                let state = match self.resolve_result_file().and_then(|path| {
+                    if !path.try_exists()? {
+                        write_update_result(&path, &result)?;
+                    }
+                    Ok(())
+                }) {
+                    Ok(()) => LifecycleState::Idle,
+                    Err(error) => {
+                        tracing::warn!(%error, "处理更新结果文件失败");
+                        LifecycleState::PendingUpdateResult(UpdateResult {
+                            version,
+                            status: UpdateStatus::DownloadFailed as i32,
+                            error: result.error,
+                        })
+                    }
+                };
+                *self.state.lock().unwrap() = state;
+            }
+            self.result_ready.notify_one();
+            return;
         }
     }
 
@@ -715,7 +836,7 @@ impl LifecycleManager {
     ) {
         {
             let state = self.state.lock().unwrap();
-            if matches!(*state, LifecycleState::Uninstalling) {
+            if matches!(*state, LifecycleState::Uninstalling(_)) {
                 tracing::info!(version = %request.version, "卸载进行中，忽略更新指令");
                 return;
             }
@@ -777,13 +898,30 @@ impl LifecycleManager {
                 .update_policy()
                 .map(|policy| policy.github_mirrors)
                 .unwrap_or_else(|| vec![crate::github::DEFAULT_MIRROR.into()]);
-            let (status, error) = match manager.execute_update(&version, &mirrors).await {
-                Ok(process) => {
-                    *manager.state.lock().unwrap() = LifecycleState::ApplyingUpdate(process);
+            let attempt = async {
+                {
+                    let _guard = manager.result_lock.lock().await;
+                    let pending = async {
+                        let path = manager.resolve_result_file()?;
+                        Self::report_result_once(&session, &path).await
+                    };
+                    pending
+                        .await
+                        .map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
+                }
+                manager.execute_update(&version, &mirrors).await
+            };
+            let (status, error) = match attempt.await {
+                Ok((process, staging_dir)) => {
+                    *manager.state.lock().unwrap() =
+                        LifecycleState::ApplyingUpdate(process, staging_dir);
+                    drop(session);
+                    manager.monitor_update(version).await;
                     return;
                 }
                 Err(failure) => {
                     *manager.state.lock().unwrap() = LifecycleState::Idle;
+                    manager.result_ready.notify_one();
                     failure
                 }
             };
@@ -804,7 +942,7 @@ impl LifecycleManager {
         &self,
         version: &str,
         mirrors: &[String],
-    ) -> Result<Box<dyn UpdateProcess>, (UpdateStatus, String)> {
+    ) -> Result<(Box<dyn UpdateProcess>, PathBuf), (UpdateStatus, String)> {
         let asset =
             asset_name().map_err(|error| (UpdateStatus::DownloadFailed, error.to_string()))?;
         let target_bin = self
@@ -821,22 +959,15 @@ impl LifecycleManager {
                 PrepareError::Verify(msg) => (UpdateStatus::VerifyFailed, msg),
             })?;
 
-        match self.launcher.spawn_update_apply(
+        let staging_dir = prepared.staging_dir.path().to_path_buf();
+        launch_prepared_update(
+            self.launcher.as_ref(),
             version,
-            &prepared.new_bin,
+            prepared,
             &target_bin,
             &result_file,
-            &prepared.staging_dir,
-        ) {
-            Ok(process) => {
-                let _ = prepared.staging_dir.keep();
-                Ok(process)
-            }
-            Err(error) => Err((
-                UpdateStatus::DownloadFailed,
-                format!("启动独立更新进程失败：{error}"),
-            )),
-        }
+        )
+        .map(|process| (process, staging_dir))
     }
 
     pub(crate) fn handle_uninstall(
@@ -858,42 +989,98 @@ impl LifecycleManager {
             return;
         }
 
-        let response = {
+        let (completion, started) = {
             let mut state = self.refresh_update_state(self.state.lock().unwrap());
-            match *state {
-                LifecycleState::Uninstalling => UninstallResult {
-                    request_id: request.request_id,
-                    status: UninstallStatus::Accepted as i32,
-                    error: String::new(),
-                },
+            match &mut *state {
+                LifecycleState::Uninstalling(attempt) => (Ok(attempt.subscribe()), false),
                 LifecycleState::PreparingUpdate
-                | LifecycleState::ApplyingUpdate(_)
-                | LifecycleState::CheckingUpdate => UninstallResult {
-                    request_id: request.request_id,
-                    status: UninstallStatus::Failed as i32,
-                    error: "正在更新".into(),
-                },
-                LifecycleState::Idle => match self.launcher.spawn_uninstall_apply() {
-                    Ok(()) => {
-                        *state = LifecycleState::Uninstalling;
-                        UninstallResult {
-                            request_id: request.request_id,
-                            status: UninstallStatus::Accepted as i32,
-                            error: String::new(),
+                | LifecycleState::ApplyingUpdate(..)
+                | LifecycleState::UpdateFinished(_)
+                | LifecycleState::CheckingUpdate
+                | LifecycleState::PendingUpdateResult(_) => (Err("正在更新".into()), false),
+                LifecycleState::Idle => {
+                    let process = match self.launcher.spawn_uninstall_apply() {
+                        #[cfg(any(target_os = "linux", test))]
+                        Err(error) if error.is::<UpdateLaunchInterrupted>() => {
+                            let interrupted =
+                                error.downcast_ref::<UpdateLaunchInterrupted>().unwrap();
+                            Ok(Box::new(UpdateUnit(interrupted.1.clone()))
+                                as Box<dyn UpdateProcess>)
                         }
+                        result => result,
+                    };
+                    match process {
+                        Ok(process) => {
+                            let mut attempt = UninstallAttempt {
+                                process: Some(process),
+                                completions: Vec::new(),
+                            };
+                            let completion = attempt.subscribe();
+                            *state = LifecycleState::Uninstalling(attempt);
+                            (Ok(completion), true)
+                        }
+                        Err(error) => (Err(format!("启动独立卸载进程失败：{error}")), false),
                     }
-                    Err(error) => UninstallResult {
-                        request_id: request.request_id,
-                        status: UninstallStatus::Failed as i32,
-                        error: format!("启动独立卸载进程失败：{error}"),
-                    },
-                },
+                }
             }
         };
 
+        if started {
+            tokio::spawn(Arc::clone(self).monitor_uninstall());
+        }
         tokio::spawn(async move {
-            let _ = session.send(Payload::UninstallResult(response)).await;
+            match completion {
+                Ok(completion) => {
+                    let _ = session
+                        .send_uninstall_accepted(
+                            UninstallResult {
+                                request_id: request.request_id,
+                                status: UninstallStatus::Accepted as i32,
+                                error: String::new(),
+                            },
+                            completion,
+                        )
+                        .await;
+                }
+                Err(error) => {
+                    let _ = session
+                        .send(Payload::UninstallResult(UninstallResult {
+                            request_id: request.request_id,
+                            status: UninstallStatus::Failed as i32,
+                            error,
+                        }))
+                        .await;
+                }
+            }
         });
+    }
+
+    async fn monitor_uninstall(self: Arc<Self>) {
+        loop {
+            sleep(PENDING_RESULT_POLL).await;
+            let mut process = {
+                let mut state = self.state.lock().unwrap();
+                let LifecycleState::Uninstalling(attempt) = &mut *state else {
+                    unreachable!()
+                };
+                attempt.process.take().unwrap()
+            };
+            let exited = process.has_exited();
+            let mut state = self.state.lock().unwrap();
+            match exited {
+                Ok(true) => {
+                    // 释放本次尝试的接收端，并在同一临界区开放下一次卸载。
+                    *state = LifecycleState::Idle;
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, "检查独立卸载进程是否退出失败"),
+            }
+            let LifecycleState::Uninstalling(attempt) = &mut *state else {
+                unreachable!()
+            };
+            attempt.process = Some(process);
+        }
     }
 }
 
@@ -906,6 +1093,47 @@ pub(crate) enum PrepareError {
 pub(crate) struct PreparedUpdate {
     pub staging_dir: tempfile::TempDir,
     pub new_bin: PathBuf,
+}
+
+fn launch_prepared_update(
+    launcher: &dyn ProcessLauncher,
+    version: &str,
+    prepared: PreparedUpdate,
+    target_bin: &Path,
+    result_file: &Path,
+) -> Result<Box<dyn UpdateProcess>, (UpdateStatus, String)> {
+    #[cfg(target_os = "linux")]
+    let prepared = {
+        let mut prepared = prepared;
+        prepared.staging_dir.disable_cleanup(true);
+        prepared
+    };
+    match launcher.spawn_update_apply(
+        version,
+        &prepared.new_bin,
+        target_bin,
+        result_file,
+        &prepared.staging_dir,
+    ) {
+        Ok(process) => {
+            let _ = prepared.staging_dir.keep();
+            Ok(process)
+        }
+        #[cfg(any(target_os = "linux", test))]
+        Err(error) if error.is::<UpdateLaunchInterrupted>() => {
+            let interrupted = error.downcast_ref::<UpdateLaunchInterrupted>().unwrap();
+            let _ = prepared.staging_dir.keep();
+            Ok(Box::new(UpdateUnit(interrupted.1.clone())))
+        }
+        Err(error) => {
+            #[cfg(target_os = "linux")]
+            cleanup_staging(Some(prepared.staging_dir.path()));
+            Err((
+                UpdateStatus::DownloadFailed,
+                format!("启动独立更新进程失败：{error}"),
+            ))
+        }
+    }
 }
 
 pub(crate) fn release_url(
@@ -1374,6 +1602,17 @@ pub(crate) fn apply_update(
     health_window: Duration,
     poll_interval: Duration,
 ) -> Result<ApplyOutcome, AgentError> {
+    let result = apply_update_inner(opts, controller, health_window, poll_interval);
+    cleanup_staging(opts.staging_dir.as_deref());
+    result
+}
+
+fn apply_update_inner(
+    opts: &UpdateApplyOptions,
+    controller: &mut dyn ServiceControl,
+    health_window: Duration,
+    poll_interval: Duration,
+) -> Result<ApplyOutcome, AgentError> {
     let backup_bin = backup_path(&opts.target_bin);
     controller.stop()?;
 
@@ -1389,7 +1628,6 @@ pub(crate) fn apply_update(
             },
         );
         let _ = controller.start();
-        cleanup_staging(opts.staging_dir.as_deref());
         return Ok(ApplyOutcome::RolledBack(reason));
     }
 
@@ -1410,7 +1648,6 @@ pub(crate) fn apply_update(
             },
         )?;
         controller.start()?;
-        cleanup_staging(opts.staging_dir.as_deref());
         return Ok(ApplyOutcome::RolledBack(reason));
     }
 
@@ -1423,7 +1660,6 @@ pub(crate) fn apply_update(
             error: String::new(),
         },
     )?;
-    cleanup_staging(opts.staging_dir.as_deref());
     Ok(ApplyOutcome::Succeeded)
 }
 
