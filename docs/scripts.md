@@ -16,7 +16,7 @@
 
 从旧版本迁移时，成功安装或更新后替换旧 `pika` 入口并删除旧持久化管理脚本。卸载最后一个组件时移除入口；节点端远程卸载同样移除入口（同机仍有主控时 Linux 保留）。主控后台更新服务保留 root 权限的请求处理与调度，通过独立的在线执行入口获取脚本，不依赖主控二进制能否运行；不使用本地缓存。若已安装的历史二进制尚无 `manage` 子命令，或旧版节点通过二进制自动更新保留了旧入口，请使用 README 在线命令更新一次以迁移入口。
 
-脚本及下载组件、SHA256SUMS 与 nexttrace 按本机公网出口 IP 地区选择下载方式；仅 Cloudflare trace 的 `loc=CN` 按主控配置的 GitHub 镜像优先级依次尝试，将镜像地址加在原始 GitHub URL 前；默认列表为 `https://gh-proxy.org/`，空列表及其余地区直连。查询失败时提示并保持直连。主控查询版本、节点自动检查更新和二进制升级下载同样按实际请求机器出口地区选择镜像。不改变组件下载后的校验流程。
+脚本及下载组件、SHA256SUMS 与 nexttrace 按本机公网出口 IP 地区选择下载方式；仅 Cloudflare trace 的 `loc=CN` 按主控配置的 GitHub 镜像优先级依次尝试（节点端读取配置文件中的 `github_mirrors`，主控下发后由节点端写入，dev-agent.md N23），将镜像地址加在原始 GitHub URL 前；默认列表为 `https://gh-proxy.org/`，空列表及其余地区直连。查询失败时提示并保持直连。主控查询版本、节点自动检查更新和二进制升级下载同样按实际请求机器出口地区选择镜像。不改变组件下载后的校验流程。
 
 ```
 pika                                        交互菜单（仅终端；Windows 仅节点端）
@@ -39,7 +39,7 @@ pika <命令> <master|agent> [参数]             无头调用（Windows 仅节�
 
 安装和更新支持 `--proxy <域名或 HTTPS URL>`，优先于地区自动检测，仅对本次调用生效。示例：`pika upgrade master --proxy mirror.example.com`、`pika upgrade agent --proxy https://mirror.example.com/`。镜像须支持 `https://镜像域名/原始GitHub URL` 形式。`pika` 从获取管理脚本开始即使用该镜像；直接运行已经下载的脚本时，参数适用于该脚本后续所有 GitHub 请求。
 
-通用：`--version <版本>`、`--channel stable|dev`（初装默认 `stable`；更新默认使用主控保存的通道或节点最近收到的生效通道，旧版无策略时沿用本机配置）、`--yes`、`--non-interactive`。`--version` 指所操作组件自己的版本号，缺省取所选渠道的最新版本。下载地址由脚本内常量记录的本项目 GitHub 仓库地址拼接。以下节点端参数与 `pikalot.ps1` 相同，形式均为 `--xxx`。
+通用：`--version <版本>`、`--channel stable|dev`（初装默认 `stable`；更新默认使用节点配置文件中的通道（主控下发的通道已写入该配置，dev-agent.md N23））、`--yes`、`--non-interactive`。`--version` 指所操作组件自己的版本号，缺省取所选渠道的最新版本。下载地址由脚本内常量记录的本项目 GitHub 仓库地址拼接。以下节点端参数与 `pikalot.ps1` 相同，形式均为 `--xxx`。
 
 ### 主控安装
 

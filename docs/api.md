@@ -396,7 +396,7 @@
 | 方法与路径 | `GET /api/v1/servers` |
 | 权限 | 管理员 |
 | 请求 | 无 |
-| 响应 | 数组，每项：`id`、`uuid`、`name`、`weight`、`owner`（`id`、`username`）、`online`、`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`update_error`、`force_update_disabled`、`remote_uninstall_disabled`、`uninstall_pending`、`uninstall_error`、`supports_terminal`、`supports_large_packet`、`hidden_for_guest`、`private_note`、`public_note`、`region_manual`、`region_detected`、`region_ip`、`region_checked_at` |
+| 响应 | 数组，每项：`id`、`uuid`、`name`、`weight`、`owner`（`id`、`username`）、`online`、`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`update_error`、`force_update_disabled`、`remote_uninstall_disabled`、`uninstall_pending`、`uninstall_error`、`supports_terminal`、`supports_large_packet`、`probe_interval_min_ms`、`probe_interval_max_ms`、`hidden_for_guest`、`private_note`、`public_note`、`region_manual`、`region_detected`、`region_ip`、`region_checked_at` |
 | 错误 | 无 |
 | 幂等与副作用 | 幂等 |
 | 任务来源 | M05、M22、M23、A02、M24、N17 |
@@ -423,7 +423,7 @@
 - 已到期且开启自动续费：D′ 为 D 每次顺延 k 个月、取首个本地零点晚于 `now` 的日期（本地零点，即访客浏览器本地时区）；N = 向下取整((D′ 的 UTC 零点 − now) ÷ 1 天) + 1；P = min(1, N ÷ (30 × k))。
 - N 小于 0 为已过期，显示 −N 天。
 
-API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default`）、`default_update_channel`、`default_auto_update`（系统默认），以及 `reported_update_channel`、`reported_auto_update`（节点实际回报值；节点离线时保留主控本次启动后的最后一次回报，主控启动后未收到回报为 `null`）。列表显示后两项，编辑弹窗使用配置值。`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`supports_terminal`、`supports_large_packet`、`force_update_disabled`、`remote_uninstall_disabled` 取自主控内存中节点最后一次上报的值，规则同上；主控启动后未收到上报时均为 `null`，其中四个布尔字段的类型为布尔或 `null`。
+API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default`）、`default_update_channel`、`default_auto_update`（系统默认），以及 `reported_update_channel`、`reported_auto_update`（节点实际回报值；节点离线时保留主控本次启动后的最后一次回报，主控启动后未收到回报为 `null`）。列表显示后两项，编辑弹窗使用配置值。`ipv4`、`ipv6`、`connected_address`、`connected_tls`、`agent_version`、`supports_terminal`、`supports_large_packet`、`force_update_disabled`、`remote_uninstall_disabled` 取自主控内存中节点最后一次上报的值，规则同上；主控启动后未收到上报时均为 `null`，其中四个布尔字段的类型为布尔或 `null`。`probe_interval_min_ms`、`probe_interval_max_ms` 为节点最近一次 `ProbeStats` 上报的各监测服务实测间隔的最小值与最大值（毫秒），同样取自内存；节点未上报或没有可用值时为 `null`。
 
 `update_error`、`uninstall_error` 为 `null`，或 `{"code": "<§1.5 错误码>", "detail": "<节点回报的原文>"}`，`detail` 可省略；写入与清除规则见 [dev-master.md](dev-master.md) §8.2 与 §9.1。
 
@@ -433,11 +433,13 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 | --- | --- |
 | 方法与路径 | `PATCH /api/v1/servers/<id>` |
 | 权限 | 管理员 |
-| 请求 | 全部可选：`update_channel`（`default`、`stable`、`dev`）、`auto_update_mode`（`default`、`enabled`、`disabled`）、`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`hidden_for_guest`、`private_note`、`public_note`（字符串） |
+| 请求 | 全部可选：`update_channel`（`default`、`stable`、`dev`）、`auto_update_mode`（`default`、`enabled`、`disabled`）、`name`（非空）、`weight`（整数）、`region_manual`（两位代码或 `null`）、`hidden_for_guest`、`private_note`、`public_note`（字符串）、`master_address`（节点的对接主控地址，`主机:端口`，格式见 §10.5） |
 | 响应 | 修改后的节点对象，字段与 API23 的数组项相同 |
-| 错误 | 422：地区代码不在地区数据中、字段类型错误 |
+| 错误 | 422：地区代码不在地区数据中、字段类型错误、`master_address` 格式非法；带 `master_address` 且与当前对接地址不同时另有 §1.9 的 `NODE_OFFLINE`、`NODE_TIMEOUT`，以及 502 `UPSTREAM_FAILED`（节点无法连接新地址，`detail` 为节点回报的原文） |
 | 幂等与副作用 | 幂等；地区与可见性变化在下一生成周期进入公开数据。更新策略保存后在线下发，离线节点在下次连接时下发 |
-| 任务来源 | M05、N04 |
+| 任务来源 | M05、N04、M28 |
+
+`master_address` 与节点当前 `connected_address` 一致（主机名不区分大小写、端口按数值比较，不做 DNS 解析）时忽略。不一致时主控向该节点下发 `SwitchEndpoint`（`tls` 沿用 `connected_tls`，`timeout_secs` 为 3，`request_id` 为本次请求的标识），等待带有同一 `request_id` 的 `EndpointResult`（带 `request_id` 的结果只交给该请求，不进入迁移记录；不带的属于批量迁移）：成功才保存请求中的其余字段并返回，节点随后断开并按新地址重连；失败时整体不保存，返回 502 `UPSTREAM_FAILED`；节点离线或尚无 `connected_address` 返回 `NODE_OFFLINE`；超过 5 秒无结果返回 `NODE_TIMEOUT` 且不保存。该修改不写入 API32 的迁移记录。
 
 ### API25 删除节点
 
@@ -494,6 +496,18 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 
 读取结果另外包含 `update_channel`（默认 `default`）和 `default_update_channel`（`stable` 或 `dev`），两者为主控持久化的更新设置。
 
+### API77 读取节点配置文本
+
+| 项目 | 内容 |
+| --- | --- |
+| 方法与路径 | `GET /api/v1/servers/<id>/config-view` |
+| 权限 | 管理员；API 令牌需 `pikalot:server:read` |
+| 请求 | 无 |
+| 响应 | `{"text": "<字符串>"}`，内容与节点管理菜单“查看当前配置”的输出一致（连接密钥打码） |
+| 错误 | §1.9；节点回报失败（`ConfigViewData.error` 非空）时 502 `UPSTREAM_FAILED`，`detail` 为 `ConfigViewData.error` |
+| 幂等与副作用 | 实时向节点读取，不写库 |
+| 任务来源 | M26、N24、A02 |
+
 ### API28 修改节点配置
 
 | 项目 | 内容 |
@@ -522,7 +536,7 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 
 ### 更新通道与 GitHub 镜像
 
-`GET /api/v1/settings/update` 返回主控更新状态，并含 `channel`、`default_agent_channel`、`default_agent_automatic`、`github_mirrors`。管理员 `PATCH /api/v1/settings/update/channels` 可独立保存这四个字段：两个通道为 `stable` 或 `dev`，节点默认自动更新为布尔值（出厂开启），镜像为按优先级排列的 HTTPS 域名或 URL 数组（规范化末尾斜线并去重）。节点连接时 `Welcome.update_policy` 携带 `channel`（生效通道）、`github_mirrors` 与 `automatic`（可选布尔值）；配置变化后同一结构经 `UpdatePolicy` 消息下发。节点应用后以 `UpdateState` 回报实际 `channel` 和 `automatic`。旧版本忽略未知字段与消息。节点缓存通道与镜像供本机管理脚本读取。
+`GET /api/v1/settings/update` 返回主控更新状态，并含 `channel`、`default_agent_channel`、`default_agent_automatic`、`github_mirrors`。管理员 `PATCH /api/v1/settings/update/channels` 可独立保存这四个字段：两个通道为 `stable` 或 `dev`，节点默认自动更新为布尔值（出厂开启），镜像为按优先级排列的 HTTPS 域名或 URL 数组（规范化末尾斜线并去重）。节点连接时 `Welcome.update_policy` 携带 `channel`（生效通道）、`github_mirrors` 与 `automatic`（可选布尔值）；配置变化后同一结构经 `UpdatePolicy` 消息下发。节点应用后以 `UpdateState` 回报实际 `channel` 和 `automatic`。旧版本忽略未知字段与消息。节点把通道、自动更新开关与镜像写入本机 `agent.toml`（[dev-agent.md](dev-agent.md) N23）。
 
 ### API30 强制升级
 
@@ -864,7 +878,7 @@ API23 另返回 `update_channel`、`auto_update_mode`（新节点均为 `default
 | 标识 | 覆盖 |
 | --- | --- |
 | `pikalot:inventory:read`、`:delete` | 节点清单读取（API19–API20、API23）、删除节点（API25） |
-| `pikalot:server:read` | 节点详情与历史（API21、API22、API27） |
+| `pikalot:server:read` | 节点详情与历史（API21、API22、API27、API77） |
 | `pikalot:server:write` | API24、API26、API28–API30 |
 | `pikalot:server:delete` | 文件删除类能力（MCP `fs.delete`）；API25 带 `uninstall` 为 `true` 时也需要 |
 | `pikalot:server:exec` | API36、API37 与 MCP `server.exec`（均限管理员） |
@@ -1320,6 +1334,9 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 34 | `OpenStream` | 主控 → 节点 |
 | 35 | `UpdatePolicy` | 主控 → 节点 |
 | 36 | `UpdateState` | 节点 → 主控 |
+| 37 | `ConfigView` | 主控 → 节点 |
+| 38 | `ConfigViewData` | 节点 → 主控 |
+| 39 | `ProbeStats` | 节点 → 主控 |
 
 #### HostInfo（编号 20，节点 → 主控）
 
@@ -1418,6 +1435,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 1 | `seq` | uint64 | 否 | — | 原样回带 `SwitchEndpoint.seq` |
 | 2 | `success` | bool | 否 | — | 新设置检测是否通过 |
 | 3 | `error` | string | 否 | — | 失败时为节点回报的错误原文；成功时为空 |
+| 4 | `request_id` | uint64 | 是 | — | 原样回带对应 `SwitchEndpoint.request_id`；该字段未设置时省略 |
 
 #### ConfigData（编号 26，节点 → 主控）
 
@@ -1504,6 +1522,33 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | 1 | `seq` | uint64 | 否 | — | 迁移序号；小于节点已处理序号的指令忽略（[dev-agent.md](dev-agent.md) §7） |
 | 2 | `address` | string | 否 | — | 新的对接地址，`主机:端口`，非空，格式见 §10.5 |
 | 3 | `tls` | bool | 否 | — | 新的 TLS 设置，真为 WSS，假为 WS |
+| 4 | `timeout_secs` | uint32 | 是 | 秒 | 探测连接的超时，1–10；缺省为 10（[dev-agent.md](dev-agent.md) §7）。API24 修改单个节点的对接主控时为 3 |
+| 5 | `request_id` | uint64 | 是 | — | API24 修改单个节点的对接主控时设置的非零请求标识（§10.5），节点原样回带到 `EndpointResult`；批量迁移不设置 |
+
+#### ConfigView（编号 37，主控 → 节点）
+
+要求节点回传打码后的 `agent.toml` 文本（API77）。
+
+| 字段编号 | 字段 | 类型 | 可选 | 单位 | 含义 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `request_id` | uint64 | 否 | — | 请求标识，节点原样回带 |
+
+#### ConfigViewData（编号 38，节点 → 主控）
+
+| 字段编号 | 字段 | 类型 | 可选 | 单位 | 含义 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `request_id` | uint64 | 否 | — | 原样回带 `ConfigView.request_id` |
+| 2 | `text` | string | 否 | — | 键名含 `secret`、`password`、`token` 的值替换为 `******` 后的 `agent.toml` 文本；失败时为空 |
+| 3 | `error` | string | 否 | — | 失败原因；成功时为空 |
+
+#### ProbeStats（编号 39，节点 → 主控）
+
+节点每 60 秒发送一次（[dev-agent.md](dev-agent.md) N25）。
+
+| 字段编号 | 字段 | 类型 | 可选 | 单位 | 含义 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `min_interval_ms` | uint32 | 是 | 毫秒 | 各监测服务实测探测间隔的最小值；没有可用服务时省略 |
+| 2 | `max_interval_ms` | uint32 | 是 | 毫秒 | 最大值；与 `min_interval_ms` 同时存在或同时省略 |
 
 #### RunTask（编号 31，主控 → 节点）
 
@@ -1547,7 +1592,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 
 #### UpdatePolicy（编号 35，主控 → 节点）
 
-节点连接时随 `Welcome.update_policy` 下发，节点更新通道、默认值或镜像变化后单独下发。节点收到后缓存到本机，并优先于本机配置生效。
+节点连接时随 `Welcome.update_policy` 下发，节点更新通道、默认值或镜像变化后单独下发。节点收到后写入本机 `agent.toml`（[dev-agent.md](dev-agent.md) N23）。
 
 | 字段编号 | 字段 | 类型 | 可选 | 单位 | 含义 |
 | --- | --- | --- | --- | --- | --- |
@@ -1593,6 +1638,7 @@ Envelope 的 `payload` 为 oneof，每帧恰好设置一条消息，字段编号
 | `RunTask` | `TaskResult`：`success` 为假，`error_code` 为 `failed`，`error` 附原因 |
 | `ConfigGet` | `ConfigData`：`error_code` 为 `failed`，`error` 附原因，不含 `config` |
 | `ConfigSet` | `ConfigSetResult`：`success` 为假，`error` 附原因，整体不写入 |
+| `ConfigView` | `ConfigViewData`：`error` 附原因，`text` 为空 |
 | `UpdateAgent` | `UpdateResult`：`status` 为 `download_failed`，`error` 附原因（版本号为空） |
 | `Uninstall` | `UninstallResult`：`status` 为 `failed`，`error` 附原因 |
 | `OpenStream` | `StreamError`：`code` 为 `failed`，`detail` 附原因 |

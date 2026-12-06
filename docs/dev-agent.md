@@ -57,8 +57,12 @@ agent/
 | N18 | 协议 crate 骨架 | `agent/protocol/` 含 `VERSION`（单行 `1`）与 `protox` 编译所需的 `Cargo.toml`（消息定义见 N20）；根目录 `rust-toolchain.toml`（`channel = "1.100.1"`，与 ci.yml 的 `RUST_VERSION` 一致）。与 M25、N19、F13、S08 同批提交（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；`agent/protocol/VERSION` 为单行正整数 | P1 | ✔ 完成 |
 | N19 | 节点端骨架 | `agent/Cargo.toml`（二进制包，版本 `0.1.0`，`[[bin]] name = "pikalot-agent"`，与 ci.yml 的产物名一致）、`agent/Cargo.lock`（`--locked` 必需）与最小入口代码，不含业务功能；依赖 N18 骨架中的协议包（同批内排在 N18 之后）。与 M25、N18、F13、S08 同批提交；节点端的齐备判定还需 `script/pikalot.ps1`、`script/pikalot.sh` 与 `agent/protocol/VERSION`（[dev-master.md](dev-master.md) §3.1）。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业（fmt、clippy、test）与 `check-windows` 作业（clippy、test）通过；`cargo metadata` 中二进制包版本为 `X.Y.Z`，二进制目标名为 `pikalot-agent` | P1 | ✔ 完成 |
 | N20 | 协议消息定义 | `agent/protocol/` 中的协议定义：[api.md](api.md) §10 的全部消息、字段编号与枚举（§10.2–§10.5），主控经路径依赖引用本包（[dev-master.md](dev-master.md) §7）。依赖 N18 骨架。验收：在 `agent/` 下运行 ci.yml 的 `check` 作业中的 fmt、clippy、test（`--locked`）通过；协议消息与字段编号与 api.md §10.2、§10.3 的表逐项一致（读取子智能体比对） | P1 | ✔ 完成 |
-| N21 | 查看当前配置 | 节点端管理菜单（Linux 与 Windows）提供“查看当前配置”：输出 `agent.toml` 全部键值（连接密钥打码）与主控下发并生效的更新策略（更新通道、自动更新、GitHub 镜像列表）；节点端收到 `UpdatePolicy` 后把通道、自动更新开关与镜像列表一并写入配置目录的 `update-policy` 文件，菜单从该文件读取；未收到过策略时显示“未收到主控下发”。验收：菜单输出包含上述各项；密钥不以明文出现 | P4 | 进行中 |
-| N22 | 管理入口自建 | 节点端启动时（读取配置之后、连接主控之前）确保本机有 `pika` 管理入口，与管理脚本安装的入口一致，不依赖是否经管理脚本安装。Linux 为 `/usr/local/bin/pika` 启动器，首行标记 `# Pikalot manager launcher`，内容与管理脚本生成的启动器逐字节相同（[scripts.md](scripts.md)）；已存在且内容一致时不写；已存在但无标记行（第三方程序）时不覆盖，记警告日志后继续运行。Windows 为 `%ProgramFiles%\Pikalot Manager\pika.cmd`，内容与管理脚本一致，目录加入系统 PATH（已在则不重复）。创建失败记错误日志，不影响节点运行与连接。远程卸载（§9.4）在删除安装目录与配置后一并删除入口：Linux 仅在同机没有主控（`/opt/pikalot/master/pikalot-master` 不存在）时删除带标记的 `/usr/local/bin/pika`；Windows 删除 `pika.cmd`、空的 `Pikalot Manager` 目录及系统 PATH 中的该目录。验收：手动放置二进制并以服务运行（未经管理脚本）的 Linux 节点，启动后 `pika` 可进入菜单；入口被第三方占用时不被覆盖且节点正常运行；远程卸载后入口不存在（同机装有主控时 Linux 保留）；Windows 同等行为 | P4 | 未开始 |
+| N21 | 查看当前配置 | 节点端管理菜单（Linux 与 Windows）提供“查看当前配置”：输出 `agent.toml` 全部键值（连接密钥打码），其中包含主控下发写入的更新通道、自动更新开关与 GitHub 镜像（N23），不再单独输出更新策略。验收：菜单输出包含上述各项；密钥不以明文出现 | P4 | 进行中 |
+| N22 | 管理入口自建 | 节点端启动时（读取配置之后、连接主控之前）确保本机有 `pika` 管理入口，与管理脚本安装的入口一致，不依赖是否经管理脚本安装。Linux 为 `/usr/local/bin/pika` 启动器，首行标记 `# Pikalot manager launcher`，内容与管理脚本生成的启动器逐字节相同（[scripts.md](scripts.md)）；已存在且内容一致时不写；已存在但无标记行（第三方程序）时不覆盖，记警告日志后继续运行。Windows 为 `%ProgramFiles%\Pikalot Manager\pika.cmd`，内容与管理脚本一致，目录加入系统 PATH（已在则不重复）。创建失败记错误日志，不影响节点运行与连接。远程卸载（§9.4）在删除安装目录与配置后一并删除入口：Linux 仅在同机没有主控（`/opt/pikalot/master/pikalot-master` 不存在）时删除带标记的 `/usr/local/bin/pika`；Windows 删除 `pika.cmd`、空的 `Pikalot Manager` 目录及系统 PATH 中的该目录。验收：手动放置二进制并以服务运行（未经管理脚本）的 Linux 节点，启动后 `pika` 可进入菜单；入口被第三方占用时不被覆盖且节点正常运行；远程卸载后入口不存在（同机装有主控时 Linux 保留）；Windows 同等行为 | P4 | ✔ 完成 |
+| N23 | 更新策略写入配置 | 节点端收到 `UpdatePolicy`（含 `Welcome.update_policy`）后把策略写入 `agent.toml`，不生成 `update-policy` 文件，也不保留第二份通道配置：`channel` 写入 `channel`；`automatic` 存在时写入 `disable_auto_update`（取反），缺省时不改；`github_mirrors` 写入 `github_mirrors`（字符串数组，按优先级）；与现值相同时不改写文件；写入后立即应用并上报 `UpdateState`。通道、自动更新与镜像的读取一律取自配置文件。验收：下发 `dev` 后 `agent.toml` 的 `channel` 为 `dev`，配置目录下没有 `update-policy` 文件，`UpdateState` 回报 `dev`；下发相同策略不重写文件；管理菜单“查看当前配置”显示新的通道 | P4 | ✔ 完成 |
+| N24 | 配置文本回传 | 收到 `ConfigView` 时读取 `agent.toml`，键名含 `secret`、`password` 或 `token` 的值替换为 `******`，其余原样，以 `ConfigViewData.text` 回传，内容与管理菜单“查看当前配置”的输出一致（N21）；读取失败时在 `error` 中回报原因。不受“禁用命令执行”影响。验收：回传文本含全部键且连接密钥不以明文出现；配置文件不可读时回报失败 | P4 | ✔ 完成 |
+| N25 | 探测间隔统计 | 节点端按监测服务（`service_id`）记录收到 `ProbeTask` 的时刻，取最近最多 5 个相邻到达间隔的平均值作为该服务的实测间隔；超过 5 分钟没有新任务的服务不参与；每 60 秒发送一次 `ProbeStats`，给出各服务实测间隔的最小值与最大值（毫秒）；不足两次到达的服务不计，没有可用服务或开启“禁用主动监测请求”时两个字段均省略。验收：间隔 6 秒的服务稳定运行后上报值约为 6000；多个服务时最小值与最大值分别对应间隔最短与最长的服务；停止下发任务 5 分钟后字段省略 | P4 | ✔ 完成 |
+| N26 | 单节点切换对接主控 | `SwitchEndpoint.timeout_secs` 存在时，§7 的探测连接（连接、握手与认证整体）超时取该值（整数秒，1–10），缺省 10 秒；`SwitchEndpoint.request_id` 存在时原样回带到该请求的每一个 `EndpointResult`（成功、失败、非法指令均带）；超时按失败回报，错误原文含“超时”，不写本机配置。验收：`timeout_secs` 为 3 时，3 秒内无法完成握手即回报失败且 `agent.toml` 不变；缺省时仍为 10 秒 | P4 | ✔ 完成 |
 
 P5 本地验收：N10 命令执行的 Windows 定向验证已通过；Linux 原生命令、进程组及其他跨平台行为未验证。
 
@@ -145,7 +149,8 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 | `tls` | `false` | 否（同上） |
 | `insecure_tls` | `false` | 否 |
 | `secret`、`uuid` | 安装时写入；`uuid` 缺省时生成 | 否 |
-| `channel` | 安装渠道 | 否 |
+| `channel` | 安装渠道 | 否（主控下发更新策略时改写，N23） |
+| `github_mirrors` | `[]` | 否（主控下发更新策略时改写，N23） |
 | `report_interval_secs` | `3` | 是 |
 | `ip_report_period_secs` | `1800` | 是 |
 | `disk_allowlist` | `[]` | 是 |
@@ -165,7 +170,7 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 - 连接、帧、握手、保活与重连按 [api.md](api.md) §10.1。收到 `Reject`，或握手返回 HTTP 403（封禁）时，记录原因并按重连间隔继续尝试。发出 `accepted` 的节点端服务进程不再重连，见 §9.4。
 - 认证：连接密钥加节点 UUID。UUID 未指定时沿用本机配置，没有则生成并保存。
 - 收到 `SwitchEndpoint`：
-  1. 按新地址与 TLS 设置建立独立的探测连接（`Hello.probe` 为真，`server_address` 与 `tls` 填新设置）并完成握手，超时 10 秒。探测连接不上报数据，认证通过即关闭，不影响现有控制连接。
+  1. 按新地址与 TLS 设置建立独立的探测连接（`Hello.probe` 为真，`server_address` 与 `tls` 填新设置）并完成握手，超时默认 10 秒；`SwitchEndpoint.timeout_secs` 存在时取该值（N26）。探测连接不上报数据，认证通过即关闭，不影响现有控制连接。
   2. 成功：写入本机配置，经原连接回报 `EndpointResult`（成功），再断开原连接，按新设置重连。
   3. 失败：保持原配置，回报 `EndpointResult`（失败，附错误原文）。原连接已断开时结果丢弃。
   4. 序号小于已处理序号的指令忽略。
@@ -188,7 +193,7 @@ Linux 为 `/etc/pikalot/agent.toml`（`0600`）；Windows 位于配置与密钥�
 
 ### 9.1 版本不一致
 
-节点端从 `Welcome` 得到主控协议版本及更新策略，在线期间处理 `UpdatePolicy` 消息；生效通道、自动更新开关与镜像优先级一并缓存到配置目录下 `update-policy`，供管理脚本与“查看当前配置”菜单读取。`automatic` 存在时节点按该策略控制自动更新，应用策略后上报 `UpdateState`（生效通道、实际自动更新开关）；旧主控未下发该字段时继续使用节点本机配置。仅本机中国大陆出口使用镜像。与自身不一致时保持连接并正常处理已知消息，忽略未知消息及字段。
+节点端从 `Welcome` 得到主控协议版本及更新策略，在线期间处理 `UpdatePolicy` 消息；生效通道、自动更新开关与镜像优先级按 N23 写入 `agent.toml`（`channel`、`disable_auto_update`、`github_mirrors`），不另存策略文件。`automatic` 存在时节点按该策略控制自动更新，应用策略后上报 `UpdateState`（生效通道、实际自动更新开关）；旧主控未下发该字段时继续使用节点本机配置。仅本机中国大陆出口使用镜像。与自身不一致时保持连接并正常处理已知消息，忽略未知消息及字段。
 
 ### 9.2 更新执行
 
