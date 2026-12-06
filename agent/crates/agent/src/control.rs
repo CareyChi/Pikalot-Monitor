@@ -5,9 +5,9 @@ use futures_util::{
     SinkExt, StreamExt,
 };
 use pikalot_protocol::{
-    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, EndpointResult, Envelope,
-    Hello, NodeConfig, Reject, RejectReason, StreamErrorCode, StreamKind, SwitchEndpoint,
-    UninstallResult, UninstallStatus, UpdatePolicy, Welcome,
+    envelope::Payload, ConfigData, ConfigErrorCode, ConfigSetResult, ConfigViewData,
+    EndpointResult, Envelope, Hello, NodeConfig, Reject, RejectReason, StreamErrorCode, StreamKind,
+    SwitchEndpoint, UninstallResult, UninstallStatus, Welcome,
 };
 use prost::{encoding, Message as _};
 use tokio::{
@@ -34,7 +34,6 @@ use crate::{
 
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_PERIOD: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -62,7 +61,8 @@ pub struct Session {
     local_protocol_version: u32,
     sender: Arc<Sender>,
     settings: watch::Sender<NodeConfig>,
-    update_policy: watch::Sender<Option<UpdatePolicy>>,
+    update_config: watch::Sender<(String, Vec<String>)>,
+    report_update_on_connect: bool,
 }
 
 impl Session {
@@ -85,31 +85,26 @@ impl Session {
             local_protocol_version: 1,
             sender: Arc::clone(&queue.sender),
             settings,
-            update_policy: watch::Sender::new(None),
+            update_config: watch::Sender::new(("stable".into(), Vec::new())),
+            report_update_on_connect: false,
         }
     }
 
-    pub(crate) fn update_policy(&self) -> Option<UpdatePolicy> {
-        self.update_policy.borrow().clone()
+    pub(crate) fn update_config(&self) -> (String, Vec<String>) {
+        self.update_config.borrow().clone()
     }
 
     pub(crate) fn automatic_update_enabled(&self) -> bool {
-        self.update_policy
-            .borrow()
-            .as_ref()
-            .and_then(|policy| policy.automatic)
-            .unwrap_or_else(|| !self.settings.borrow().disable_auto_update)
+        !self.settings.borrow().disable_auto_update
     }
 
     async fn report_update_state(&self) -> Result<(), SendError> {
-        let policy = self.update_policy();
-        if let Some(policy) = policy.filter(|policy| policy.automatic.is_some()) {
-            self.send(Payload::UpdateState(pikalot_protocol::UpdateState {
-                channel: policy.channel,
-                automatic: self.automatic_update_enabled(),
-            }))
-            .await?;
-        }
+        let channel = self.update_config().0;
+        self.send(Payload::UpdateState(pikalot_protocol::UpdateState {
+            channel,
+            automatic: self.automatic_update_enabled(),
+        }))
+        .await?;
         Ok(())
     }
 
@@ -157,9 +152,11 @@ impl Session {
             | Payload::Metrics(_)
             | Payload::PublicIp(_)
             | Payload::ProbeResult(_)
+            | Payload::ProbeStats(_)
             | Payload::TaskResult(_)
             | Payload::EndpointResult(_)
             | Payload::ConfigData(_)
+            | Payload::ConfigViewData(_)
             | Payload::ConfigSetResult(_)
             | Payload::UpdateState(_)
             | Payload::StreamError(_) => {}
@@ -242,9 +239,10 @@ pub(crate) async fn run_with_shutdown(
             Ok((socket, welcome)) => {
                 let master_version = welcome.protocol_version;
                 if let Some(policy) = &welcome.update_policy {
-                    if let Err(error) = config.cache_update_policy(policy) {
+                    if let Err(error) = config.apply_update_policy(policy) {
                         tracing::warn!(%error, "保存节点更新策略失败");
                     }
+                    settings.send_replace(config.node_config());
                 }
                 retry = FIRST_RETRY;
                 let queue = Queue::default();
@@ -253,7 +251,11 @@ pub(crate) async fn run_with_shutdown(
                     local_protocol_version: protocol_version,
                     sender: Arc::clone(&queue.sender),
                     settings: settings.clone(),
-                    update_policy: watch::Sender::new(welcome.update_policy),
+                    update_config: watch::Sender::new((
+                        config.channel.clone(),
+                        config.github_mirrors.clone(),
+                    )),
+                    report_update_on_connect: welcome.update_policy.is_some(),
                 };
                 tracing::info!(master_version, "节点控制连接已建立");
                 handler.connected(&session, &config);
@@ -375,8 +377,29 @@ async fn establish(hello: Hello, insecure_tls: bool) -> Result<(Socket, Welcome)
     Ok((stream, master_version))
 }
 
-async fn probe_endpoint(hello: Hello, insecure_tls: bool) -> Result<(), AgentError> {
-    let (socket, _) = timeout(PROBE_TIMEOUT, establish(hello, insecure_tls)).await??;
+fn validate_switch(request: &SwitchEndpoint) -> Result<Duration, AgentError> {
+    let seconds = request.timeout_secs.unwrap_or(10);
+    if !(1..=10).contains(&seconds) {
+        return Err("探测超时须为 1–10 秒".into());
+    }
+    if request
+        .request_id
+        .is_some_and(|id| !(1..=i64::MAX as u64).contains(&id))
+    {
+        return Err("request_id 须为 1–i64::MAX".into());
+    }
+    endpoint(&request.address, request.tls)?;
+    Ok(Duration::from_secs(u64::from(seconds)))
+}
+
+async fn probe_endpoint(
+    hello: Hello,
+    insecure_tls: bool,
+    duration: Duration,
+) -> Result<(), AgentError> {
+    let (socket, _) = timeout(duration, establish(hello, insecure_tls))
+        .await
+        .map_err(|_| "探测连接超时")??;
     drop(socket);
     Ok(())
 }
@@ -436,7 +459,7 @@ fn decode(bytes: &[u8]) -> Result<Option<Payload>, AgentError> {
     let mut has_payload = false;
     while !fields.is_empty() {
         let (tag, wire) = encoding::decode_key(&mut fields)?;
-        if matches!(tag, 1..=7 | 20..=36) {
+        if matches!(tag, 1..=7 | 20..=39) {
             if has_payload {
                 return Err("Envelope 包含多条消息".into());
             }
@@ -517,7 +540,9 @@ async fn serve_inner(
     shutdown: &mut watch::Receiver<bool>,
     data_tasks: &mut DataTasks,
 ) -> Result<End, AgentError> {
-    session.report_update_state().await?;
+    if session.report_update_on_connect {
+        session.report_update_state().await?;
+    }
     let (mut sink, mut stream) = socket.split();
     let pong = Notify::new();
     let mut uninstall_rx = uninstalling.subscribe();
@@ -584,12 +609,22 @@ async fn receive(
                     Some(Ok(Message::Binary(bytes))) => match decode(&bytes)? {
                         Some(Payload::SwitchEndpoint(request)) => {
                             if request.seq >= *processed_seq && !*uninstalling.borrow() {
+                                let duration = match validate_switch(&request) {
+                                    Ok(duration) => duration,
+                                    Err(error) => {
+                                        session.send(Payload::EndpointResult(EndpointResult {
+                                            seq: request.seq, success: false, error: error.to_string(),
+                                            request_id: request.request_id,
+                                        })).await?;
+                                        continue;
+                                    }
+                                };
                                 *processed_seq = request.seq;
                                 let hello = registration(
                                     config, session.local_protocol_version, &request.address,
                                     request.tls, true,
                                 );
-                                pending_probe = Some((request, Box::pin(probe_endpoint(hello, config.insecure_tls))));
+                                pending_probe = Some((request, Box::pin(probe_endpoint(hello, config.insecure_tls, duration))));
                             }
                         }
                         Some(payload) => {
@@ -615,10 +650,12 @@ async fn receive(
                 match outcome.and_then(|()| config.switch_endpoint(request.address, request.tls)) {
                     Ok(()) => return Ok(End::EndpointReady(EndpointResult {
                         seq: request.seq, success: true, error: String::new(),
+                        request_id: request.request_id,
                     })),
                     Err(error) => {
                         session.send(Payload::EndpointResult(EndpointResult {
                             seq: request.seq, success: false, error: error.to_string(),
+                            request_id: request.request_id,
                         })).await?;
                     }
                 }
@@ -688,10 +725,14 @@ async fn dispatch(
         Payload::Reject(reject) => return Err(Rejected(reject.clone()).into()),
         Payload::Welcome(_) => return Err("控制连接已完成握手".into()),
         Payload::UpdatePolicy(policy) => {
-            if let Err(error) = config.cache_update_policy(policy) {
+            if let Err(error) = config.apply_update_policy(policy) {
                 tracing::warn!(%error, "保存节点更新策略失败");
+            } else {
+                session.settings.send_replace(config.node_config());
+                session
+                    .update_config
+                    .send_replace((config.channel.clone(), config.github_mirrors.clone()));
             }
-            session.update_policy.send_replace(Some(policy.clone()));
             session.report_update_state().await?;
             return Ok(());
         }
@@ -699,6 +740,7 @@ async fn dispatch(
         Payload::ProbeTask(_)
         | Payload::RunTask(_)
         | Payload::ConfigGet(_)
+        | Payload::ConfigView(_)
         | Payload::ConfigSet(_)
         | Payload::OpenStream(_) => {}
         _ => return Ok(()),
@@ -764,6 +806,23 @@ async fn dispatch(
                 }
             }
             session.send_confirmed(Payload::ConfigData(result)).await?;
+        }
+        Payload::ConfigView(request) => {
+            let mut result = ConfigViewData {
+                request_id: request.request_id,
+                ..Default::default()
+            };
+            if !(1..=i64::MAX as u64).contains(&request.request_id) {
+                result.error = "配置读取请求 ID 无效".into();
+            } else {
+                match config.masked_text() {
+                    Ok(text) => result.text = text,
+                    Err(error) => result.error = error.to_string(),
+                }
+            }
+            session
+                .send_confirmed(Payload::ConfigViewData(result))
+                .await?;
         }
         Payload::ConfigSet(request) => {
             let mut result = ConfigSetResult {

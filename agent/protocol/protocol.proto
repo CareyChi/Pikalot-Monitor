@@ -27,6 +27,9 @@ message Envelope {
     OpenStream open_stream = 34;
     UpdatePolicy update_policy = 35;
     UpdateState update_state = 36;
+    ConfigView config_view = 37;
+    ConfigViewData config_view_data = 38;
+    ProbeStats probe_stats = 39;
   }
   reserved 8 to 19;
 }
@@ -129,7 +132,7 @@ enum TaskErrorCode {
   TASK_ERROR_TIMEOUT = 2;
   TASK_ERROR_FAILED = 3;
 }
-message EndpointResult { uint64 seq = 1; bool success = 2; string error = 3; }
+message EndpointResult { uint64 seq = 1; bool success = 2; string error = 3; optional uint64 request_id = 4; }
 message ConfigData { uint64 request_id = 1; optional NodeConfig config = 2; optional ConfigErrorCode error_code = 3; optional string error = 4; }
 enum ConfigErrorCode { CONFIG_ERROR_UNSPECIFIED = 0; CONFIG_ERROR_FAILED = 1; }
 message NodeConfig {
@@ -165,9 +168,12 @@ message ProbeTask {
   optional uint32 packet_size = 6;
 }
 enum ProbeType { PROBE_TYPE_UNSPECIFIED = 0; PROBE_TYPE_HTTP = 1; PROBE_TYPE_ICMP = 2; PROBE_TYPE_TCP = 3; }
-message SwitchEndpoint { uint64 seq = 1; string address = 2; bool tls = 3; }
+message SwitchEndpoint { uint64 seq = 1; string address = 2; bool tls = 3; optional uint32 timeout_secs = 4; optional uint64 request_id = 5; }
 message RunTask { uint64 run_id = 1; string command = 2; }
 message ConfigGet { uint64 request_id = 1; }
+message ConfigView { uint64 request_id = 1; }
+message ConfigViewData { uint64 request_id = 1; string text = 2; string error = 3; }
+message ProbeStats { optional uint32 min_interval_ms = 1; optional uint32 max_interval_ms = 2; }
 message ConfigSet { uint64 request_id = 1; NodeConfig config = 2; }
 message OpenStream {
   string token = 1;

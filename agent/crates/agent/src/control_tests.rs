@@ -1,7 +1,8 @@
 use super::*;
 use pikalot_protocol::{
-    ConfigGet, ConfigSet, Metrics, OpenStream, ProbeTask, ProbeType, RunTask, StreamErrorCode,
-    StreamKind, SwitchEndpoint, TaskErrorCode, Uninstall, UpdateAgent, Welcome,
+    ConfigGet, ConfigSet, ConfigView, Metrics, OpenStream, ProbeTask, ProbeType, RunTask,
+    StreamErrorCode, StreamKind, SwitchEndpoint, TaskErrorCode, Uninstall, UpdateAgent,
+    UpdatePolicy, Welcome,
 };
 use std::{env, fs};
 use tokio::{
@@ -106,13 +107,15 @@ async fn accept_control(
     (peer, registration, session)
 }
 
-async fn request_switch(peer: &mut Peer, target: &TcpListener, seq: u64) {
+async fn request_switch(peer: &mut Peer, target: &TcpListener, seq: u64, request_id: Option<u64>) {
     send(
         peer,
         Payload::SwitchEndpoint(SwitchEndpoint {
             seq,
             address: target.local_addr().unwrap().to_string(),
             tls: false,
+            timeout_secs: None,
+            request_id,
         }),
     )
     .await;
@@ -173,6 +176,143 @@ async fn reports_applied_update_policy_on_connect_and_change() {
             })
         );
         assert!(session.automatic_update_enabled());
+        send(
+            &mut peer,
+            Payload::UpdatePolicy(UpdatePolicy {
+                channel: "dev".into(),
+                github_mirrors: vec![],
+                automatic: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            read(&mut peer).await,
+            Payload::UpdateState(pikalot_protocol::UpdateState {
+                channel: "dev".into(),
+                automatic: true
+            })
+        );
+        shutdown.send_replace(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn queues_and_sends_probe_stats_and_config_view_data() {
+    timeout(Duration::from_secs(5), async {
+        let (listener, config, _dir) = setup().await;
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (shutdown, receiver) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(events_tx), receiver));
+        let (mut peer, _, session) = accept_control(&listener, &mut events).await;
+
+        for payload in [
+            Payload::ProbeStats(pikalot_protocol::ProbeStats {
+                min_interval_ms: Some(1000),
+                max_interval_ms: Some(2500),
+            }),
+            Payload::ConfigViewData(ConfigViewData {
+                request_id: 42,
+                text: "disable_force_update = true".into(),
+                error: String::new(),
+            }),
+        ] {
+            assert_eq!(session.send(payload.clone()).await, Ok(SendOutcome::Queued));
+            assert_eq!(read(&mut peer).await, payload);
+        }
+        assert_eq!(
+            session
+                .send(Payload::ConfigView(ConfigView { request_id: 42 }))
+                .await,
+            Err(SendError::InvalidDirection)
+        );
+
+        shutdown.send_replace(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn config_view_reports_masked_text_and_read_failure() {
+    timeout(Duration::from_secs(5), async {
+        let (listener, mut config, dir) = setup().await;
+        config.disable_command_execute = true;
+        let path = dir.path().join("agent.toml");
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (shutdown, receiver) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(events_tx), receiver));
+        let (mut peer, _, _) = accept_control(&listener, &mut events).await;
+        send(
+            &mut peer,
+            Payload::ConfigView(ConfigView { request_id: 10 }),
+        )
+        .await;
+        assert!(
+            matches!(read(&mut peer).await, Payload::ConfigViewData(result)
+            if result.request_id == 10 && result.error.is_empty()
+                && result.text.contains("secret = \"******\"")
+                && !result.text.contains("fixture-secret")
+                && result.text.contains("disable_force_update = true"))
+        );
+        fs::remove_file(path).unwrap();
+        send(
+            &mut peer,
+            Payload::ConfigView(ConfigView { request_id: 11 }),
+        )
+        .await;
+        assert!(
+            matches!(read(&mut peer).await, Payload::ConfigViewData(result)
+            if result.request_id == 11 && result.text.is_empty() && !result.error.is_empty())
+        );
+        shutdown.send_replace(true);
+        agent.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn switch_timeout_is_validated_and_preserves_config() {
+    timeout(Duration::from_secs(8), async {
+        let (listener, config, dir) = setup().await;
+        let path = dir.path().join("agent.toml");
+        let original = fs::read_to_string(&path).unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (shutdown, receiver) = watch::channel(false);
+        let agent = tokio::spawn(run_with_shutdown(config, Handler(events_tx), receiver));
+        let (mut peer, _, _) = accept_control(&listener, &mut events).await;
+        let mut request = SwitchEndpoint {
+            seq: 1,
+            address: target.local_addr().unwrap().to_string(),
+            tls: false,
+            timeout_secs: None,
+            request_id: Some(102),
+        };
+        assert_eq!(validate_switch(&request).unwrap(), Duration::from_secs(10));
+        for invalid in [0, 11] {
+            request.timeout_secs = Some(invalid);
+            send(&mut peer, Payload::SwitchEndpoint(request.clone())).await;
+            let result = endpoint_result(&mut peer).await;
+            assert!(!result.success && !result.error.is_empty());
+            assert_eq!(result.request_id, request.request_id);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            request.seq += 1;
+        }
+        assert!(timeout(Duration::from_millis(50), target.accept())
+            .await
+            .is_err());
+        request.timeout_secs = Some(3);
+        send(&mut peer, Payload::SwitchEndpoint(request.clone())).await;
+        let (_socket, _) = target.accept().await.unwrap();
+        let result = endpoint_result(&mut peer).await;
+        assert!(!result.success && result.error.contains("超时"));
+        assert_eq!(result.request_id, request.request_id);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
         shutdown.send_replace(true);
         agent.await.unwrap();
     })
@@ -258,7 +398,7 @@ async fn switch_persists_then_reports_before_closing_and_connecting_to_new_maste
         let agent = tokio::spawn(run(config, Handler(event_sender)));
         let (mut old, registration, session) = accept_control(&listener, &mut events).await;
 
-        request_switch(&mut old, &target, 10).await;
+        request_switch(&mut old, &target, 10, Some(101)).await;
         let mut probe = accept(&target).await;
         assert_eq!(
             hello(&mut probe).await,
@@ -299,7 +439,8 @@ async fn switch_persists_then_reports_before_closing_and_connecting_to_new_maste
             EndpointResult {
                 seq: 10,
                 success: true,
-                error: String::new()
+                error: String::new(),
+                request_id: Some(101),
             }
         );
         let installed = Config::load_at(&path, [], Err(env::VarError::NotPresent)).unwrap();
@@ -318,7 +459,7 @@ async fn switch_persists_then_reports_before_closing_and_connecting_to_new_maste
                 ..registration
             }
         );
-        request_switch(&mut new, &listener, 9).await;
+        request_switch(&mut new, &listener, 9, None).await;
         assert!(timeout(Duration::from_millis(150), listener.accept())
             .await
             .is_err());
@@ -326,6 +467,77 @@ async fn switch_persists_then_reports_before_closing_and_connecting_to_new_maste
         assert!(
             matches!(new.next().await, Some(Ok(Message::Pong(bytes))) if bytes.as_ref() == ping)
         );
+        agent.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn invalid_switch_fields_keep_pending_probe_and_processed_sequence() {
+    timeout(Duration::from_secs(6), async {
+        let (listener, config, dir) = setup().await;
+        let path = dir.path().join("agent.toml");
+        let original = fs::read(&path).unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (event_sender, mut events) = mpsc::unbounded_channel();
+        let agent = tokio::spawn(run(config, Handler(event_sender)));
+        let (mut old, _, _) = accept_control(&listener, &mut events).await;
+        request_switch(&mut old, &target, 10, None).await;
+        let mut probe = accept(&target).await;
+        assert!(hello(&mut probe).await.probe);
+
+        for (seq, timeout_secs, request_id, reason) in [
+            (20, None, Some(0), "request_id"),
+            (21, None, Some(i64::MAX as u64 + 1), "request_id"),
+            (22, Some(0), Some(23), "探测超时"),
+        ] {
+            send(
+                &mut old,
+                Payload::SwitchEndpoint(SwitchEndpoint {
+                    seq,
+                    address: target.local_addr().unwrap().to_string(),
+                    tls: false,
+                    timeout_secs,
+                    request_id,
+                }),
+            )
+            .await;
+            let result = endpoint_result(&mut old).await;
+            assert_eq!(result.seq, seq);
+            assert!(!result.success);
+            assert!(result.error.contains(reason));
+            assert_eq!(result.request_id, request_id);
+        }
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        send(
+            &mut probe,
+            Payload::Reject(Reject {
+                reason: RejectReason::AuthFailed as i32,
+                detail: "fixture authentication error".into(),
+            }),
+        )
+        .await;
+        let result = endpoint_result(&mut old).await;
+        assert_eq!(result.seq, 10);
+        assert!(result.error.contains("fixture authentication error"));
+
+        request_switch(&mut old, &target, 11, Some(i64::MAX as u64)).await;
+        let mut probe = accept(&target).await;
+        let registration = hello(&mut probe).await;
+        send(
+            &mut probe,
+            Payload::Welcome(Welcome {
+                protocol_version: registration.protocol_version,
+                update_policy: None,
+            }),
+        )
+        .await;
+        let result = endpoint_result(&mut old).await;
+        assert_eq!(result.seq, 11);
+        assert!(result.success);
+        assert_eq!(result.request_id, Some(i64::MAX as u64));
         agent.abort();
     })
     .await
@@ -342,7 +554,7 @@ async fn rejected_probe_keeps_current_connection_and_config() {
         let (event_sender, mut events) = mpsc::unbounded_channel();
         let agent = tokio::spawn(run(config, Handler(event_sender)));
         let (mut old, _, session) = accept_control(&listener, &mut events).await;
-        request_switch(&mut old, &target, 10).await;
+        request_switch(&mut old, &target, 10, Some(103)).await;
         let mut probe = accept(&target).await;
         assert!(hello(&mut probe).await.probe);
         send(
@@ -358,6 +570,7 @@ async fn rejected_probe_keeps_current_connection_and_config() {
         assert_eq!(result.seq, 10);
         assert!(!result.success);
         assert!(result.error.contains("fixture authentication error"));
+        assert_eq!(result.request_id, Some(103));
         assert_eq!(fs::read(&path).unwrap(), original);
         session
             .send(Payload::Metrics(Metrics::default()))
@@ -380,7 +593,7 @@ async fn probe_expires_in_ten_seconds_and_leaves_the_original_connection_open() 
         let (event_sender, mut events) = mpsc::unbounded_channel();
         let agent = tokio::spawn(run(config, Handler(event_sender)));
         let (mut old, _, session) = accept_control(&listener, &mut events).await;
-        request_switch(&mut old, &target, 11).await;
+        request_switch(&mut old, &target, 11, None).await;
         let mut probe = accept(&target).await;
         assert!(hello(&mut probe).await.probe);
 
@@ -393,7 +606,8 @@ async fn probe_expires_in_ten_seconds_and_leaves_the_original_connection_open() 
         let result = endpoint_result(&mut old).await;
         assert_eq!(result.seq, 11);
         assert!(!result.success);
-        assert_eq!(result.error, "deadline has elapsed");
+        assert!(result.error.contains("超时"));
+        assert_eq!(result.request_id, None);
         assert!(matches!(
             probe.next().await,
             Some(Err(_)) | Some(Ok(Message::Close(_))) | None
@@ -420,7 +634,7 @@ async fn dropping_the_control_connection_cancels_its_pending_probe() {
         let (event_sender, mut events) = mpsc::unbounded_channel();
         let agent = tokio::spawn(run(config, Handler(event_sender)));
         let (mut old, _, _) = accept_control(&listener, &mut events).await;
-        request_switch(&mut old, &target, 12).await;
+        request_switch(&mut old, &target, 12, None).await;
         let mut probe = accept(&target).await;
         assert!(hello(&mut probe).await.probe);
         old.close(None).await.unwrap();
@@ -558,7 +772,8 @@ async fn different_protocol_versions_preserve_known_messages_and_reject_bad_fram
         send(&mut peer, Payload::Welcome(Welcome { protocol_version: version , update_policy: None,})).await;
         connected(&mut events).await;
         send(&mut peer, Payload::SwitchEndpoint(SwitchEndpoint {
-            seq: 43, address: "example.com:0".into(), tls: false,
+            seq: 43, address: "example.com:0".into(), tls: false, timeout_secs: None,
+            request_id: None,
         })).await;
         assert!(matches!(read(&mut peer).await, Payload::EndpointResult(result)
             if result.seq == 43 && !result.success && !result.error.is_empty()));
@@ -606,7 +821,11 @@ async fn sends_ping_and_disconnects_when_the_peer_is_silent() {
             master_protocol_version: 1,
             sender: Arc::clone(&queue.sender),
             settings: watch::Sender::new(config.node_config()),
-            update_policy: watch::Sender::new(None),
+            update_config: watch::Sender::new((
+                config.channel.clone(),
+                config.github_mirrors.clone(),
+            )),
+            report_update_on_connect: false,
         };
         let (event_sender, _events) = mpsc::unbounded_channel();
         let control = tokio::spawn(async move {
@@ -638,6 +857,41 @@ async fn sends_ping_and_disconnects_when_the_peer_is_silent() {
 fn envelope_ignores_unknown_payloads_and_rejects_multiple_known_payloads() {
     assert!(decode(&[0xa2, 0x06, 0]).unwrap().is_none());
     assert!(decode(&[0x12, 0x02, 0x08, 0x01, 0x1a, 0x00]).is_err());
+}
+
+#[test]
+fn decode_rejects_config_view_and_switch_endpoint_in_one_frame() {
+    let mut frame = Envelope {
+        payload: Some(Payload::ConfigView(ConfigView { request_id: 1 })),
+    }
+    .encode_to_vec();
+    Envelope {
+        payload: Some(Payload::SwitchEndpoint(SwitchEndpoint::default())),
+    }
+    .encode(&mut frame)
+    .unwrap();
+    assert!(matches!(decode(&frame), Err(error) if error.to_string() == "Envelope 包含多条消息"));
+}
+
+#[test]
+fn decode_rejects_multiple_payloads_including_probe_stats_or_config_view_data() {
+    for payload in [
+        Payload::ProbeStats(pikalot_protocol::ProbeStats::default()),
+        Payload::ConfigViewData(ConfigViewData::default()),
+    ] {
+        let mut frame = Envelope {
+            payload: Some(Payload::ConfigView(ConfigView { request_id: 1 })),
+        }
+        .encode_to_vec();
+        Envelope {
+            payload: Some(payload),
+        }
+        .encode(&mut frame)
+        .unwrap();
+        assert!(
+            matches!(decode(&frame), Err(error) if error.to_string() == "Envelope 包含多条消息")
+        );
+    }
 }
 
 #[test]
@@ -744,7 +998,7 @@ async fn config_set_is_live_and_preserved_across_endpoint_switch() {
         assert_eq!(next.report_interval_secs, 3);
         let mut settings = session.subscribe_config();
 
-        request_switch(&mut peer, &target, 1).await;
+        request_switch(&mut peer, &target, 1, None).await;
         let mut probe = accept(&target).await;
         let registration = hello(&mut probe).await;
         assert!(registration.probe);

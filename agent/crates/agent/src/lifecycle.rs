@@ -894,10 +894,7 @@ impl LifecycleManager {
     fn spawn_update(self: &Arc<Self>, version: String, session: Session, automatic: bool) {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
-            let mirrors = session
-                .update_policy()
-                .map(|policy| policy.github_mirrors)
-                .unwrap_or_else(|| vec![crate::github::DEFAULT_MIRROR.into()]);
+            let mirrors = session.update_config().1;
             let attempt = async {
                 {
                     let _guard = manager.result_lock.lock().await;

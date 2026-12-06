@@ -32,6 +32,7 @@ pub struct Config {
     secret: String,
     uuid: Option<String>,
     pub channel: String,
+    pub github_mirrors: Vec<String>,
     pub report_interval_secs: u32,
     pub ip_report_period_secs: u32,
     pub disk_allowlist: Vec<String>,
@@ -60,6 +61,7 @@ impl Config {
             secret: String::new(),
             uuid: None,
             channel: "stable".into(),
+            github_mirrors: Vec::new(),
             report_interval_secs: 3,
             ip_report_period_secs: 1800,
             disk_allowlist: Vec::new(),
@@ -188,24 +190,40 @@ impl Config {
         log_filter(Arc::clone(&self.log_debug))
     }
 
-    pub(crate) fn cache_update_policy(&self, policy: &UpdatePolicy) -> Result<(), AgentError> {
+    pub(crate) fn apply_update_policy(&mut self, policy: &UpdatePolicy) -> Result<(), AgentError> {
         if !matches!(policy.channel.as_str(), "stable" | "dev") {
             return Err("节点更新通道无效".into());
         }
         let mirrors = crate::github::normalize_mirrors(policy.github_mirrors.clone())?;
-        let mut content = format!("{}\n", policy.channel);
-        for mirror in mirrors {
-            content.push_str(&mirror);
-            content.push('\n');
-        }
+        self.edit_document(true, |document| {
+            let current: Config = toml::Value::Table(document.clone())
+                .try_into()
+                .map_err(redact_toml_error)?;
+            if !document.contains_key("channel") || current.channel != policy.channel {
+                document.insert("channel".into(), policy.channel.clone().into());
+            }
+            if !document.contains_key("github_mirrors") || current.github_mirrors != mirrors {
+                document.insert("github_mirrors".into(), toml::Value::try_from(&mirrors)?);
+            }
+            if let Some(automatic) = policy.automatic {
+                if !document.contains_key("disable_auto_update")
+                    || current.disable_auto_update == automatic
+                {
+                    document.insert("disable_auto_update".into(), (!automatic).into());
+                }
+            }
+            Ok(())
+        })?;
+        self.channel = policy.channel.clone();
+        self.github_mirrors = mirrors;
         if let Some(automatic) = policy.automatic {
-            content.push_str(&format!("automatic={automatic}\n"));
-        }
-        let path = self.path.with_file_name("update-policy");
-        if fs::read_to_string(&path).as_deref().ok() != Some(content.as_str()) {
-            write_config(&path, &content, path.is_file())?;
+            self.disable_auto_update = !automatic;
         }
         Ok(())
+    }
+
+    pub(crate) fn masked_text(&self) -> Result<String, AgentError> {
+        Ok(mask_toml(&fs::read_to_string(&self.path)?))
     }
 
     pub(crate) fn read_node_config(&self) -> Result<NodeConfig, AgentError> {
@@ -218,18 +236,23 @@ impl Config {
         toml::from_str(&source).map_err(redact_toml_error)
     }
 
-    // 两种下行写入均由控制连接串行调用，且每次从磁盘读取最新内容。
+    // 下行写入由控制连接串行调用，且每次从磁盘读取最新内容。
     fn edit_document(
         &mut self,
+        skip_unchanged: bool,
         edit: impl FnOnce(&mut toml::Table) -> Result<(), AgentError>,
     ) -> Result<(), AgentError> {
         let mut document = self.read_document()?;
+        let original = document.clone();
         edit(&mut document)?;
-        write_config(&self.path, &toml::to_string(&document)?, true)
+        if !skip_unchanged || document != original {
+            write_config(&self.path, &toml::to_string(&document)?, true)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn switch_endpoint(&mut self, server: String, tls: bool) -> Result<(), AgentError> {
-        self.edit_document(|document| {
+        self.edit_document(false, |document| {
             document.insert("server".into(), server.clone().into());
             document.insert("tls".into(), tls.into());
             Ok(())
@@ -238,6 +261,38 @@ impl Config {
         self.tls = tls;
         Ok(())
     }
+}
+
+fn mask_toml(source: &str) -> String {
+    let mut output = String::new();
+    for line in source.split_terminator('\n') {
+        let indent_len = line.len()
+            - line
+                .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                .len();
+        let rest = &line[indent_len..];
+        let key_len = rest
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+            .count();
+        let key = &rest[..key_len];
+        let after_key = rest[key_len..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let lower = key.to_ascii_lowercase();
+        if !key.is_empty()
+            && after_key.starts_with('=')
+            && ["secret", "password", "token"]
+                .iter()
+                .any(|part| lower.contains(part))
+        {
+            output.push_str(&line[..indent_len]);
+            output.push_str(key);
+            output.push_str(" = \"******\"");
+        } else {
+            output.push_str(line);
+        }
+        output.push('\n');
+    }
+    output
 }
 
 fn log_filter(debug: Arc<AtomicBool>) -> impl Fn(&tracing::Metadata<'_>) -> bool {
@@ -266,7 +321,7 @@ macro_rules! node_config_fields {
 
             pub(crate) fn set_node_config(&mut self, config: NodeConfig) -> Result<(), AgentError> {
                 let nics: BTreeMap<_, _> = config.nic_allowlist.into_iter().collect();
-                self.edit_document(|document| {
+                self.edit_document(false, |document| {
                     $(document.insert(stringify!($field).into(), toml::Value::try_from(&config.$field)?);)+
                     document.insert("disk_allowlist".into(), toml::Value::try_from(&config.disk_allowlist)?);
                     document.insert("nic_allowlist".into(), toml::Value::try_from(&nics)?);
@@ -455,36 +510,80 @@ mod tests {
     const UUID: &str = "12345678-1234-4123-8123-123456789abc";
 
     #[test]
-    fn config_cache_update_policy_records_optional_automatic() {
+    fn update_policy_writes_missing_keys_with_default_values() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::defaults();
         config.path = dir.path().join("agent.toml");
-        fs::write(dir.path().join("update-policy"), "").unwrap();
+        fs::write(&config.path, "debug = true\n").unwrap();
+        let policy = UpdatePolicy {
+            channel: "stable".into(),
+            github_mirrors: Vec::new(),
+            automatic: Some(true),
+        };
+
+        config.apply_update_policy(&policy).unwrap();
+        let document = config.read_document().unwrap();
+        assert_eq!(document["channel"].as_str(), Some("stable"));
+        assert!(document["github_mirrors"].as_array().unwrap().is_empty());
+        assert_eq!(document["disable_auto_update"].as_bool(), Some(false));
+        assert_eq!(document["debug"].as_bool(), Some(true));
+
+        let original = fs::read_to_string(&config.path).unwrap() + "# 保留注释\n";
+        fs::write(&config.path, &original).unwrap();
+        config.apply_update_policy(&policy).unwrap();
+        assert_eq!(fs::read_to_string(&config.path).unwrap(), original);
+    }
+
+    #[test]
+    fn update_policy_is_written_without_unnecessary_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::defaults();
+        config.path = dir.path().join("agent.toml");
+        fs::write(
+            &config.path,
+            "channel = 'stable'\ndisable_auto_update = true\n",
+        )
+        .unwrap();
+        config.disable_auto_update = true;
         let mut policy = UpdatePolicy {
             channel: "dev".into(),
             github_mirrors: vec!["https://mirror.example.com/".into()],
-            automatic: None,
+            automatic: Some(true),
         };
-        for (automatic, expected) in [
-            (
-                Some(true),
-                "dev\nhttps://mirror.example.com/\nautomatic=true\n",
-            ),
-            (
-                Some(false),
-                "dev\nhttps://mirror.example.com/\nautomatic=false\n",
-            ),
-            (None, "dev\nhttps://mirror.example.com/\n"),
-        ] {
-            policy.automatic = automatic;
-            config.cache_update_policy(&policy).unwrap();
-            assert_eq!(
-                fs::read_to_string(dir.path().join("update-policy")).unwrap(),
-                expected
-            );
-        }
+        config.apply_update_policy(&policy).unwrap();
+        let document = config.read_document().unwrap();
+        assert_eq!(document["channel"].as_str(), Some("dev"));
+        assert_eq!(document["disable_auto_update"].as_bool(), Some(false));
+        assert_eq!(
+            document["github_mirrors"].as_array().unwrap()[0].as_str(),
+            Some("https://mirror.example.com/")
+        );
+        assert_eq!(config.channel, "dev");
+        assert_eq!(config.github_mirrors, policy.github_mirrors);
+        assert!(!config.disable_auto_update);
+        assert!(!dir.path().join("update-policy").exists());
+        let original = fs::read_to_string(&config.path).unwrap() + "# 保留注释\n";
+        fs::write(&config.path, &original).unwrap();
+        config.apply_update_policy(&policy).unwrap();
+        assert_eq!(fs::read_to_string(&config.path).unwrap(), original);
+        policy.automatic = None;
+        policy.channel = "stable".into();
+        config.apply_update_policy(&policy).unwrap();
+        assert!(!config.disable_auto_update);
+        assert_eq!(
+            config.read_document().unwrap()["disable_auto_update"].as_bool(),
+            Some(false)
+        );
         policy.channel = "invalid".into();
-        assert!(config.cache_update_policy(&policy).is_err());
+        assert!(config.apply_update_policy(&policy).is_err());
+    }
+
+    #[test]
+    fn masks_sensitive_keys_like_management_script() {
+        assert_eq!(
+            mask_toml("  Secret_key='x' # comment\nPASSWORD = 1\ntoken.value = 'a'\nnormal = 'keep'\n# token = 'comment'\nlast = 1"),
+            "  Secret_key = \"******\"\nPASSWORD = \"******\"\ntoken.value = \"******\"\nnormal = 'keep'\n# token = 'comment'\nlast = 1\n"
+        );
     }
 
     #[test]

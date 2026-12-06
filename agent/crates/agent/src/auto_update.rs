@@ -159,7 +159,6 @@ fn period(minutes: u32) -> Duration {
 pub(crate) async fn run(
     mut sessions: watch::Receiver<Option<Session>>,
     lifecycle: Arc<LifecycleManager>,
-    channel: String,
     minutes: u32,
 ) {
     // 首次建立会话后开始计时，断开和重连不重置周期。
@@ -177,7 +176,7 @@ pub(crate) async fn run(
                         return;
                     }
                 }
-                () = check(&lifecycle, &session, &channel) => {}
+                () = check(&lifecycle, &session) => {}
             }
         }
 
@@ -190,23 +189,19 @@ pub(crate) async fn run(
     }
 }
 
-async fn check(lifecycle: &Arc<LifecycleManager>, session: &Session, channel: &str) {
+async fn check(lifecycle: &Arc<LifecycleManager>, session: &Session) {
     if !session.automatic_update_enabled() || !lifecycle.is_idle() {
         return;
     }
 
-    let policy = session.update_policy();
-    let (channel, mirrors) = match &policy {
-        Some(policy) => (policy.channel.as_str(), policy.github_mirrors.clone()),
-        None => (channel, vec![crate::github::DEFAULT_MIRROR.into()]),
-    };
+    let (channel, mirrors) = session.update_config();
     let target = timeout(
         CHECK_TIMEOUT.saturating_mul(mirrors.len().max(1) as u32),
         find_target(
             lifecycle.release_api(),
             lifecycle.download_base(),
             lifecycle.current_version(),
-            channel,
+            &channel,
             &mirrors,
         ),
     )

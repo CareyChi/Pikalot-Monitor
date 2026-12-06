@@ -160,7 +160,7 @@ impl Fixture {
 
     fn start(&self) -> watch::Sender<Option<Session>> {
         let (writer, reader) = watch::channel(None);
-        tokio::spawn(run(reader, self.lifecycle.clone(), "stable".into(), 1));
+        tokio::spawn(run(reader, self.lifecycle.clone(), 1));
         writer
     }
 
