@@ -13,7 +13,11 @@ import type { HistoryData } from '../../theme-sdk'
 import { createThemeHostContext, provideThemeContext } from '../../theme-sdk/context'
 import type { HistoryApiResponse, HistoryRange } from '../../theme-sdk/parse'
 import { MISSING_VALUE } from './format'
-import { computeLossAxisMax, createNetworkChartController } from './networkChartController'
+import {
+  computeLossAxisMax,
+  createNetworkChartController,
+  getVisibleLossP95,
+} from './networkChartController'
 import NetworkHistoryContent from './NetworkHistoryContent.vue'
 import NetworkTabPanel from './NetworkTabPanel.vue'
 import {
@@ -630,7 +634,7 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
   })
 })
 
-describe('丢包纵轴三档计算（computeLossAxisMax）', () => {
+describe('丢包纵轴三档计算（computeLossAxisMax / getVisibleLossP95）', () => {
   test('按 33.3% / 66.7% / 100% 三档返回对应轴顶，空值与 0 落入第一档', () => {
     expect(computeLossAxisMax(null)).toBeCloseTo(100 / 3, 6)
     expect(computeLossAxisMax(0)).toBeCloseTo(100 / 3, 6)
@@ -640,6 +644,44 @@ describe('丢包纵轴三档计算（computeLossAxisMax）', () => {
     expect(computeLossAxisMax(66.6)).toBeCloseTo(200 / 3, 6)
     expect(computeLossAxisMax(66.7)).toBe(100)
     expect(computeLossAxisMax(100)).toBe(100)
+  })
+
+  test('getVisibleLossP95 按可见有效点升序取第 ⌈0.95×n⌉ 个，空或全 null 返回 null', () => {
+    const makeU = (
+      lossValues: ReadonlyArray<number | null>,
+      options?: {
+        xValues?: ReadonlyArray<number>
+        idxs?: [number, number]
+        xScale?: { min?: number; max?: number }
+      },
+    ) =>
+      ({
+        data: [options?.xValues ?? lossValues.map((_, i) => 1_700_000_000 + i * 60), lossValues],
+        series: [{}, options?.idxs ? { idxs: options.idxs } : {}],
+        scales: { x: options?.xScale ?? {} },
+      }) as unknown as Parameters<typeof getVisibleLossP95>[0]
+
+    expect(getVisibleLossP95(makeU([]), 1)).toBeNull()
+    expect(getVisibleLossP95(makeU([null, null]), 1)).toBeNull()
+    expect(getVisibleLossP95(makeU([12]), 1)).toBe(12)
+    expect(getVisibleLossP95(makeU([20, 5]), 1)).toBe(20)
+    // n = 19: ceil(0.95 * 19) = 19，取最大
+    expect(getVisibleLossP95(makeU([...Array.from({ length: 18 }, () => 2), 100]), 1)).toBe(100)
+    // n = 20: ceil(0.95 * 20) = 19，单个离群 100 不抬高 95 分位
+    const withOutlier = [100, ...Array.from({ length: 19 }, (_, i) => i)]
+    expect(getVisibleLossP95(makeU(withOutlier), 1)).toBe(18)
+    expect(computeLossAxisMax(getVisibleLossP95(makeU(withOutlier), 1))).toBeCloseTo(100 / 3, 6)
+    // 仅统计可见范围（idxs / xScale）
+    expect(getVisibleLossP95(makeU([100, 10, 20, 95], { idxs: [1, 2] }), 1)).toBe(20)
+    expect(
+      getVisibleLossP95(
+        makeU([100, 40, 50, 95], {
+          xValues: [100, 200, 300, 400],
+          xScale: { min: 200, max: 300 },
+        }),
+        1,
+      ),
+    ).toBe(50)
   })
 })
 
@@ -721,7 +763,7 @@ describe('图表与定时器/观察器资源释放', () => {
     expect(plot.series[1]?.fill).toBeTypeOf('function')
     const lossFillFn = plot.series[1]!.fill as unknown as (u: unknown, seriesIdx: number) => unknown
 
-    // 丢包轴 range 按可见范围内最大丢包值三档动态变化，splits 为 [0, top/2, top]
+    // 丢包轴 range 按可见范围内丢包率的 95 分位数三档动态变化，splits 为 [0, top/2, top]
     const lossRangeFn = plot.scales?.loss?.range
     expect(lossRangeFn).toBeTypeOf('function')
     const runLossRange = (
@@ -745,6 +787,8 @@ describe('图表与定时器/观察器资源释放', () => {
     expect(runLossRange([0, 12, null, 33.3])).toEqual([0, 100 / 3])
     expect(runLossRange([0, 33.4, 50])).toEqual([0, 200 / 3])
     expect(runLossRange([10, 80, 100])).toEqual([0, 100])
+    // 20 个有效点中仅 1 个离群 100%，95 分位落在低值区，轴顶保持 33.3% 档
+    expect(runLossRange([...Array.from({ length: 19 }, () => 5), 100])).toEqual([0, 100 / 3])
     // 缩放/拖选后可见范围变化，轴顶随之更新
     expect(runLossRange([90, 10, 20, 95], { idxs: [1, 2] })).toEqual([0, 100 / 3])
     expect(

@@ -123,14 +123,6 @@ onUnmounted(() => clearInterval(timer))
           :label="t('settings.update.automatic')"
           @update:model-value="setAutomatic"
         />
-        <span v-if="!status.available" class="master-update__status">{{ t('settings.update.unavailable') }}</span>
-        <span v-if="automaticChanging || status.automatic_state === 'failed'" class="master-update__status">
-          {{ t('settings.update.automaticStates.' + status.automatic_state) }}
-        </span>
-        <span v-if="status.state !== 'idle'" class="master-update__status">{{ t('settings.update.states.' + status.state) }}</span>
-        <span v-if="checked" class="master-update__status">
-          {{ checked.latest ? t(checked.update_available ? 'settings.update.newVersion' : 'settings.update.latest', { version: checked.latest }) : t('settings.update.noRelease') }}
-        </span>
         <div class="master-update__actions">
           <PkButton variant="outline" :disabled="busy || updating" @click="check">
             {{ t('settings.update.check') }}
@@ -139,6 +131,14 @@ onUnmounted(() => clearInterval(timer))
             {{ t('settings.update.manual') }}
           </PkButton>
         </div>
+        <span v-if="!status.available" class="master-update__status">{{ t('settings.update.unavailable') }}</span>
+        <span v-if="automaticChanging || status.automatic_state === 'failed'" class="master-update__status">
+          {{ t('settings.update.automaticStates.' + status.automatic_state) }}
+        </span>
+        <span v-if="status.state !== 'idle'" class="master-update__status">{{ t('settings.update.states.' + status.state) }}</span>
+        <span v-if="checked" class="master-update__status">
+          {{ checked.latest ? t(checked.update_available ? 'settings.update.newVersion' : 'settings.update.latest', { version: checked.latest }) : t('settings.update.noRelease') }}
+        </span>
       </div>
       <div class="master-update__fields">
         <div class="master-update__field">

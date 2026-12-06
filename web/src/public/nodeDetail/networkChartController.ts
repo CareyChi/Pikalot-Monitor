@@ -85,6 +85,51 @@ export function computeLossAxisMax(maxLoss: number | null): number {
   return 100
 }
 
+/** 计算可见丢包率序列的 95 分位数（升序第 ⌈0.95×n⌉ 个），无可见有效点返回 null */
+export function getVisibleLossP95(u: uPlot, seriesIdx: number): number | null {
+  const lossData = u.data?.[seriesIdx]
+  if (!lossData || lossData.length === 0) {
+    return null
+  }
+
+  const idxs = u.series?.[seriesIdx]?.idxs
+  const xData = u.data[0]
+  const xMin = u.scales?.x?.min
+  const xMax = u.scales?.x?.max
+  const hasValidIdxs =
+    Array.isArray(idxs) &&
+    typeof idxs[0] === 'number' &&
+    typeof idxs[1] === 'number' &&
+    idxs[0] >= 0 &&
+    idxs[1] >= idxs[0]
+  const startIdx = hasValidIdxs ? Math.max(0, idxs[0]) : 0
+  const endIdx = hasValidIdxs ? Math.min(lossData.length - 1, idxs[1]) : lossData.length - 1
+  const filterByXScale =
+    !hasValidIdxs &&
+    xData !== undefined &&
+    typeof xMin === 'number' &&
+    typeof xMax === 'number'
+
+  const values: number[] = []
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    if (filterByXScale) {
+      const xVal = xData[i]
+      if (xVal === undefined || xVal < xMin || xVal > xMax) {
+        continue
+      }
+    }
+    const v = lossData[i]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      values.push(v)
+    }
+  }
+  if (values.length === 0) {
+    return null
+  }
+  values.sort((a, b) => a - b)
+  return values[Math.ceil(0.95 * values.length) - 1]!
+}
+
 function getVisibleMaxLoss(u: uPlot, seriesIdx: number): number | null {
   const lossData = u.data?.[seriesIdx]
   if (!lossData || lossData.length === 0) {
@@ -241,12 +286,12 @@ export function createNetworkChartController(
     if (current.showLossOverlay) {
       scales.loss = {
         range: (u, _dataMin, dataMax) => {
-          const visibleMax = u?.data?.[1]
-            ? getVisibleMaxLoss(u, 1)
+          const visibleP95 = u?.data?.[1]
+            ? getVisibleLossP95(u, 1)
             : typeof dataMax === 'number' && Number.isFinite(dataMax)
               ? dataMax
               : null
-          return [0, computeLossAxisMax(visibleMax)]
+          return [0, computeLossAxisMax(visibleP95)]
         },
       }
       axes.push({

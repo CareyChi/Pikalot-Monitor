@@ -27,7 +27,8 @@ defineProps<{
           aria-hidden="true"
         >
           <rect x="5" y="5" width="14" height="14" rx="2" />
-          <path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" />
+          <rect x="9" y="9" width="6" height="6" rx="1" />
+          <path d="M8 2v3m4-3v3m4-3v3M8 19v3m4-3v3m4-3v3M2 8h3m-3 4h3m-3 4h3M19 8h3m-3 4h3m-3 4h3" />
         </svg>
         <span
           class="pk-default-card__metric-val--pct"
