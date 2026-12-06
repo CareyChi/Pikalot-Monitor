@@ -15,6 +15,7 @@ import {
 import AdminListHeader from '../components/AdminListHeader.vue'
 import ServerBatchConfigDialog from '../components/ServerBatchConfigDialog.vue'
 import ServerConfigDialog from '../components/ServerConfigDialog.vue'
+import ServerConfigViewDialog from '../components/ServerConfigViewDialog.vue'
 import ServerDeleteDialog from '../components/ServerDeleteDialog.vue'
 import ServerEditDialog from '../components/ServerEditDialog.vue'
 import ServerForceUpdateDialog from '../components/ServerForceUpdateDialog.vue'
@@ -25,6 +26,7 @@ import {
   copyTextToClipboard,
   createServersController,
   formatNodeErrorReason,
+  formatProbeInterval,
   type AdminServer,
   type GeoRefreshResponse,
   type InstallCommandOs,
@@ -44,6 +46,9 @@ const editingServer = ref<AdminServer | null>(null)
 
 const configDialogOpen = ref(false)
 const configuringServer = ref<AdminServer | null>(null)
+
+const configViewDialogOpen = ref(false)
+const viewingConfigServer = ref<AdminServer | null>(null)
 
 const batchConfigDialogOpen = ref(false)
 const batchConfigServers = ref<AdminServer[]>([])
@@ -174,6 +179,11 @@ function openTerminal(server: AdminServer) {
 function openConfig(server: AdminServer) {
   configuringServer.value = server
   configDialogOpen.value = true
+}
+
+function openConfigView(server: AdminServer) {
+  viewingConfigServer.value = server
+  configViewDialogOpen.value = true
 }
 
 function onConfigSaved() {
@@ -381,6 +391,7 @@ defineExpose({
             {{ t('servers.columns.actions') }}
           </th>
           <th>{{ t('servers.columns.ip') }}</th>
+          <th>{{ t('servers.columns.probeInterval') }}</th>
           <th>{{ t('servers.columns.version') }}</th>
           <th>{{ t('servers.columns.updateChannel') }}</th>
           <th>{{ t('servers.columns.autoUpdate') }}</th>
@@ -444,6 +455,7 @@ defineExpose({
               :terminal-enabled="server.supports_terminal === true"
               @terminal="openTerminal(server)"
               @config="openConfig(server)"
+              @view-config="openConfigView(server)"
               @install-command="onInstallCommandSelect"
             />
             <PkButton
@@ -488,6 +500,10 @@ defineExpose({
             </PkHoverTip>
           </div>
           <span v-else>—</span>
+        </td>
+
+        <td class="pk-mono">
+          {{ formatProbeInterval(server.probe_interval_min_ms, server.probe_interval_max_ms) }}
         </td>
 
         <td class="pk-cell-version">
@@ -593,6 +609,11 @@ defineExpose({
       v-model:open="configDialogOpen"
       :server="configuringServer"
       @saved="onConfigSaved"
+    />
+
+    <ServerConfigViewDialog
+      v-model:open="configViewDialogOpen"
+      :server="viewingConfigServer"
     />
 
     <ServerBatchConfigDialog

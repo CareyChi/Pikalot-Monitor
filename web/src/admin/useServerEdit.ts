@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { HttpClient } from '../shared'
+import { isApiError, type ApiError, type HttpClient } from '../shared'
 import { formatApiError } from './errors'
 import {
   createEmptyPublicNoteCustomFields,
@@ -20,8 +20,39 @@ import {
 export interface UseServerEditOptions {
   http: Pick<HttpClient, 'patch' | 'post'>
   t: (key: string) => string
-  onSaved?: (server: AdminServer) => void
+  /** sessionActive 为 false 表示发起保存的编辑会话已结束，仅刷新列表，不应再操作当前编辑框 */
+  onSaved?: (server: AdminServer, sessionActive: boolean) => void
   onGeoRefreshed?: (id: number, geo: GeoRefreshResponse) => void
+}
+
+/** 修改对接主控地址时，节点无法连接新主控的错误：节点离线、超时、上游失败、非标准错误 JSON 的 502（HTTP_502）、网络错误与请求超时 */
+function isMasterAddressUnreachable(error: ApiError): boolean {
+  return (
+    error.code === 'NODE_OFFLINE' ||
+    error.code === 'NODE_TIMEOUT' ||
+    error.code === 'UPSTREAM_FAILED' ||
+    error.code === 'HTTP_502' ||
+    error.isNetworkError ||
+    error.isTimeout
+  )
+}
+
+/** 校验对接主控地址格式（docs/api.md §10.5：主机:端口，IPv6 字面量须带方括号） */
+function isValidMasterAddress(value: string): boolean {
+  const colonIndex = value.lastIndexOf(':')
+  if (colonIndex <= 0) return false
+  const host = value.slice(0, colonIndex)
+  const portStr = value.slice(colonIndex + 1)
+  if (!/^\d+$/.test(portStr)) return false
+  const port = Number(portStr)
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return false
+  if (!host || /\s/.test(host)) return false
+  if (host.startsWith('[')) {
+    if (!host.endsWith(']') || host.length <= 2) return false
+    const inner = host.slice(1, -1)
+    return !inner.includes('[') && !inner.includes(']')
+  }
+  return !host.includes(':') && !host.includes('[') && !host.includes(']')
 }
 
 /** 编辑服务器弹窗表单状态与提交逻辑（API24、API26、docs/ui.md §4.2） */
@@ -31,6 +62,8 @@ export function useServerEdit(options: UseServerEditOptions) {
   const regionManual = ref('')
   const regionDetected = ref<string | null>(null)
   const regionIp = ref<string | null>(null)
+  const masterAddress = ref('')
+  let initialMasterAddress = ''
   const weight = ref('0')
   const updateChannel = ref<UpdateChannelSelection>('default')
   const autoUpdateMode = ref<AutoUpdateMode>('default')
@@ -46,18 +79,34 @@ export function useServerEdit(options: UseServerEditOptions) {
   const submitting = ref(false)
   const formError = ref('')
   const fieldErrors = ref<Record<string, string>>({})
+  const masterAddressAlertOpen = ref(false)
+  const masterAddressAlertDetail = ref('')
 
   const refreshingGeo = ref(false)
   const geoError = ref('')
   let geoRequestVersion = 0
+  let editSession = 0
+
+  function closeMasterAddressAlert() {
+    masterAddressAlertOpen.value = false
+    masterAddressAlertDetail.value = ''
+  }
+
+  /** 编辑会话结束（弹窗关闭）：之后返回的提交结果不再回写界面状态 */
+  function endSession() {
+    editSession += 1
+  }
 
   function initFromServer(server: AdminServer) {
+    editSession += 1
     geoRequestVersion += 1
     serverId.value = server.id
     name.value = server.name
     regionManual.value = server.region_manual ?? ''
     regionDetected.value = server.region_detected
     regionIp.value = server.region_ip
+    initialMasterAddress = server.connected_address ?? ''
+    masterAddress.value = initialMasterAddress
     weight.value = String(server.weight)
     updateChannel.value = server.update_channel ?? 'default'
     autoUpdateMode.value = server.auto_update_mode ?? 'default'
@@ -75,6 +124,8 @@ export function useServerEdit(options: UseServerEditOptions) {
     submitting.value = false
     formError.value = ''
     fieldErrors.value = {}
+    masterAddressAlertOpen.value = false
+    masterAddressAlertDetail.value = ''
     refreshingGeo.value = false
     geoError.value = ''
   }
@@ -121,6 +172,8 @@ export function useServerEdit(options: UseServerEditOptions) {
     if (serverId.value === null || submitting.value) return null
 
     formError.value = ''
+    masterAddressAlertOpen.value = false
+    masterAddressAlertDetail.value = ''
     const nextFieldErrors: Record<string, string> = {}
 
     const trimmedName = name.value.trim()
@@ -132,6 +185,16 @@ export function useServerEdit(options: UseServerEditOptions) {
     const parsedWeight = Number(trimmedWeight)
     if (!trimmedWeight || !Number.isInteger(parsedWeight)) {
       nextFieldErrors.weight = options.t('servers.editDialog.weightInvalid')
+    }
+
+    const trimmedMasterAddress = masterAddress.value.trim()
+    const masterAddressChanged = trimmedMasterAddress !== initialMasterAddress
+    if (masterAddressChanged) {
+      if (!trimmedMasterAddress) {
+        nextFieldErrors.master_address = options.t('servers.editDialog.masterAddressRequired')
+      } else if (!isValidMasterAddress(trimmedMasterAddress)) {
+        nextFieldErrors.master_address = options.t('servers.editDialog.masterAddressInvalid')
+      }
     }
 
     if (Object.keys(nextFieldErrors).length > 0) {
@@ -151,23 +214,34 @@ export function useServerEdit(options: UseServerEditOptions) {
       name: trimmedName,
       weight: parsedWeight,
       region_manual: regionManual.value ? regionManual.value.toUpperCase() : null,
+      ...(masterAddressChanged ? { master_address: trimmedMasterAddress } : {}),
       hidden_for_guest: hiddenForGuest.value,
       private_note: privateNote.value,
       public_note: publicNote,
       ...(policySupported ? { update_channel: updateChannel.value, auto_update_mode: autoUpdateMode.value } : {}),
     }
 
+    const session = editSession
+
     try {
       const updated = await updateAdminServer(options.http, serverId.value, payload)
-      options.onSaved?.(updated)
+      options.onSaved?.(updated, session === editSession)
       return updated
     } catch (error) {
+      if (session !== editSession) return null
+      if (masterAddressChanged && isApiError(error) && isMasterAddressUnreachable(error)) {
+        masterAddressAlertOpen.value = true
+        masterAddressAlertDetail.value = error.detail?.trim() ?? ''
+        return null
+      }
       const formatted = formatApiError(error)
       fieldErrors.value = formatted.fieldErrors
       formError.value = formatted.message
       return null
     } finally {
-      submitting.value = false
+      if (session === editSession) {
+        submitting.value = false
+      }
     }
   }
 
@@ -177,6 +251,7 @@ export function useServerEdit(options: UseServerEditOptions) {
     regionManual,
     regionDetected,
     regionIp,
+    masterAddress,
     weight,
     updateChannel,
     autoUpdateMode,
@@ -190,9 +265,13 @@ export function useServerEdit(options: UseServerEditOptions) {
     submitting,
     formError,
     fieldErrors,
+    masterAddressAlertOpen,
+    masterAddressAlertDetail,
     refreshingGeo,
     geoError,
+    closeMasterAddressAlert,
     initFromServer,
+    endSession,
     switchPublicNoteMode,
     refreshGeo,
     submit,

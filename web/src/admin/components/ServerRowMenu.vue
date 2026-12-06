@@ -9,7 +9,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from 'reka-ui'
-import { ChevronRight, Copy, Ellipsis, Settings, Terminal } from '@lucide/vue'
+import { ChevronRight, Copy, Ellipsis, FileText, Settings, Terminal } from '@lucide/vue'
 import { text as t } from '../../copy'
 import { PkButton } from '../../ui'
 import type { InstallCommandOs } from '../servers'
@@ -22,6 +22,7 @@ defineProps<{
 const emit = defineEmits<{
   terminal: []
   config: []
+  'view-config': []
   installCommand: [os: InstallCommandOs]
 }>()
 
@@ -75,6 +76,20 @@ const emit = defineEmits<{
               aria-hidden="true"
             />
             <span class="pk-row-menu__label">{{ t('servers.actions.config') }}</span>
+          </span>
+        </DropdownMenuItem>
+
+        <DropdownMenuItem
+          class="pk-row-menu__item"
+          @select="emit('view-config')"
+        >
+          <span class="pk-row-menu__item-main">
+            <FileText
+              :size="15"
+              class="pk-row-menu__icon"
+              aria-hidden="true"
+            />
+            <span class="pk-row-menu__label">{{ t('servers.actions.viewConfig') }}</span>
           </span>
         </DropdownMenuItem>
 

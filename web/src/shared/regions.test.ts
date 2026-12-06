@@ -7,6 +7,7 @@ import RegionFlagIcon from './RegionFlagIcon.vue'
 import {
   REGION_CODES,
   buildRegionOptions,
+  filterRegions,
   getRegionDisplayName,
   getRegionEnglishName,
   getRegionFlagClass,
@@ -76,5 +77,21 @@ describe('CLDR 地区数据与 flag-icons 国旗共享模块', () => {
       createSSRApp({ render: () => h(RegionFlagIcon, { region: null }) }),
     )
     expect(htmlEmpty).not.toContain('fi-')
+  })
+
+  test('filterRegions 支持中文、英文包含匹配与两位代码精确优先', () => {
+    const all = buildRegionOptions()
+    expect(filterRegions('')).toHaveLength(all.length)
+    expect(filterRegions('日').some((item) => item.value === 'JP')).toBe(true)
+    expect(filterRegions('japan').some((item) => item.value === 'JP')).toBe(true)
+    expect(filterRegions('jp')[0]?.value).toBe('JP')
+    expect(filterRegions('JP')[0]?.value).toBe('JP')
+
+    const usResults = filterRegions('us')
+    expect(usResults[0]?.value).toBe('US')
+    expect(usResults.length).toBeGreaterThan(1)
+
+    expect(filterRegions('xx')).toEqual([])
+    expect(filterRegions(' 日本 ').some((item) => item.value === 'JP')).toBe(true)
   })
 })

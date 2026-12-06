@@ -72,6 +72,61 @@ export function computeLatencyAxisMax(maxLatencyMs: number): number {
   return quarter * 4
 }
 
+/** 计算丢包纵轴上界（按 33.3% / 66.7% / 100% 三档动态变化） */
+export function computeLossAxisMax(maxLoss: number | null): number {
+  const firstTier = 100 / 3
+  const secondTier = 200 / 3
+  if (maxLoss === null || !Number.isFinite(maxLoss) || maxLoss <= firstTier) {
+    return firstTier
+  }
+  if (maxLoss <= secondTier) {
+    return secondTier
+  }
+  return 100
+}
+
+function getVisibleMaxLoss(u: uPlot, seriesIdx: number): number | null {
+  const lossData = u.data?.[seriesIdx]
+  if (!lossData || lossData.length === 0) {
+    return null
+  }
+
+  const idxs = u.series?.[seriesIdx]?.idxs
+  const xData = u.data[0]
+  const xMin = u.scales?.x?.min
+  const xMax = u.scales?.x?.max
+  const hasValidIdxs =
+    Array.isArray(idxs) &&
+    typeof idxs[0] === 'number' &&
+    typeof idxs[1] === 'number' &&
+    idxs[0] >= 0 &&
+    idxs[1] >= idxs[0]
+  const startIdx = hasValidIdxs ? Math.max(0, idxs[0]) : 0
+  const endIdx = hasValidIdxs ? Math.min(lossData.length - 1, idxs[1]) : lossData.length - 1
+  const filterByXScale =
+    !hasValidIdxs &&
+    xData !== undefined &&
+    typeof xMin === 'number' &&
+    typeof xMax === 'number'
+
+  let maxLoss: number | null = null
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    if (filterByXScale) {
+      const xVal = xData[i]
+      if (xVal === undefined || xVal < xMin || xVal > xMax) {
+        continue
+      }
+    }
+    const v = lossData[i]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (maxLoss === null || v > maxLoss) {
+        maxLoss = v
+      }
+    }
+  }
+  return maxLoss
+}
+
 /** 管理单个网络延迟 uPlot 图表的挂载、更新、主题联动、尺寸适配与卸载释放 */
 export function createNetworkChartController(
   el: HTMLElement,
@@ -99,10 +154,30 @@ export function createNetworkChartController(
     // 单选时丢包面积在延迟线下层渲染，无独立彩色边线，使用右侧百分比轴（docs/ui.md §3.4）
     if (current.showLossOverlay) {
       const lossColor = resolveCssColor(el, '--pk-net-loss-color') || axisTextColor
+      const lossBaseFill = withAlpha(lossColor, 0.65)
+      const lossTopFill = withAlpha(lossColor, 0)
       seriesOpts.push({
         scale: 'loss',
         stroke: 'transparent',
-        fill: withAlpha(lossColor, 0.65),
+        paths: uPlot.paths.spline!(),
+        fill: (u, seriesIdx) => {
+          const maxLoss = getVisibleMaxLoss(u, seriesIdx)
+          if (maxLoss === null || maxLoss <= 0) {
+            return lossBaseFill
+          }
+
+          const yTop = u.valToPos(maxLoss, 'loss', true)
+          const yBottom = u.valToPos(0, 'loss', true)
+          if (!Number.isFinite(yTop) || !Number.isFinite(yBottom) || yBottom <= yTop) {
+            return lossBaseFill
+          }
+
+          const gradient = u.ctx.createLinearGradient(0, yTop, 0, yBottom)
+          gradient.addColorStop(0, lossTopFill)
+          gradient.addColorStop(0.05, lossBaseFill)
+          gradient.addColorStop(1, lossBaseFill)
+          return gradient
+        },
         width: 0,
         points: { show: false },
         spanGaps: false,
@@ -165,7 +240,14 @@ export function createNetworkChartController(
 
     if (current.showLossOverlay) {
       scales.loss = {
-        range: () => [0, 100],
+        range: (u, _dataMin, dataMax) => {
+          const visibleMax = u?.data?.[1]
+            ? getVisibleMaxLoss(u, 1)
+            : typeof dataMax === 'number' && Number.isFinite(dataMax)
+              ? dataMax
+              : null
+          return [0, computeLossAxisMax(visibleMax)]
+        },
       }
       axes.push({
         scale: 'loss',
@@ -180,7 +262,7 @@ export function createNetworkChartController(
         gap: yAxisGap,
         grid: { show: false },
         ticks: { show: false },
-        splits: () => [0, 50, 100],
+        splits: (_u, _axisIdx, _min, max) => [0, max / 2, max],
         values: (_u, vals) => vals.map((v) => `${Math.round(v)}%`),
       })
     }

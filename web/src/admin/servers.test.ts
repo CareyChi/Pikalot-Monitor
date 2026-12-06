@@ -6,10 +6,13 @@ import { text as getText, hasText as hasCopyText } from '../copy'
 import { ApiError, useSessionStore, type HttpClient } from '../shared'
 import { PkHoverTip } from '../ui'
 import ServersPage from './pages/ServersPage.vue'
+import ServerConfigViewDialog from './components/ServerConfigViewDialog.vue'
+import ServerRowMenu from './components/ServerRowMenu.vue'
 import { buildRegionSelectOptions, getRegionDisplayName, getRegionFlagClass } from './regions'
 import {
   createServersController,
   formatNodeErrorReason,
+  formatProbeInterval,
   parseDiskAllowlist,
   parseIpReportPeriodSecs,
   parseNicAllowlist,
@@ -20,6 +23,7 @@ import {
   type NodeConfig,
 } from './servers'
 import { useServerBatchConfig } from './useServerBatchConfig'
+import { formatApiError } from './errors'
 import { useServerConfig } from './useServerConfig'
 import { useServerDelete } from './useServerDelete'
 import { useServerEdit } from './useServerEdit'
@@ -490,6 +494,212 @@ describe('编辑服务器、字段错误与刷新 IP 数据', () => {
     expect(edit.geoError.value).toBe('节点返回失败: current failure')
     expect(edit.refreshingGeo.value).toBe(false)
   })
+
+  test('对接主控地址：未变不发，变更去空白提交，清空或格式非法拦截并报字段错误', async () => {
+    const server = makeServer({ id: 12, connected_address: 'agent.example.com:8008' })
+    const onSaved = vi.fn()
+    const patch = vi.fn(async (_path: string, body: unknown) => ({
+      ...server,
+      ...(body as Partial<AdminServer>),
+    }))
+
+    const edit = useServerEdit({
+      http: {
+        patch: patch as unknown as HttpClient['patch'],
+        post: vi.fn() as unknown as HttpClient['post'],
+      },
+      t: (key) => getText(key),
+      onSaved,
+    })
+
+    // 初始值加载，未修改（含仅前后加空白）时不发送 master_address
+    edit.initFromServer(server)
+    expect(edit.masterAddress.value).toBe('agent.example.com:8008')
+    edit.masterAddress.value = '  agent.example.com:8008  '
+    await edit.submit()
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch.mock.calls[0]?.[1]).not.toHaveProperty('master_address')
+    expect(onSaved).toHaveBeenCalledTimes(1)
+
+    // 初始值为空且输入也为空时不发 master_address
+    edit.initFromServer(makeServer({ id: 13, connected_address: null }))
+    expect(edit.masterAddress.value).toBe('')
+    await edit.submit()
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls[1]?.[1]).not.toHaveProperty('master_address')
+
+    // 初始值非空而输入被清空时，不发请求并报不能为空
+    edit.initFromServer(server)
+    edit.masterAddress.value = '   '
+    expect(await edit.submit()).toBeNull()
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(edit.fieldErrors.value.master_address).toBe('对接主控地址不能为空')
+
+    // 格式非法（缺端口、端口越界、裸 IPv6、空主机）时不发请求
+    for (const invalid of ['agent.example.com', 'agent.example.com:0', 'agent.example.com:65536', '2001:db8::1:8008', ':8008', '[]:8008']) {
+      edit.masterAddress.value = invalid
+      expect(await edit.submit()).toBeNull()
+      expect(patch).toHaveBeenCalledTimes(2)
+      expect(edit.fieldErrors.value.master_address).toBe('格式应为 主机:端口')
+    }
+
+    // 改为合法地址（含首尾空白与带方括号 IPv6）时发送去空白后的 master_address 并触发 onSaved
+    edit.masterAddress.value = '  [2001:db8::1]:9000  '
+    const updated = await edit.submit()
+    expect(updated).not.toBeNull()
+    expect(patch).toHaveBeenCalledTimes(3)
+    expect(patch).toHaveBeenLastCalledWith(
+      '/api/v1/servers/12',
+      expect.objectContaining({ master_address: '[2001:db8::1]:9000' }),
+    )
+    expect(onSaved).toHaveBeenCalledTimes(3)
+  })
+
+  function setupMasterAddressEdit(connected = 'old.example.com:8008') {
+    const onSaved = vi.fn()
+    const patch = vi.fn()
+    const edit = useServerEdit({
+      http: {
+        patch: patch as unknown as HttpClient['patch'],
+        post: vi.fn() as unknown as HttpClient['post'],
+      },
+      t: (key) => getText(key),
+      onSaved,
+    })
+    edit.initFromServer(makeServer({ id: 15, name: 'hk-01', connected_address: connected }))
+    edit.name.value = 'hk-01-renamed'
+    return { edit, patch, onSaved }
+  }
+
+  test('修改对接主控地址时 NODE_OFFLINE / NODE_TIMEOUT / 502 / 网络错误 / 请求超时统一弹提示并保留编辑态', async () => {
+    const failures: ApiError[] = [
+      new ApiError({ status: 409, code: 'NODE_OFFLINE', message: 'offline' }),
+      new ApiError({ status: 504, code: 'NODE_TIMEOUT', message: 'node timeout' }),
+      new ApiError({
+        status: 502,
+        code: 'UPSTREAM_FAILED',
+        message: 'dial failed',
+        detail: 'dial tcp 198.51.100.1:8008: i/o timeout',
+      }),
+      new ApiError({ status: 0, code: 'NETWORK_ERROR', message: 'network', isNetworkError: true }),
+      new ApiError({ status: 0, code: 'TIMEOUT', message: 'timeout', isTimeout: true }),
+    ]
+    const { edit, patch, onSaved } = setupMasterAddressEdit()
+    edit.masterAddress.value = 'new.example.com:8008'
+
+    for (const failure of failures) {
+      patch.mockRejectedValueOnce(failure)
+      expect(await edit.submit()).toBeNull()
+      expect(edit.masterAddressAlertOpen.value).toBe(true)
+      expect(edit.masterAddressAlertDetail.value).toBe(failure.detail ?? '')
+      expect(edit.formError.value).toBe('')
+      expect(edit.name.value).toBe('hk-01-renamed')
+      expect(edit.masterAddress.value).toBe('new.example.com:8008')
+      expect(edit.submitting.value).toBe(false)
+      edit.closeMasterAddressAlert()
+      expect(edit.masterAddressAlertOpen.value).toBe(false)
+      expect(edit.masterAddressAlertDetail.value).toBe('')
+    }
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  test('修改对接主控地址时非标准错误 JSON 的 502（HTTP_502）弹出提示框并保留编辑态', async () => {
+    const { edit, patch, onSaved } = setupMasterAddressEdit()
+    edit.masterAddress.value = 'new.example.com:8008'
+
+    patch.mockRejectedValueOnce(new ApiError({ status: 502, code: 'HTTP_502', message: 'Bad Gateway' }))
+    expect(await edit.submit()).toBeNull()
+    expect(edit.masterAddressAlertOpen.value).toBe(true)
+    expect(edit.masterAddressAlertDetail.value).toBe('')
+    expect(edit.formError.value).toBe('')
+    expect(edit.name.value).toBe('hk-01-renamed')
+    expect(edit.masterAddress.value).toBe('new.example.com:8008')
+    expect(edit.submitting.value).toBe(false)
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  test('修改对接主控地址时 422 字段校验与 CONFLICT 仍按表单错误显示', async () => {
+    const { edit, patch } = setupMasterAddressEdit()
+    edit.masterAddress.value = 'new.example.com:8008'
+
+    patch.mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: 'VALIDATION_FAILED',
+        message: 'validation failed',
+        fields: { master_address: '格式应为 主机:端口' },
+      }),
+    )
+    expect(await edit.submit()).toBeNull()
+    expect(edit.masterAddressAlertOpen.value).toBe(false)
+    expect(edit.fieldErrors.value.master_address).toBe('格式应为 主机:端口')
+
+    patch.mockRejectedValueOnce(new ApiError({ status: 409, code: 'CONFLICT', message: 'conflict' }))
+    expect(await edit.submit()).toBeNull()
+    expect(edit.masterAddressAlertOpen.value).toBe(false)
+    expect(edit.formError.value).not.toBe('')
+  })
+
+  test('未修改对接主控地址时 NODE_OFFLINE 与 UPSTREAM_FAILED 仍按表单错误显示', async () => {
+    const { edit, patch } = setupMasterAddressEdit()
+
+    const offline = new ApiError({ status: 409, code: 'NODE_OFFLINE', message: 'offline' })
+    patch.mockRejectedValueOnce(offline)
+    expect(await edit.submit()).toBeNull()
+    expect(patch.mock.calls[0]?.[1]).not.toHaveProperty('master_address')
+    expect(edit.masterAddressAlertOpen.value).toBe(false)
+    expect(edit.formError.value).toBe(formatApiError(offline).message)
+
+    patch.mockRejectedValueOnce(
+      new ApiError({ status: 502, code: 'UPSTREAM_FAILED', message: 'failed', detail: 'x' }),
+    )
+    expect(await edit.submit()).toBeNull()
+    expect(edit.masterAddressAlertOpen.value).toBe(false)
+    expect(edit.formError.value).not.toBe('')
+  })
+
+  test('编辑会话结束后返回的提交失败不影响新会话的编辑框', async () => {
+    let rejectA!: (error: unknown) => void
+    const { edit, patch } = setupMasterAddressEdit()
+    edit.masterAddress.value = 'new.example.com:8008'
+    patch.mockReturnValueOnce(new Promise((_, reject) => { rejectA = reject }))
+
+    const pendingA = edit.submit()
+    expect(edit.submitting.value).toBe(true)
+
+    // A 关闭后打开 B
+    edit.endSession()
+    edit.initFromServer(makeServer({ id: 16, name: 'jp-01', connected_address: 'b.example.com:8008' }))
+    edit.name.value = 'jp-01-editing'
+
+    rejectA(new ApiError({ status: 504, code: 'NODE_TIMEOUT', message: 'node timeout' }))
+    expect(await pendingA).toBeNull()
+    expect(edit.masterAddressAlertOpen.value).toBe(false)
+    expect(edit.formError.value).toBe('')
+    expect(edit.fieldErrors.value).toEqual({})
+    expect(edit.name.value).toBe('jp-01-editing')
+    expect(edit.serverId.value).toBe(16)
+  })
+
+  test('编辑会话结束后返回的提交成功仍通知刷新列表但标记会话已结束，且不改动当前 submitting', async () => {
+    let resolveA!: (value: AdminServer) => void
+    const { edit, patch, onSaved } = setupMasterAddressEdit()
+    patch.mockReturnValueOnce(new Promise((resolve) => { resolveA = resolve }))
+
+    const pendingA = edit.submit()
+    edit.endSession()
+    edit.initFromServer(makeServer({ id: 16, name: 'jp-01' }))
+    patch.mockReturnValueOnce(new Promise(() => {}))
+    void edit.submit()
+    expect(edit.submitting.value).toBe(true)
+
+    const saved = makeServer({ id: 15, name: 'hk-01-renamed' })
+    resolveA(saved)
+    expect(await pendingA).toEqual(saved)
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect(onSaved).toHaveBeenCalledWith(saved, false)
+    expect(edit.submitting.value).toBe(true)
+  })
 })
 
 describe('删除与批量删除（两种方式与各结果状态）', () => {
@@ -722,7 +932,7 @@ describe('ServersPage 渲染检查', () => {
     expect(html).toContain('强制升级')
     expect(html).toContain('批量配置')
     expect(html).toContain('安装命令')
-    expect(html).toContain('当前对接')
+    expect(html).toContain('对接主控')
     expect(html).toContain('对游客隐藏')
     expect(html).toContain('UUID')
     expect(html).toContain('没有内容')
@@ -744,10 +954,11 @@ describe('ServersPage 渲染检查', () => {
       '名称',
       '操作',
       'IP',
+      '探测间隔',
       '版本',
       '更新通道',
       '自动更新',
-      '当前对接',
+      '对接主控',
       '对游客隐藏',
       '备注',
       'UUID',
@@ -1264,5 +1475,121 @@ describe('useServerForceUpdate 批量强制升级', () => {
     expect(forceUpdate.errorMessage.value).toBe('服务内部错误')
     expect(forceUpdate.phase.value).toBe('confirm')
     expect(onCompleted).not.toHaveBeenCalled()
+  })
+})
+
+describe('formatProbeInterval 探测间隔格式化', () => {
+  test('覆盖相同值、不同值、小数与空值', () => {
+    expect(formatProbeInterval(6000, 6000)).toBe('6s')
+    expect(formatProbeInterval(6000, 30000)).toBe('6–30s')
+    expect(formatProbeInterval(1500, 1500)).toBe('1.5s')
+    expect(formatProbeInterval(null, null)).toBe('—')
+    expect(formatProbeInterval(6000, null)).toBe('—')
+  })
+})
+
+describe('ServerRowMenu 与 ServerConfigViewDialog', () => {
+  test('行菜单声明 view-config 事件且文案含“查看配置”', async () => {
+    expect(getText('servers.actions.viewConfig')).toBe('查看配置')
+    expect(ServerRowMenu.emits).toContain('view-config')
+
+    const onViewConfig = vi.fn()
+    const app = createSSRApp({
+      render: () =>
+        h(ServerRowMenu, {
+          terminalEnabled: true,
+          onViewConfig,
+        }),
+    })
+    const html = await renderToString(app)
+    expect(html).toContain('更多操作')
+  })
+
+  test('查看配置弹窗在成功、NODE_OFFLINE、其他错误三种响应下状态正确', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: { text: 'report_interval_secs = 2\ndebug = false' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'NODE_OFFLINE', message: 'offline' } }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'UPSTREAM_FAILED',
+              message: 'failed',
+              detail: 'read config.toml failed',
+            },
+          }),
+          {
+            status: 502,
+            headers: { 'content-type': 'application/json' },
+          },
+        ),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    let exposed: {
+      loaded: { value: boolean }
+      configText: { value: string }
+      isOffline: { value: boolean }
+      loadError: { value: string }
+      loadFor: (server: AdminServer) => Promise<void>
+    } | null = null
+
+    const TestConfigViewDialog: Component = {
+      ...ServerConfigViewDialog,
+      setup(
+        props: Parameters<NonNullable<typeof ServerConfigViewDialog.setup>>[0],
+        ctx: Parameters<NonNullable<typeof ServerConfigViewDialog.setup>>[1],
+      ) {
+        return ServerConfigViewDialog.setup!(props, {
+          ...ctx,
+          expose(val?: Record<string, unknown>) {
+            exposed = val as typeof exposed
+            ctx.expose(val)
+          },
+        })
+      },
+    }
+
+    const pinia = createPinia()
+    const app = createSSRApp({
+      render: () => h(TestConfigViewDialog, { open: false, server: null }),
+    })
+    app.use(pinia)
+    await renderToString(app)
+    expect(exposed).toBeTruthy()
+
+    const server = makeServer({ id: 9, name: 'node-tokyo' })
+
+    // 1. 成功
+    await exposed!.loadFor(server)
+    expect(exposed!.loaded.value).toBe(true)
+    expect(exposed!.isOffline.value).toBe(false)
+    expect(exposed!.loadError.value).toBe('')
+    expect(exposed!.configText.value).toBe('report_interval_secs = 2\ndebug = false')
+
+    // 2. NODE_OFFLINE
+    await exposed!.loadFor(server)
+    expect(exposed!.loaded.value).toBe(false)
+    expect(exposed!.isOffline.value).toBe(true)
+    expect(exposed!.loadError.value).toBe('')
+    expect(getText('servers.configView.offline')).toBe('服务器不在线')
+
+    // 3. 其他错误（含 detail 原文）
+    await exposed!.loadFor(server)
+    expect(exposed!.loaded.value).toBe(false)
+    expect(exposed!.isOffline.value).toBe(false)
+    expect(exposed!.loadError.value).toContain('read config.toml failed')
+    expect(getText('servers.configView.loadFailed')).toBe('读取失败')
   })
 })

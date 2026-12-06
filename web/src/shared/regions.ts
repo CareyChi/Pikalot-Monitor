@@ -107,3 +107,31 @@ export function buildRegionOptions(): RegionOption[] {
   items.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
   return items
 }
+
+/**
+ * 按中文短名、英文名包含匹配或两位代码精确匹配过滤国家/地区。
+ * 代码精确命中项排在最前，其余保持原排序。
+ */
+export function filterRegions(query: string): RegionOption[] {
+  const normalized = query.trim().toLowerCase()
+  const all = buildRegionOptions()
+  if (!normalized) return all
+
+  const exactMatches: RegionOption[] = []
+  const partialMatches: RegionOption[] = []
+
+  for (const option of all) {
+    if (option.value.toLowerCase() === normalized) {
+      exactMatches.push(option)
+      continue
+    }
+    if (
+      option.label.toLowerCase().includes(normalized)
+      || getRegionEnglishName(option.value).toLowerCase().includes(normalized)
+    ) {
+      partialMatches.push(option)
+    }
+  }
+
+  return [...exactMatches, ...partialMatches]
+}

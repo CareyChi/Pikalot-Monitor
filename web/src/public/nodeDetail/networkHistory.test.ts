@@ -13,7 +13,7 @@ import type { HistoryData } from '../../theme-sdk'
 import { createThemeHostContext, provideThemeContext } from '../../theme-sdk/context'
 import type { HistoryApiResponse, HistoryRange } from '../../theme-sdk/parse'
 import { MISSING_VALUE } from './format'
-import { createNetworkChartController } from './networkChartController'
+import { computeLossAxisMax, createNetworkChartController } from './networkChartController'
 import NetworkHistoryContent from './NetworkHistoryContent.vue'
 import NetworkTabPanel from './NetworkTabPanel.vue'
 import {
@@ -30,34 +30,88 @@ const uPlotMocks = vi.hoisted(() => {
   const destroySpy = vi.fn()
   const setSizeSpy = vi.fn()
   const setDataSpy = vi.fn()
+  const splinePathBuilder = vi.fn()
+  const splineFactorySpy = vi.fn(() => splinePathBuilder)
   const instances: Array<{
     width: number
     height: number
-    series: Array<{ scale?: string; stroke?: string; fill?: string; width?: number }>
-    axes: Array<{ scale?: string; side?: number }>
+    data: unknown[]
+    series: Array<{
+      scale?: string
+      stroke?: string
+      fill?: unknown
+      width?: number
+      paths?: unknown
+      spanGaps?: boolean
+    }>
+    scales?: Record<string, { range?: (u: unknown, min: number, max: number) => [number, number] }>
+    axes: Array<{
+      scale?: string
+      side?: number
+      splits?: (u: unknown, axisIdx: number, min: number, max: number) => number[]
+      values?: (u: unknown, vals: number[]) => string[]
+    }>
     hooks?: { setCursor?: Array<(u: unknown) => void> }
   }> = []
-  return { destroySpy, setSizeSpy, setDataSpy, instances }
+  return { destroySpy, setSizeSpy, setDataSpy, splinePathBuilder, splineFactorySpy, instances }
 })
 
 vi.mock('uplot', () => {
   class MockUPlot {
     static pxRatio = 1
+    static paths = {
+      spline: uPlotMocks.splineFactorySpy,
+    }
     width: number
     height: number
-    series: Array<{ scale?: string; stroke?: string; fill?: string; width?: number }>
-    axes: Array<{ scale?: string; side?: number }>
+    data: unknown[]
+    series: Array<{
+      scale?: string
+      stroke?: string
+      fill?: unknown
+      width?: number
+      paths?: unknown
+      spanGaps?: boolean
+    }>
+    scales?: Record<string, { range?: (u: unknown, min: number, max: number) => [number, number] }>
+    axes: Array<{
+      scale?: string
+      side?: number
+      splits?: (u: unknown, axisIdx: number, min: number, max: number) => number[]
+      values?: (u: unknown, vals: number[]) => string[]
+    }>
     hooks?: { setCursor?: Array<(u: unknown) => void> }
-    constructor(opts: {
-      width: number
-      height: number
-      series: Array<{ scale?: string; stroke?: string; fill?: string; width?: number }>
-      axes: Array<{ scale?: string; side?: number }>
-      hooks?: { setCursor?: Array<(u: unknown) => void> }
-    }) {
+    constructor(
+      opts: {
+        width: number
+        height: number
+        series: Array<{
+          scale?: string
+          stroke?: string
+          fill?: unknown
+          width?: number
+          paths?: unknown
+          spanGaps?: boolean
+        }>
+        scales?: Record<
+          string,
+          { range?: (u: unknown, min: number, max: number) => [number, number] }
+        >
+        axes: Array<{
+          scale?: string
+          side?: number
+          splits?: (u: unknown, axisIdx: number, min: number, max: number) => number[]
+          values?: (u: unknown, vals: number[]) => string[]
+        }>
+        hooks?: { setCursor?: Array<(u: unknown) => void> }
+      },
+      data: unknown[],
+    ) {
       this.width = opts.width
       this.height = opts.height
+      this.data = data
       this.series = opts.series
+      this.scales = opts.scales
       this.axes = opts.axes
       this.hooks = opts.hooks
       uPlotMocks.instances.push(this)
@@ -136,6 +190,7 @@ afterEach(() => {
   uPlotMocks.destroySpy.mockClear()
   uPlotMocks.setSizeSpy.mockClear()
   uPlotMocks.setDataSpy.mockClear()
+  uPlotMocks.splineFactorySpy.mockClear()
   uPlotMocks.instances.length = 0
   const map = new Map<string, string>()
   vi.stubGlobal('localStorage', {
@@ -575,6 +630,19 @@ describe('游客范围限制、快速切换范围竞态与状态渲染', () => {
   })
 })
 
+describe('丢包纵轴三档计算（computeLossAxisMax）', () => {
+  test('按 33.3% / 66.7% / 100% 三档返回对应轴顶，空值与 0 落入第一档', () => {
+    expect(computeLossAxisMax(null)).toBeCloseTo(100 / 3, 6)
+    expect(computeLossAxisMax(0)).toBeCloseTo(100 / 3, 6)
+    expect(computeLossAxisMax(5)).toBeCloseTo(100 / 3, 6)
+    expect(computeLossAxisMax(33.3)).toBeCloseTo(100 / 3, 6)
+    expect(computeLossAxisMax(33.4)).toBeCloseTo(200 / 3, 6)
+    expect(computeLossAxisMax(66.6)).toBeCloseTo(200 / 3, 6)
+    expect(computeLossAxisMax(66.7)).toBe(100)
+    expect(computeLossAxisMax(100)).toBe(100)
+  })
+})
+
 describe('图表与定时器/观察器资源释放', () => {
   test('销毁图表控制器时释放 uPlot、断开 ResizeObserver/MutationObserver、移除媒体查询监听并取消挂起的 rAF', () => {
     const resizeDisconnect = vi.fn()
@@ -641,11 +709,123 @@ describe('图表与定时器/观察器资源释放', () => {
 
     expect(uPlotMocks.instances).toHaveLength(1)
     const plot = uPlotMocks.instances[0]!
-    // 单选：丢包面积在延迟线下层（series[1]）、黄色半透明填充、无独立彩色边线，右侧 % 轴
+    // 单选：丢包面积在延迟线下层（series[1]）、曲线平滑路径、缺值断开、顶部 5% 渐变填充、无独立彩色边线，右侧 % 轴
     expect(plot.series[1]?.scale).toBe('loss')
     expect(plot.series[1]?.stroke).toBe('transparent')
     expect(plot.series[1]?.width).toBe(0)
-    expect(plot.series[1]?.fill).toBe('rgba(234, 179, 8, 0.65)')
+    expect(plot.series[1]?.paths).toBe(uPlotMocks.splinePathBuilder)
+    expect(plot.series[1]?.spanGaps).toBe(false)
+    expect(uPlotMocks.splineFactorySpy).toHaveBeenCalledTimes(1)
+    // 喂入 uPlot 的丢包数组与原始数据完全一致，未被平滑改动
+    expect(plot.data[1]).toEqual([0, 5])
+    expect(plot.series[1]?.fill).toBeTypeOf('function')
+    const lossFillFn = plot.series[1]!.fill as unknown as (u: unknown, seriesIdx: number) => unknown
+
+    // 丢包轴 range 按可见范围内最大丢包值三档动态变化，splits 为 [0, top/2, top]
+    const lossRangeFn = plot.scales?.loss?.range
+    expect(lossRangeFn).toBeTypeOf('function')
+    const runLossRange = (
+      lossValues: ReadonlyArray<number | null>,
+      options?: {
+        xValues?: ReadonlyArray<number>
+        idxs?: [number, number]
+        xScale?: { min?: number; max?: number }
+      },
+    ) => {
+      const fakeU = {
+        data: [options?.xValues ?? lossValues.map((_, i) => 1_700_000_000 + i * 60), lossValues],
+        series: [{}, options?.idxs ? { idxs: options.idxs } : {}],
+        scales: { x: options?.xScale ?? {} },
+      }
+      return lossRangeFn!(fakeU, 0, 0)
+    }
+
+    expect(runLossRange([null, null])).toEqual([0, 100 / 3])
+    expect(runLossRange([0, 0])).toEqual([0, 100 / 3])
+    expect(runLossRange([0, 12, null, 33.3])).toEqual([0, 100 / 3])
+    expect(runLossRange([0, 33.4, 50])).toEqual([0, 200 / 3])
+    expect(runLossRange([10, 80, 100])).toEqual([0, 100])
+    // 缩放/拖选后可见范围变化，轴顶随之更新
+    expect(runLossRange([90, 10, 20, 95], { idxs: [1, 2] })).toEqual([0, 100 / 3])
+    expect(
+      runLossRange([90, 45, 55, 95], {
+        xValues: [100, 200, 300, 400],
+        xScale: { min: 200, max: 300 },
+      }),
+    ).toEqual([0, 200 / 3])
+
+    const lossAxis = plot.axes[2]!
+    expect(lossAxis.splits).toBeTypeOf('function')
+    expect(lossAxis.values).toBeTypeOf('function')
+    const tier1Splits = lossAxis.splits!({}, 2, 0, 100 / 3)
+    expect(tier1Splits).toEqual([0, 100 / 6, 100 / 3])
+    expect(lossAxis.values!({}, tier1Splits)).toEqual(['0%', '17%', '33%'])
+    const tier2Splits = lossAxis.splits!({}, 2, 0, 200 / 3)
+    expect(tier2Splits).toEqual([0, 100 / 3, 200 / 3])
+    expect(lossAxis.values!({}, tier2Splits)).toEqual(['0%', '33%', '67%'])
+    const tier3Splits = lossAxis.splits!({}, 2, 0, 100)
+    expect(tier3Splits).toEqual([0, 50, 100])
+    expect(lossAxis.values!({}, tier3Splits)).toEqual(['0%', '50%', '100%'])
+
+    const runLossFill = (
+      lossValues: ReadonlyArray<number | null>,
+      options?: {
+        xValues?: ReadonlyArray<number>
+        idxs?: [number, number]
+        xScale?: { min?: number; max?: number }
+      },
+    ) => {
+      const colorStops: Array<[number, string]> = []
+      const fakeGradient = {
+        addColorStop: vi.fn((offset: number, color: string) => {
+          colorStops.push([offset, color])
+        }),
+      }
+      const createLinearGradient = vi.fn(() => fakeGradient)
+      const valToPos = vi.fn((val: number) => 200 - val * 2)
+      const fakeU = {
+        data: [options?.xValues ?? lossValues.map((_, i) => 1_700_000_000 + i * 60), lossValues],
+        series: [{}, options?.idxs ? { idxs: options.idxs } : {}],
+        scales: { x: options?.xScale ?? {} },
+        valToPos,
+        ctx: { createLinearGradient },
+      }
+      const result = lossFillFn(fakeU, 1)
+      return { result, fakeGradient, colorStops, createLinearGradient, valToPos }
+    }
+
+    // 有丢包（多点混合）：渐变两端来自 valToPos(maxLoss) 与 valToPos(0)，顶部 5% 渐变
+    const mixed = runLossFill([0, null, 25, 10])
+    expect(mixed.result).toBe(mixed.fakeGradient)
+    expect(mixed.valToPos).toHaveBeenCalledWith(25, 'loss', true)
+    expect(mixed.valToPos).toHaveBeenCalledWith(0, 'loss', true)
+    expect(mixed.createLinearGradient).toHaveBeenCalledWith(0, 150, 0, 200)
+    expect(mixed.colorStops).toEqual([
+      [0, 'rgba(234, 179, 8, 0)'],
+      [0.05, 'rgba(234, 179, 8, 0.65)'],
+      [1, 'rgba(234, 179, 8, 0.65)'],
+    ])
+
+    // 全部 100% 丢包
+    const allHundred = runLossFill([100, 100])
+    expect(allHundred.result).toBe(allHundred.fakeGradient)
+    expect(allHundred.createLinearGradient).toHaveBeenCalledWith(0, 0, 0, 200)
+
+    // 缩放/可见范围变化后最大值随可见范围更新（idxs 限定到 [1, 2]）
+    const zoomed = runLossFill([80, 10, 20, 90], { idxs: [1, 2] })
+    expect(zoomed.result).toBe(zoomed.fakeGradient)
+    expect(zoomed.valToPos).toHaveBeenCalledWith(20, 'loss', true)
+    expect(zoomed.createLinearGradient).toHaveBeenCalledWith(0, 160, 0, 200)
+
+    // 无丢包（最大值为 0）：返回纯色字符串且未创建渐变
+    const zeroLoss = runLossFill([0, 0])
+    expect(zeroLoss.result).toBe('rgba(234, 179, 8, 0.65)')
+    expect(zeroLoss.createLinearGradient).not.toHaveBeenCalled()
+
+    // 无丢包（全空）：返回纯色字符串且未创建渐变
+    const nullLoss = runLossFill([null, null])
+    expect(nullLoss.result).toBe('rgba(234, 179, 8, 0.65)')
+    expect(nullLoss.createLinearGradient).not.toHaveBeenCalled()
     expect(plot.series[2]?.scale).toBe('y')
     expect(plot.series[2]?.stroke).toBe('#2563eb')
     expect(plot.axes[2]?.scale).toBe('loss')

@@ -21,6 +21,8 @@ export interface AdminServer {
   online: boolean
   ipv4: string | null
   ipv6: string | null
+  probe_interval_min_ms?: number | null
+  probe_interval_max_ms?: number | null
   connected_address: string | null
   connected_tls: boolean | null
   agent_version: string | null
@@ -57,6 +59,7 @@ export interface UpdateServerPayload {
   name?: string
   weight?: number
   region_manual?: string | null
+  master_address?: string
   hidden_for_guest?: boolean
   private_note?: string
   public_note?: string
@@ -112,6 +115,11 @@ export const NODE_CONFIG_BOOLEAN_KEYS = [
 ] as const
 
 export type NodeConfigBooleanKey = (typeof NODE_CONFIG_BOOLEAN_KEYS)[number]
+
+/** API77 查看节点配置文本响应 */
+export interface ServerConfigViewResponse {
+  text: string
+}
 
 /** API27 / API28 节点配置 */
 export interface NodeConfig {
@@ -344,6 +352,23 @@ export function serializePublicNoteFromCustom(custom: PublicNoteCustomFields, ra
   return Object.keys(output).length ? JSON.stringify(output) : ''
 }
 
+/** 格式化节点探测间隔（毫秒转秒，最多保留一位小数且末位为 0 时省略） */
+export function formatProbeInterval(
+  minMs: number | null | undefined,
+  maxMs: number | null | undefined,
+): string {
+  if (minMs == null || maxMs == null || !Number.isFinite(minMs) || !Number.isFinite(maxMs)) {
+    return '—'
+  }
+  const formatSecs = (ms: number): string => {
+    const secs = Math.round((ms / 1000) * 10) / 10
+    return Number.isInteger(secs) ? String(secs) : secs.toFixed(1)
+  }
+  const minStr = formatSecs(minMs)
+  const maxStr = formatSecs(maxMs)
+  return minStr === maxStr ? `${minStr}s` : `${minStr}–${maxStr}s`
+}
+
 /** 按权重降序、ID 升序排列（docs/api.md §1.6 & docs/ui.md §4.2） */
 export function sortAdminServers(list: readonly AdminServer[]): AdminServer[] {
   return [...list].sort((a, b) => {
@@ -536,6 +561,17 @@ export async function fetchServerConfig(
   signal?: AbortSignal,
 ): Promise<NodeConfig> {
   return http.get<NodeConfig>(`/api/v1/servers/${id}/config`, signal ? { signal } : undefined)
+}
+
+export async function fetchServerConfigView(
+  http: Pick<HttpClient, 'get'>,
+  id: number,
+  signal?: AbortSignal,
+): Promise<ServerConfigViewResponse> {
+  return http.get<ServerConfigViewResponse>(
+    `/api/v1/servers/${id}/config-view`,
+    signal ? { signal } : undefined,
+  )
 }
 
 export async function updateServerConfig(

@@ -14,9 +14,10 @@ import {
   type SelectOption,
 } from '../../ui'
 import { useAdminHttp } from '../http'
-import { buildRegionSelectOptions, getRegionDisplayName } from '../regions'
+import { getRegionDisplayName } from '../regions'
 import type { AdminServer, BillingCycleValue, GeoRefreshResponse, PlanTrafficTypeValue, UpdateChannelSelection, AutoUpdateMode } from '../servers'
 import { useServerEdit } from '../useServerEdit'
+import RegionCombobox from './RegionCombobox.vue'
 
 const props = defineProps<{
   open: boolean
@@ -34,9 +35,11 @@ const adminHttp = useAdminHttp()
 const edit = useServerEdit({
   http: adminHttp,
   t,
-  onSaved: (server) => {
+  onSaved: (server, sessionActive) => {
     emit('saved', server)
-    emit('update:open', false)
+    if (sessionActive) {
+      emit('update:open', false)
+    }
   },
   onGeoRefreshed: (id, geo) => {
     emit('geoRefreshed', id, geo)
@@ -48,13 +51,11 @@ watch(
   ([isOpen, server]) => {
     if (isOpen && server) {
       edit.initFromServer(server)
+    } else {
+      edit.endSession()
     }
   },
   { immediate: true },
-)
-
-const regionOptions = computed<SelectOption[]>(() =>
-  buildRegionSelectOptions(),
 )
 
 const channelOptions = computed<SelectOption[]>(() => [
@@ -116,6 +117,12 @@ function setAmountPreset(value: '0' | '-1') {
 async function onSubmit() {
   await edit.submit()
 }
+
+function onMasterAddressAlertOpenChange(open: boolean) {
+  if (!open) {
+    edit.closeMasterAddressAlert()
+  }
+}
 </script>
 
 <template>
@@ -130,28 +137,51 @@ async function onSubmit() {
       novalidate
       @submit.prevent="onSubmit"
     >
-      <div class="pk-form-field">
-        <label
-          for="pk-server-name"
-          class="pk-form-label"
-        >
-          {{ t('servers.editDialog.name') }}
-        </label>
-        <PkInput
-          id="pk-server-name"
-          v-model="edit.name.value"
-          :disabled="edit.submitting.value"
-          :error="edit.fieldErrors.value.name"
-        />
+      <div class="pk-form-row">
+        <div class="pk-form-field">
+          <label
+            for="pk-server-name"
+            class="pk-form-label"
+          >
+            {{ t('servers.editDialog.name') }}
+          </label>
+          <PkInput
+            id="pk-server-name"
+            v-model="edit.name.value"
+            :disabled="edit.submitting.value"
+            :error="edit.fieldErrors.value.name"
+          />
+        </div>
+
+        <div class="pk-form-field">
+          <label
+            for="pk-server-weight"
+            class="pk-form-label"
+          >
+            {{ t('servers.editDialog.weight') }}
+          </label>
+          <PkInput
+            id="pk-server-weight"
+            v-model="edit.weight.value"
+            type="number"
+            :disabled="edit.submitting.value"
+            :error="edit.fieldErrors.value.weight"
+          />
+        </div>
       </div>
 
-      <div class="pk-form-field" v-if="server?.auto_update_mode !== undefined">
-        <label class="pk-form-label" for="pk-server-update-channel">{{ t('servers.configDialog.updateChannel') }}</label>
-        <PkSelect id="pk-server-update-channel" :model-value="edit.updateChannel.value" :options="channelOptions" :disabled="edit.submitting.value" :error="edit.fieldErrors.value.update_channel" @update:model-value="edit.updateChannel.value = $event as UpdateChannelSelection" />
-      </div>
-      <div class="pk-form-field" v-if="server?.auto_update_mode !== undefined">
-        <label class="pk-form-label" for="pk-server-auto-update">{{ t('servers.columns.autoUpdate') }}</label>
-        <PkSelect id="pk-server-auto-update" :model-value="edit.autoUpdateMode.value" :options="automaticOptions" :disabled="edit.submitting.value" :error="edit.fieldErrors.value.auto_update_mode" @update:model-value="edit.autoUpdateMode.value = $event as AutoUpdateMode" />
+      <div
+        v-if="server?.auto_update_mode !== undefined"
+        class="pk-form-row"
+      >
+        <div class="pk-form-field">
+          <label class="pk-form-label" for="pk-server-update-channel">{{ t('servers.configDialog.updateChannel') }}</label>
+          <PkSelect id="pk-server-update-channel" :model-value="edit.updateChannel.value" :options="channelOptions" :disabled="edit.submitting.value" :error="edit.fieldErrors.value.update_channel" @update:model-value="edit.updateChannel.value = $event as UpdateChannelSelection" />
+        </div>
+        <div class="pk-form-field">
+          <label class="pk-form-label" for="pk-server-auto-update">{{ t('servers.columns.autoUpdate') }}</label>
+          <PkSelect id="pk-server-auto-update" :model-value="edit.autoUpdateMode.value" :options="automaticOptions" :disabled="edit.submitting.value" :error="edit.fieldErrors.value.auto_update_mode" @update:model-value="edit.autoUpdateMode.value = $event as AutoUpdateMode" />
+        </div>
       </div>
 
       <div class="pk-form-field">
@@ -162,32 +192,12 @@ async function onSubmit() {
           {{ t('servers.editDialog.region') }}
         </label>
         <div class="pk-region-select-row">
-          <PkSelect
+          <RegionCombobox
             id="pk-server-region"
             v-model="edit.regionManual.value"
-            :options="regionOptions"
             :disabled="edit.submitting.value"
             :error="edit.fieldErrors.value.region_manual"
-          >
-            <template #value="{ option }">
-              <span class="pk-region-option">
-                <RegionFlagIcon
-                  :region="option.value"
-                  class="pk-region-flag"
-                />
-                <span>{{ option.label }}</span>
-              </span>
-            </template>
-            <template #option="{ option }">
-              <span class="pk-region-option">
-                <RegionFlagIcon
-                  :region="option.value"
-                  class="pk-region-flag"
-                />
-                <span>{{ option.label }}</span>
-              </span>
-            </template>
-          </PkSelect>
+          />
           <PkButton
             v-if="edit.regionManual.value"
             variant="outline"
@@ -252,17 +262,17 @@ async function onSubmit() {
 
       <div class="pk-form-field">
         <label
-          for="pk-server-weight"
+          for="pk-server-master-address"
           class="pk-form-label"
         >
-          {{ t('servers.editDialog.weight') }}
+          {{ t('servers.editDialog.masterAddress') }}
         </label>
         <PkInput
-          id="pk-server-weight"
-          v-model="edit.weight.value"
-          type="number"
+          id="pk-server-master-address"
+          v-model="edit.masterAddress.value"
+          class="pk-mono"
           :disabled="edit.submitting.value"
-          :error="edit.fieldErrors.value.weight"
+          :error="edit.fieldErrors.value.master_address"
         />
       </div>
 
@@ -630,6 +640,34 @@ async function onSubmit() {
       </PkButton>
     </template>
   </PkDialog>
+
+  <PkDialog
+    :open="edit.masterAddressAlertOpen.value"
+    :title="t('servers.editDialog.masterAddressUnreachableTitle')"
+    width="420px"
+    @update:open="onMasterAddressAlertOpenChange"
+  >
+    <div class="pk-master-alert">
+      <p class="pk-master-alert__message">
+        {{ t('servers.editDialog.masterAddressUnreachable') }}
+      </p>
+      <p
+        v-if="edit.masterAddressAlertDetail.value"
+        class="pk-master-alert__detail"
+      >
+        {{ edit.masterAddressAlertDetail.value }}
+      </p>
+    </div>
+
+    <template #footer>
+      <PkButton
+        variant="primary"
+        @click="edit.closeMasterAddressAlert()"
+      >
+        {{ t('servers.editDialog.masterAddressAlertConfirm') }}
+      </PkButton>
+    </template>
+  </PkDialog>
 </template>
 
 <style scoped>
@@ -637,6 +675,19 @@ async function onSubmit() {
   display: flex;
   flex-direction: column;
   gap: var(--pk-space-4);
+  container-type: inline-size;
+}
+
+.pk-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pk-space-4);
+}
+
+@container (max-width: 479px) {
+  .pk-form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .pk-form-field {
@@ -671,13 +722,6 @@ async function onSubmit() {
 
 .pk-region-select-row > :first-child {
   flex: 1 1 auto;
-  min-width: 0;
-}
-
-.pk-region-option {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--pk-space-2);
   min-width: 0;
 }
 
@@ -782,6 +826,30 @@ async function onSubmit() {
   margin: 0;
   font-size: var(--pk-text-sm);
   color: var(--pk-danger);
+  word-break: break-word;
+}
+
+.pk-mono :deep(.pk-input) {
+  font-family: var(--pk-font-mono);
+}
+
+.pk-master-alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pk-space-2);
+}
+
+.pk-master-alert__message {
+  margin: 0;
+  font-size: var(--pk-text-base);
+  color: var(--pk-foreground);
+}
+
+.pk-master-alert__detail {
+  margin: 0;
+  font-size: var(--pk-text-sm);
+  font-family: var(--pk-font-mono);
+  color: var(--pk-muted-foreground);
   word-break: break-word;
 }
 </style>
